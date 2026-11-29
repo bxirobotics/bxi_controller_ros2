@@ -74,10 +74,14 @@ if ! command -v fuser >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; t
 fi
 
 hardware_node_seen=0
-# Give hardware_elf3 time to apply enable_imu:=false and open its other
-# hardware interfaces before checking the IMU ownership state.
-for _ in $(seq 1 100); do
-  if ros2 node list 2>/dev/null | grep -Fxq "$hardware_node"; then
+# Give hardware_elf3 time to initialize without relying on the ROS CLI daemon.
+hardware_discovery_deadline=$((SECONDS + 10))
+while (( (seconds_left = hardware_discovery_deadline - SECONDS) > 0 )); do
+  if (( seconds_left > 2 )); then
+    seconds_left=2
+  fi
+  if nodes=$(timeout --kill-after=1s "${seconds_left}s" ros2 node list --no-daemon 2>/dev/null) &&
+    grep -Fxq -- "$hardware_node" <<< "$nodes"; then
     hardware_node_seen=1
     break
   fi
@@ -85,12 +89,9 @@ for _ in $(seq 1 100); do
 done
 
 if [ "$hardware_node_seen" -ne 1 ]; then
-  log "$hardware_node did not appear; refusing to start bxi_imu because IMU ownership is unknown"
+  log "$hardware_node did not appear within 10s; refusing to start bxi_imu because IMU ownership is unknown"
   exit 1
 fi
-
-imu_parameter="$(ros2 param get "$hardware_node" hardware_config/imu 2>&1 || true)"
-log "hardware IMU parameter: $imu_parameter"
 
 # A publisher can exist while hardware IMU reading is disabled, and another
 # process can publish the same topic. Only hardware_elf3 GID-tagged valid
