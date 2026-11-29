@@ -45,6 +45,11 @@ if(BUILD_TESTING)
   #set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 
+  add_test(
+    NAME ${PROJECT_NAME}_imu_startup_guard_test
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/imu_startup_guard_test.sh"
+  )
+
   add_executable(${PROJECT_NAME}_crsf_frame_parser_test
     test/crsf_frame_parser_test.cpp
   )
