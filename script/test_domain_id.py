@@ -56,12 +56,11 @@ def test_generated_configs_agree(config_env, hostname, domain):
     assert f"Environment=ROS_DOMAIN_ID={domain}" in service.stdout.splitlines()
 
 
-@pytest.mark.parametrize("script", ["deploy_autostart.sh", "usr_pro.sh", "test_pro.sh"])
 @pytest.mark.parametrize("hostname, domain", CASES)
-def test_entry_point_preflight(config_env, script, hostname, domain):
+def test_entry_point_preflight(config_env, hostname, domain):
     config_env["TEST_HOSTNAME"] = hostname
     # Run only the hostname preflight block; never invoke sudo or deployment.
-    source = (SCRIPTS / script).read_text()
+    source = (SCRIPTS / "deploy_autostart.sh").read_text()
     start = source.index('short_hostname="$(hostname)"')
     preflight = source[start:].split("\n\n", 1)[0]
     result = subprocess.run(

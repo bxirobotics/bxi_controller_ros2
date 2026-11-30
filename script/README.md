@@ -16,15 +16,15 @@
 | `udev/70-bxi-remote.rules` | 在手柄插拔时调用链接助手。 |
 | `bxi-dev.rules` | 保留的旧版合并规则；部署脚本使用 `udev/` 下三份规则。 |
 
-`usr_pro.sh` 和 `test_pro.sh` 均无参数调用 `deploy_device_links.sh`，自动安装
-IMU 链接助手、udev 规则和 `bxi-imu-link.service`，重载规则并启用、运行开机
-扫描服务；随后通过 `deploy_autostart.sh` 安装并启用 ROS 自启动服务。
-所有入口、机器人 YAML 和自启动服务统一按 `(设备编号 + 29) % 232 + 1` 计算 ROS domain，
+部署入口统一在 `dev` 分支维护，经 `main` 的发布流程上传到下载站。
+请按需要下载 [正式版入口](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/bxi_ws/usr_pro.sh)
+或 [测试版入口](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/robot_test/test_pro.sh)。
+
+本分支的机器人 YAML 和自启动服务按 `(设备编号 + 29) % 232 + 1` 计算 ROS domain，
 在 `1～232` 循环，例如 `124→154`、`202→232`、`203→1`、`233→31`、`255→53`。
 显式生成 service 时同样拒绝 domain 0。
 原来可用的编号映射不变，仍只接受最多三位数字的设备编号，无编号或超长时退出。
 每隔 232 个编号会复用 domain；默认 CycloneDDS 仅使用 `lo`，跨机通信时需另行隔离或分配。
-两个入口沿用旧脚本的内置密码自动完成sudo验证，子Bash脚本同样无需手动输入。
 多匹配设备保留当前有效映射，拔插后读取进程仍需正常 Stop/Start 重开串口。
 
 下载工具需要 Bash、`curl` 或 `wget`。执行 `./download_imu_tool.sh` 后运行
