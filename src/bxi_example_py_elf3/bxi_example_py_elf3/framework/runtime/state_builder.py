@@ -13,6 +13,7 @@ from bxi_example_py_elf3.framework.mod_api import (
     StateBuildContext,
     StateFactory,
 )
+from ._schema import as_mapping as _mapping
 
 
 @dataclass(frozen=True)
@@ -133,13 +134,3 @@ def build_robot_states(
         states[configured.name] = state
 
     return states
-
-
-def _mapping(value: object, context: str) -> Mapping[str, object]:
-    if value is None:
-        return {}
-    if not isinstance(value, Mapping):
-        raise ValueError(f"{context} must be a map")
-    if not all(isinstance(key, str) for key in value):
-        raise ValueError(f"{context} keys must be strings")
-    return cast(Mapping[str, object], value)

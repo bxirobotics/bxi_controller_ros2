@@ -17,16 +17,6 @@
 namespace remote_controller {
 namespace {
 
-std::string joystick_axis_source(int axis_index)
-{
-    return "js.axis." + std::to_string(axis_index);
-}
-
-std::string joystick_button_source(int button_index)
-{
-    return "js.button." + std::to_string(button_index);
-}
-
 bool is_axis_source(const std::string &source)
 {
     return source.find(".axis.") != std::string::npos ||
@@ -61,6 +51,7 @@ InputMapper::InputMapper(RemoteConfig config)
     : config_(std::move(config)),
       binding_active_(config_.bindings.size(), false)
 {
+    compile_control_order();
     refresh_controls();
     refresh_bindings();
 }
@@ -68,15 +59,6 @@ InputMapper::InputMapper(RemoteConfig config)
 const RemoteConfig &InputMapper::config() const
 {
     return config_;
-}
-
-std::vector<std::string> InputMapper::set_axis(int axis_index, double value)
-{
-    if (axis_index < 0 || axis_index >= kAxisCount) {
-        return {};
-    }
-    const double normalized = value / static_cast<double>(kAxisValueMax);
-    return set_signal(joystick_axis_source(axis_index), normalized);
 }
 
 std::vector<std::string> InputMapper::set_signal(const std::string &source, double value)
@@ -133,19 +115,6 @@ std::vector<std::string> InputMapper::take_debug_messages()
     return messages;
 }
 
-void InputMapper::touch_runtime_sources_with_prefix(const std::string &prefix)
-{
-    const auto now = std::chrono::steady_clock::now();
-    for (const auto &item : config_.source_runtime) {
-        const std::string &source = item.second.source;
-        if (!starts_with(source, prefix)) {
-            continue;
-        }
-        signal_update_time_[source] = now;
-        timed_out_sources_.erase(source);
-    }
-}
-
 void InputMapper::touch_runtime_sources(const std::set<std::string> &sources)
 {
     const auto now = std::chrono::steady_clock::now();
@@ -156,72 +125,6 @@ void InputMapper::touch_runtime_sources(const std::set<std::string> &sources)
             timed_out_sources_.erase(source);
         }
     }
-}
-
-void InputMapper::clear_signals_with_prefix(const std::string &prefix)
-{
-    if (prefix.empty()) {
-        return;
-    }
-
-    std::set<std::string> cleared_sources;
-    for (auto &item : signals_) {
-        if (starts_with(item.first, prefix)) {
-            item.second = 0.0;
-            cleared_sources.insert(item.first);
-        }
-    }
-
-    for (const auto &item : config_.source_runtime) {
-        const std::string &source = item.second.source;
-        if (starts_with(source, prefix)) {
-            signals_[source] = 0.0;
-            cleared_sources.insert(source);
-        }
-    }
-
-    for (auto it = signal_expiry_.begin(); it != signal_expiry_.end();) {
-        if (starts_with(it->first, prefix)) {
-            it = signal_expiry_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = signal_update_time_.begin(); it != signal_update_time_.end();) {
-        if (starts_with(it->first, prefix)) {
-            it = signal_update_time_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    for (auto it = timed_out_sources_.begin(); it != timed_out_sources_.end();) {
-        if (starts_with(*it, prefix)) {
-            it = timed_out_sources_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-
-    if (cleared_sources.empty()) {
-        return;
-    }
-
-    for (auto &item : controls_) {
-        const ControlConfig *control = find_control_config(item.first);
-        if (control == nullptr) {
-            continue;
-        }
-        for (const auto &input : control->inputs) {
-            if (input.kind == ControlInputKind::kSource &&
-                (cleared_sources.count(input.source.source) > 0 ||
-                 starts_with(input.source.source, prefix))) {
-                item.second = ControlValue();
-                break;
-            }
-        }
-    }
-
-    refresh_bindings(false);
 }
 
 void InputMapper::clear_signals(const std::set<std::string> &sources)
@@ -252,17 +155,6 @@ void InputMapper::clear_signals(const std::set<std::string> &sources)
     }
 
     refresh_bindings(false);
-}
-
-void InputMapper::zero_motion_axes()
-{
-    signals_[config_.keyboard.vx_source] = 0.0;
-    signals_[config_.keyboard.vy_source] = 0.0;
-    signals_[config_.keyboard.yaw_source] = 0.0;
-    signal_expiry_.erase(config_.keyboard.vx_source);
-    signal_expiry_.erase(config_.keyboard.vy_source);
-    signal_expiry_.erase(config_.keyboard.yaw_source);
-    refresh_bindings();
 }
 
 void InputMapper::reset_motion()
@@ -349,77 +241,6 @@ std::vector<std::string> InputMapper::tick()
     return refresh_bindings();
 }
 
-std::vector<std::string> InputMapper::handle_button(int button_index, bool pressed)
-{
-    return set_signal(joystick_button_source(button_index), pressed ? 1.0 : 0.0);
-}
-
-std::vector<std::string> InputMapper::handle_keyboard_key(char key)
-{
-    const auto now = std::chrono::steady_clock::now();
-    const auto expiry_for_signal = [this, now](const std::string &signal) {
-        const auto hold_it = config_.keyboard.hold_ms_by_signal.find(signal);
-        const int hold_ms = hold_it == config_.keyboard.hold_ms_by_signal.end() ?
-            config_.keyboard.hold_ms :
-            hold_it->second;
-        return now + std::chrono::milliseconds(hold_ms);
-    };
-
-    if (key == config_.keyboard.forward) {
-        signals_[config_.keyboard.vx_source] = -1.0;
-        signal_update_time_[config_.keyboard.vx_source] = now;
-        signal_expiry_[config_.keyboard.vx_source] = expiry_for_signal(config_.keyboard.vx_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.backward) {
-        signals_[config_.keyboard.vx_source] = 1.0;
-        signal_update_time_[config_.keyboard.vx_source] = now;
-        signal_expiry_[config_.keyboard.vx_source] = expiry_for_signal(config_.keyboard.vx_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.yaw_left) {
-        signals_[config_.keyboard.yaw_source] = -1.0;
-        signal_update_time_[config_.keyboard.yaw_source] = now;
-        signal_expiry_[config_.keyboard.yaw_source] = expiry_for_signal(config_.keyboard.yaw_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.yaw_right) {
-        signals_[config_.keyboard.yaw_source] = 1.0;
-        signal_update_time_[config_.keyboard.yaw_source] = now;
-        signal_expiry_[config_.keyboard.yaw_source] = expiry_for_signal(config_.keyboard.yaw_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.strafe_left) {
-        signals_[config_.keyboard.vy_source] = -1.0;
-        signal_update_time_[config_.keyboard.vy_source] = now;
-        signal_expiry_[config_.keyboard.vy_source] = expiry_for_signal(config_.keyboard.vy_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.strafe_right) {
-        signals_[config_.keyboard.vy_source] = 1.0;
-        signal_update_time_[config_.keyboard.vy_source] = now;
-        signal_expiry_[config_.keyboard.vy_source] = expiry_for_signal(config_.keyboard.vy_source);
-        return refresh_bindings();
-    }
-    if (key == config_.keyboard.stop) {
-        zero_motion_axes();
-        return {};
-    }
-
-    const auto signal_it = config_.keyboard.signals_by_key.find(key);
-    if (signal_it == config_.keyboard.signals_by_key.end()) {
-        return {};
-    }
-
-    for (const auto &signal : signal_it->second) {
-        signals_[signal] = 1.0;
-        signal_update_time_[signal] = now;
-        timed_out_sources_.erase(signal);
-        signal_expiry_[signal] = expiry_for_signal(signal);
-    }
-    return refresh_bindings();
-}
-
 void InputMapper::fill_message(communication::msg::MotionCommands &message)
 {
     refresh_controls();
@@ -474,41 +295,55 @@ std::vector<std::string> InputMapper::refresh_bindings(bool emit_edges)
 
 void InputMapper::log_button_output_changes()
 {
-    std::string line = "remote btn changed:";
     bool changed = false;
+    for (int slot = 1; slot <= kButtonSlotCount; ++slot) {
+        const int value = edge_pulse_slots_[slot] != 0 ? edge_pulse_slots_[slot] : output_slots_[slot];
+        if (value != last_logged_output_slots_[slot]) {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+
+    std::string line = "remote btn changed:";
     for (int slot = 1; slot <= kButtonSlotCount; ++slot) {
         const int value = edge_pulse_slots_[slot] != 0 ? edge_pulse_slots_[slot] : output_slots_[slot];
         if (value == last_logged_output_slots_[slot]) {
             continue;
         }
-
-        changed = true;
         line += " btn_" + std::to_string(slot) +
                 ": " + std::to_string(last_logged_output_slots_[slot]) +
                 "->" + std::to_string(value);
         last_logged_output_slots_[slot] = value;
     }
-
-    if (changed) {
-        std::cout << line << std::endl;
-    }
+    std::cout << line << '\n';
+    std::cout.flush();
 }
 
-void InputMapper::refresh_controls()
+void InputMapper::compile_control_order()
 {
-    std::set<std::string> visiting;
-    std::set<std::string> evaluated;
+    control_configs_by_name_.clear();
+    control_eval_order_.clear();
+    control_eval_order_.reserve(config_.controls.size());
     for (const auto &control : config_.controls) {
-        evaluate_control_recursive(control.name, visiting, evaluated);
+        control_configs_by_name_[control.name] = &control;
+    }
+
+    std::set<std::string> visiting;
+    std::set<std::string> visited;
+    for (const auto &control : config_.controls) {
+        visit_control_order(control.name, visiting, visited);
     }
 }
 
-void InputMapper::evaluate_control_recursive(
+void InputMapper::visit_control_order(
     const std::string &control,
     std::set<std::string> &visiting,
-    std::set<std::string> &evaluated)
+    std::set<std::string> &visited)
 {
-    if (evaluated.count(control) > 0) {
+    if (visited.count(control) > 0) {
         return;
     }
     if (visiting.count(control) > 0) {
@@ -521,51 +356,65 @@ void InputMapper::evaluate_control_recursive(
     }
 
     visiting.insert(control);
+    bool has_value_rule = false;
     for (const auto &input : config->inputs) {
+        if (input.kind != ControlInputKind::kSource) {
+            has_value_rule = true;
+        }
         if (input.kind == ControlInputKind::kConditionalValue) {
-            evaluate_condition_dependencies(input.when, visiting, evaluated);
+            visit_condition_dependencies(input.when, visiting, visited);
         }
     }
-    controls_[control] = evaluate_control(*config);
     visiting.erase(control);
-    evaluated.insert(control);
+    visited.insert(control);
+    control_eval_order_.push_back({config, has_value_rule});
+}
+
+void InputMapper::visit_condition_dependencies(
+    const ConditionConfig &condition,
+    std::set<std::string> &visiting,
+    std::set<std::string> &visited)
+{
+    if (condition.kind == "pressed" || condition.kind == "released" ||
+        condition.kind == "equals" || condition.kind == "range") {
+        visit_control_order(condition.control, visiting, visited);
+    }
+    for (const auto &child : condition.children) {
+        visit_condition_dependencies(child, visiting, visited);
+    }
+}
+
+void InputMapper::refresh_controls()
+{
+    for (const auto &entry : control_eval_order_) {
+        controls_[entry.config->name] = evaluate_control(*entry.config, entry.has_value_rule);
+    }
 }
 
 const ControlConfig *InputMapper::find_control_config(const std::string &control) const
 {
-    for (const auto &item : config_.controls) {
-        if (item.name == control) {
-            return &item;
-        }
-    }
-    return nullptr;
+    const auto it = control_configs_by_name_.find(control);
+    return it == control_configs_by_name_.end() ? nullptr : it->second;
 }
 
-void InputMapper::evaluate_condition_dependencies(
-    const ConditionConfig &condition,
-    std::set<std::string> &visiting,
-    std::set<std::string> &evaluated)
+InputMapper::ControlValue InputMapper::evaluate_control(
+    const ControlConfig &control,
+    bool has_value_rule)
 {
-    if (condition.kind == "pressed" || condition.kind == "released" ||
-        condition.kind == "equals" || condition.kind == "range") {
-        evaluate_control_recursive(condition.control, visiting, evaluated);
-    }
-    for (const auto &child : condition.children) {
-        evaluate_condition_dependencies(child, visiting, evaluated);
-    }
-}
-
-InputMapper::ControlValue InputMapper::evaluate_control(const ControlConfig &control)
-{
-    const ControlValue previous = controls_[control.name];
+    static const ControlValue kEmptyControlValue;
+    const auto prev_it = controls_.find(control.name);
+    const ControlValue &previous = prev_it == controls_.end() ? kEmptyControlValue : prev_it->second;
     ControlValue value;
     std::vector<InputCandidate> all_candidates;
+    all_candidates.reserve(control.inputs.size());
     std::vector<InputCandidate> candidates;
+    candidates.reserve(control.inputs.size());
     int selected_priority = std::numeric_limits<int>::min();
     for (const auto &input : control.inputs) {
         InputCandidate candidate = evaluate_input(control, input, previous);
-        all_candidates.push_back(candidate);
-        if (!candidate.active) {
+        all_candidates.push_back(std::move(candidate));
+        const InputCandidate &stored = all_candidates.back();
+        if (!stored.active) {
             continue;
         }
         if (input.priority > selected_priority) {
@@ -585,28 +434,31 @@ InputMapper::ControlValue InputMapper::evaluate_control(const ControlConfig &con
         }
     }
 
+    const bool emit_debug = debug_enabled_ && has_value_rule;
     std::ostringstream trace;
-    trace << control.name << " priority=";
-    if (candidates.empty()) {
-        trace << "default";
-    } else {
-        trace << selected_priority;
-    }
-    trace << " active=[";
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        if (index > 0) {
-            trace << ", ";
-        }
-        trace << candidates[index].config->name << "=";
-        if (control.type == "analog") {
-            trace << candidates[index].analog;
-        } else if (control.type == "bool") {
-            trace << (candidates[index].boolean ? "true" : "false");
+    if (emit_debug) {
+        trace << control.name << " priority=";
+        if (candidates.empty()) {
+            trace << "default";
         } else {
-            trace << candidates[index].enumeration;
+            trace << selected_priority;
         }
+        trace << " active=[";
+        for (std::size_t index = 0; index < candidates.size(); ++index) {
+            if (index > 0) {
+                trace << ", ";
+            }
+            trace << candidates[index].config->name << "=";
+            if (control.type == "analog") {
+                trace << candidates[index].analog;
+            } else if (control.type == "bool") {
+                trace << (candidates[index].boolean ? "true" : "false");
+            } else {
+                trace << candidates[index].enumeration;
+            }
+        }
+        trace << "] ";
     }
-    trace << "] ";
 
     if (control.type == "analog") {
         double analog = control.default_analog;
@@ -645,9 +497,11 @@ InputMapper::ControlValue InputMapper::evaluate_control(const ControlConfig &con
             value.analog = 0.0;
         }
         value.pressed = std::fabs(value.analog) > 0.0;
-        trace << "value=" << value.analog;
-        value.debug_trace = trace.str();
-        record_debug_trace(control.name, value);
+        if (emit_debug) {
+            trace << "value=" << value.analog;
+            value.debug_trace = trace.str();
+            record_debug_trace(control.name, value);
+        }
         return value;
     }
 
@@ -658,9 +512,11 @@ InputMapper::ControlValue InputMapper::evaluate_control(const ControlConfig &con
             value.analog = candidates.front().analog;
         }
         value.pressed = !candidates.empty() && value.value != control.default_enum;
-        trace << "value=" << value.value;
-        value.debug_trace = trace.str();
-        record_debug_trace(control.name, value);
+        if (emit_debug) {
+            trace << "value=" << value.value;
+            value.debug_trace = trace.str();
+            record_debug_trace(control.name, value);
+        }
         return value;
     }
 
@@ -683,9 +539,11 @@ InputMapper::ControlValue InputMapper::evaluate_control(const ControlConfig &con
     value.pressed = pressed;
     value.analog = pressed ? 1.0 : 0.0;
     value.value = pressed ? "true" : "false";
-    trace << "value=" << value.value;
-    value.debug_trace = trace.str();
-    record_debug_trace(control.name, value);
+    if (emit_debug) {
+        trace << "value=" << value.value;
+        value.debug_trace = trace.str();
+        record_debug_trace(control.name, value);
+    }
     return value;
 }
 
@@ -756,22 +614,8 @@ std::string InputMapper::enum_from_raw(
 
 void InputMapper::record_debug_trace(const std::string &control, ControlValue &value)
 {
-    const ControlConfig *config = find_control_config(control);
-    bool has_value_rule = false;
-    if (config != nullptr) {
-        for (const auto &input : config->inputs) {
-            if (input.kind != ControlInputKind::kSource) {
-                has_value_rule = true;
-                break;
-            }
-        }
-    }
-    if (!has_value_rule) {
-        return;
-    }
     const auto previous = controls_.find(control);
-    if (debug_enabled_ &&
-        (previous == controls_.end() || previous->second.debug_trace != value.debug_trace)) {
+    if (previous == controls_.end() || previous->second.debug_trace != value.debug_trace) {
         debug_messages_.push_back("control debug: " + value.debug_trace);
     }
 }
@@ -897,8 +741,9 @@ bool InputMapper::condition_matches(const ConditionConfig &condition) const
         const double value = signal_it == signals_.end() ? 0.0 : signal_it->second;
         return value >= condition.min && value <= condition.max;
     }
+    static const ControlValue kEmptyControlValue;
     const auto control_it = controls_.find(condition.control);
-    const ControlValue value = control_it == controls_.end() ? ControlValue() : control_it->second;
+    const ControlValue &value = control_it == controls_.end() ? kEmptyControlValue : control_it->second;
 
     if (condition.kind == "pressed") {
         return value.pressed;

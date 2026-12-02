@@ -3,8 +3,8 @@
 # helper must also be used by App/API stop paths, rather than killing IMU first.
 set -u
 
-control_pattern='[r]os2 launch bxi_example_py_elf3 .*demo_hw.*\.py|[h]ardware_elf3|[b]xi_example_py_elf3_demo|[/]bxi_depth_camera/cameras|[b]xi_depth_camera\.manager'
-imu_pattern='[/]start_imu_if_owned[.]sh|[/]bxi_imu|[/]imu_node|[i]mu.launch.py'
+control_pattern='[r]os2 launch bxi_example_py_elf3 .*demo_hw.*\.py|[r]os2 launch bxi_example_py_elf3 .*walk_hw.*\.py|[h]ardware_elf3|[b]xi_example_py_elf3_demo|[b]xi_example_py_elf3_mjlab|[/]bxi_depth_camera/cameras|[b]xi_depth_camera\.manager'
+imu_pattern='[/]start_imu_if_owned[.]sh|[/]imu_publisher_guard|[/]bxi_imu|[/]imu_node|[i]mu.launch.py'
 aux_pattern='[r]os2 launch bxi_example_bms bms\.launch\.py|[/]bxi_bms|[/]bxi_example_bms|[b]xi-voice'
 
 log() { printf '[%(%Y-%m-%dT%H:%M:%S%z)T] [robot stop] %s\n' -1 "$*"; }

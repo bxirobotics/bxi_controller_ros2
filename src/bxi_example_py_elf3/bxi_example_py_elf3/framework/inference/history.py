@@ -84,20 +84,28 @@ class HistoryBuffer:
         self._write(output, array)
 
     def _write(self, output: object, pending: NDArray[np.generic] | None) -> None:
-        target = np.asarray(output)
-        # An array provider can return its own storage; a plain sequence converts to a copy.
-        if target is not output and target.flags.owndata and not hasattr(output, "__array__"):
-            raise TypeError("history output must expose writable array storage")
-        if target.size != self._data.size:
-            raise ValueError(
-                f"history output has {target.size} elements, expected {self._data.size}"
-            )
-        if target.dtype != self.dtype:
-            raise TypeError(
-                f"history output dtype is {target.dtype}, expected {self.dtype}"
-            )
-        # reshape can silently copy a transposed view. Write to its flat iterator instead.
-        flat = target.reshape(-1) if target.flags.c_contiguous else target.flat
+        if (
+            type(output) is np.ndarray
+            and output.flags.c_contiguous
+            and output.dtype == self.dtype
+            and output.size == self._data.size
+        ):
+            flat = output.reshape(-1)
+        else:
+            target = np.asarray(output)
+            # An array provider can return its own storage; a plain sequence converts to a copy.
+            if target is not output and target.flags.owndata and not hasattr(output, "__array__"):
+                raise TypeError("history output must expose writable array storage")
+            if target.size != self._data.size:
+                raise ValueError(
+                    f"history output has {target.size} elements, expected {self._data.size}"
+                )
+            if target.dtype != self.dtype:
+                raise TypeError(
+                    f"history output dtype is {target.dtype}, expected {self.dtype}"
+                )
+            # reshape can silently copy a transposed view. Write to its flat iterator instead.
+            flat = target.reshape(-1) if target.flags.c_contiguous else target.flat
         split = self._next_index
         start = split if pending is None else split + 1
         tail = self._data[start:].reshape(-1)

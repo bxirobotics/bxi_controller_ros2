@@ -55,7 +55,6 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         self._command = np.zeros(3, dtype=np.float32)
 
         # Gait parameters
-        self.dt: float = 0.005  # 控制周期
         self.gait_air_ratio_l: float = 0.38  # 步态空中比率l
         self.gait_air_ratio_r: float = 0.38  # 步态空中比率r
         self.gait_phase_offset_l: float = 0.38  # 步态相位偏移l
@@ -167,7 +166,6 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         if self.extra_obs_dim > 0:
             self.episode_length_buf = 0
             self.gait_phase = np.zeros(2)  # 步态相位
-            self.gait_cycle = self.gait_cycle
             self.phase_ratio = np.array(
                 [self.gait_air_ratio_l, self.gait_air_ratio_r]
             )  # 步态空中比率[0.38,0.38]

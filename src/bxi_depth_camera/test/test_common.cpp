@@ -1,3 +1,4 @@
+#include "bxi_depth_camera/camera_retry.hpp"
 #include "bxi_depth_camera/types.hpp"
 
 #include <gtest/gtest.h>
@@ -8,6 +9,30 @@ namespace bxi_depth_camera
 {
 namespace
 {
+
+TEST(CameraRetry, WaitsFromEachFailureAndStopsAfterFiveRetries)
+{
+    using namespace std::chrono_literals;
+    CameraRetry retry;
+    CameraRetry::Clock::time_point now{};
+    for (const int seconds : { 2, 4, 8, 16, 32 }) {
+        const auto delay = std::chrono::seconds(seconds);
+        EXPECT_EQ(retry.schedule(now, 2.0), seconds);
+        EXPECT_FALSE(retry.due(now + delay - 1ms));
+        EXPECT_TRUE(retry.due(now + delay));
+        now += delay + 3s; // The next start attempt itself took time.
+    }
+    EXPECT_FALSE(retry.schedule(now, 2.0));
+    EXPECT_FALSE(retry.due(now + 24h));
+}
+
+TEST(CameraRetry, KeepsTheConfiguredInitialIntervalAndCapsTheDelay)
+{
+    CameraRetry retry;
+    for (const double seconds : { 5.0, 10.0, 20.0, 32.0, 32.0 }) {
+        EXPECT_EQ(retry.schedule({}, 5.0), seconds);
+    }
+}
 
 TEST(ProfileParsing, AcceptsCommaAndCrossForms)
 {

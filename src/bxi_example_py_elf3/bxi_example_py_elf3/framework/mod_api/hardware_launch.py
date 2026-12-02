@@ -34,45 +34,86 @@ def declare_hardware_launch_arguments() -> list[Any]:
             default_value="auto",
             description="Enable the hardware IMU reader, or auto-read hardware_config/imu.",
         ),
+        DeclareLaunchArgument(
+            "launch_external_imu",
+            default_value="auto",
+            description="Launch bxi_imu when hardware IMU is disabled (auto/true/false).",
+        ),
     ]
 
 
-def hardware_node_from_context(context) -> Any:
+def hardware_nodes_from_context(
+    context,
+    *,
+    include_external_imu: bool = True,
+) -> list[Any]:
+    from launch.actions import IncludeLaunchDescription
+    from launch.launch_description_sources import PythonLaunchDescriptionSource
     from launch.substitutions import LaunchConfiguration
     from launch_ros.actions import Node
-    from ament_index_python.packages import get_package_prefix
+    from ament_index_python.packages import (
+        get_package_prefix,
+        get_package_share_path,
+    )
 
     config_file = LaunchConfiguration("robot_config_file").perform(context)
     enable_head_arg = LaunchConfiguration("enable_head").perform(context)
     enable_imu_arg = LaunchConfiguration("enable_imu").perform(context)
+    launch_external_imu_arg = (
+        LaunchConfiguration("launch_external_imu").perform(context)
+        if include_external_imu
+        else "false"
+    )
     robot_config = _load_robot_config(config_file)
     enable_head = _resolve_enable_head(enable_head_arg, robot_config)
     enable_imu = _resolve_enable_imu(enable_imu_arg, robot_config)
+    launch_external_imu = _resolve_launch_external_imu(
+        launch_external_imu_arg,
+        enable_imu=enable_imu,
+    )
     hardware_config = _resolve_hardware_config(robot_config, enable_head, enable_imu)
     package_name = "hardware_elf3"
     package_prefix = get_package_prefix(package_name)
     executable_path = os.path.join(package_prefix, "lib", package_name, package_name)
 
+    imu_desc = (
+        "imu=enabled, imu_port=/dev/ttyIMU"
+        if enable_imu
+        else f"imu=disabled, launch_external_imu={str(launch_external_imu).lower()}"
+    )
     print(
         "[bxi hardware config] "
         f"package={package_name}, "
         f"package_prefix={package_prefix}, "
         f"executable={executable_path}, "
-        f"imu={'enabled' if enable_imu else 'disabled'}, "
-        "imu_port=/dev/ttyIMU, "
+        f"{imu_desc}, "
         f"motor_disable=0x{hardware_config['hardware_config/motor_disable']:08X}, "
         f"config_file={config_file or '<none>'}"
     )
 
-    return Node(
-        package=package_name,
-        executable=package_name,
-        name=package_name,
-        output="screen",
-        parameters=[hardware_config],
-        emulate_tty=True,
-        arguments=[("__log_level:=debug")],
-    )
+    actions: list[Any] = [
+        Node(
+            package=package_name,
+            executable=package_name,
+            name=package_name,
+            output="screen",
+            parameters=[hardware_config],
+            emulate_tty=True,
+        )
+    ]
+    if include_external_imu and launch_external_imu:
+        imu_launch = os.path.join(
+            get_package_share_path("bxi_imu"),
+            "launch/imu.launch.py",
+        )
+        actions.append(
+            IncludeLaunchDescription(PythonLaunchDescriptionSource(imu_launch))
+        )
+    return actions
+
+
+def hardware_node_from_context(context) -> Any:
+    return hardware_nodes_from_context(context, include_external_imu=False)[0]
 
 
 def _load_robot_config(config_file: str) -> dict[str, Any]:
@@ -152,6 +193,26 @@ def _resolve_hardware_config(
         motor_disable |= HEAD_MOTOR_DISABLE_MASK
     hardware_config["hardware_config/motor_disable"] = motor_disable
     return hardware_config
+
+
+def _resolve_launch_external_imu(
+    launch_external_imu_arg: str,
+    *,
+    enable_imu: bool,
+) -> bool:
+    if enable_imu:
+        return False
+    mode = str(launch_external_imu_arg or "auto").strip().lower()
+    if mode == "auto":
+        return True
+    parsed = _parse_bool(mode)
+    if parsed is None:
+        print(
+            f"[bxi hardware config] invalid launch_external_imu={launch_external_imu_arg!r}, "
+            "using true."
+        )
+        return True
+    return parsed
 
 
 def _resolve_enable_imu(enable_imu_arg: str, robot_config: dict[str, Any]) -> bool:

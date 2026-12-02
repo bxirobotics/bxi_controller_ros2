@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PASSWORD=Bxi12345go
+export PASSWORD="${BXI_DEPLOY_PASSWORD:-Bxi12345go}"
 
 sudo() {
     command sudo -S -p '' "$@" <<< "$PASSWORD"
@@ -10,12 +10,60 @@ export -f sudo
 
 script_name="${BASH_SOURCE[0]##*/}"
 printf '[进入脚本] %s\n' "$script_name" >&2
-trap '
+service_snapshot_ready=0
+switched=0
+deployed=0
+# These download entry points can run against an older deploy_autostart.sh.
+# Save the actual unit files, drop-ins and enablement links before prepare.
+unit_dirs=(/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system)
+unit_paths() {
+    local dir
+    local -A seen=()
+    for dir in "${unit_dirs[@]}"; do
+        [[ -d "$dir" ]] || continue
+        dir=$(realpath "$dir") || return 1
+        [[ -z "${seen[$dir]:-}" ]] || continue
+        seen[$dir]=1
+        sudo find -H "$dir" \( -name "$service" -o -name "$service.d" -o -name "$service.wants" \
+            -o -name "$service.requires" -o -lname "*/$service" -o -lname "$service" \) \
+            -printf '%p\0' -prune || return 1
+    done
+}
+
+restore_deployment() {
+    local path
+    if systemctl is-active --quiet "$service"; then
+        sudo systemctl stop "$service" || return 1
+    fi
+    if [[ -d "$backup/bxi_rl_controller_ros2_example" ]]; then
+        sudo rm -rf -- "$project" || return 1
+        sudo mv -- "$backup/bxi_rl_controller_ros2_example" "$project" || return 1
+    elif (( switched )); then
+        sudo rm -rf -- "$project" || return 1
+    fi
+    if [[ -f "$backup/robot_config.yaml" ]]; then
+        sudo install -m 0644 "$backup/robot_config.yaml" "$robot_config" || return 1
+    elif (( config_installed )); then
+        sudo rm -f -- "$robot_config" || return 1
+    fi
+    unit_paths > "$stage/current-units" || return 1
+    while IFS= read -r -d '' path; do
+        sudo rm -rf -- "$path" || return 1
+    done < "$stage/current-units"
+    sudo tar -xf "$backup/service.tar" -C / || return 1
+    sudo systemctl daemon-reload || return 1
+    if (( service_was_active )); then sudo systemctl start "$service"; fi
+}
+cleanup() {
     script_status=$?
+    if (( script_status != 0 && service_snapshot_ready && !deployed )); then
+        restore_deployment || echo "Rollback incomplete; inspect $backup" >&2
+    fi
     if [[ -n "${stage:-}" ]]; then rm -rf -- "$stage" || true; fi
     printf "[离开脚本] %s (退出码=%s)\n" "$script_name" "$script_status" >&2
     exit "$script_status"
-' EXIT
+}
+trap cleanup EXIT
 
 workspace=/home/bxi/bxi_ws
 project="$workspace/bxi_rl_controller_ros2_example"
@@ -50,7 +98,7 @@ mkdir -p "$workspace" /home/bxi/.cache/bxi-build/deploy /home/bxi/bxi_archive
 stage="$(mktemp -d /home/bxi/.cache/bxi-build/deploy/usr-pro.XXXXXX)"
 candidate="$stage/bxi_rl_controller_ros2_example"
 download_source() {
-    wget -O "$stage/source.tar.gz" "$repository_url" &&
+    wget --timeout=30 --tries=2 -O "$stage/source.tar.gz" "$repository_url" &&
         tar -xzf "$stage/source.tar.gz" -C "$stage"
 }
 if ! download_source; then
@@ -92,12 +140,19 @@ if [[ -e "$robot_config" || -L "$robot_config" ]]; then
     sudo cp -pL -- "$robot_config" "$backup/robot_config.yaml"
 fi
 
+service_was_active=0
+systemctl is-active --quiet "$service" && service_was_active=1
+config_installed=0
+unit_paths | sed -z 's|^/||' | sort -zu > "$stage/previous-units"
+sudo tar -cf "$backup/service.tar" -C / --null -T "$stage/previous-units"
+service_snapshot_ready=1
 BXI_AUTOSTART_MODE=prepare bash "$scripts/deploy_autostart.sh"
 if [[ -e "$project" ]]; then
     sudo mv "$project" "$backup/"
     echo "previous project retained at $backup/bxi_rl_controller_ros2_example"
 fi
 mv "$candidate" "$project"
+switched=1
 scripts="$project/script"
 
 bash "$scripts/deploy_device_links.sh"
@@ -112,7 +167,9 @@ bash -c '
     exit "$build_status"
 '
 [[ -f install/setup.bash ]] || { echo 'build did not produce install/setup.bash' >&2; exit 1; }
+config_installed=1
 sudo install -m 0644 "$stage/robot_config.yaml" "$robot_config"
 echo "deployment backup: $backup"
 BXI_AUTOSTART_MODE=start bash "$scripts/deploy_autostart.sh"
+deployed=1
 echo "usr deployment complete: $project (ROS_DOMAIN_ID=$domain, service=$(systemctl is-active "$service"))"

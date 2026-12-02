@@ -253,7 +253,7 @@ bool HipnucBackend::decode_byte(uint8_t byte, ImuSample & sample)
 
 void HipnucBackend::set_now(ImuSample & sample) const
 {
-  const auto stamp = rclcpp::Clock(RCL_SYSTEM_TIME).now();
+  const auto stamp = system_clock_.now();
   sample.imu.header.stamp = stamp;
   sample.euler.header.stamp = stamp;
   sample.magnetic.header.stamp = stamp;
@@ -263,7 +263,7 @@ void HipnucBackend::set_now(ImuSample & sample) const
 
 int HipnucBackend::open_serial_port()
 {
-  const int serial = ::open(port_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+  const int serial = ::open(port_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
   if (serial < 0) {
     RCLCPP_ERROR(logger_, "cannot open %s: %s", port_.c_str(), std::strerror(errno));
     return -1;
@@ -287,10 +287,11 @@ int HipnucBackend::open_serial_port()
     return -1;
   }
   settings.c_cflag &= ~CBAUD;
-  settings.c_cflag |= BOTHER | CS8;
+  settings.c_cflag |= BOTHER | CS8 | CREAD | CLOCAL;
   settings.c_cflag &= ~(PARENB | CSTOPB | CRTSCTS);
   settings.c_ispeed = baudrate_;
   settings.c_ospeed = baudrate_;
+  settings.c_oflag = 0;
   settings.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHONL | ISIG);
   settings.c_iflag &=
     ~(IXON | IXOFF | IXANY | IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL);
@@ -302,6 +303,7 @@ int HipnucBackend::open_serial_port()
     ::close(serial);
     return -1;
   }
+  ioctl(serial, TCFLSH, TCIOFLUSH);
   return serial;
 }
 

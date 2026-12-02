@@ -15,6 +15,10 @@ from bxi_example_py_elf3.framework.runtime.mod_loader import (
     _qualify,
     _validate_mod_conflicts,
 )
+from bxi_example_py_elf3.framework.runtime._schema import (
+    as_mapping as _as_mapping,
+    as_string_list as _as_string_list,
+)
 from bxi_example_py_elf3.framework.runtime.state_builder import configured_states
 from bxi_example_py_elf3.framework.runtime.state_machine import (
     RobotStateMachine,
@@ -305,26 +309,8 @@ class StateMachineInspector:
             "warnings": [],
         }
 
-    @staticmethod
-    def _mapping(value: object, context: str) -> Mapping[str, object]:
-        if value is None:
-            return {}
-        if not isinstance(value, Mapping) or not all(
-            isinstance(key, str) for key in value
-        ):
-            raise ValueError(f"{context} must be a string-keyed map")
-        return cast(Mapping[str, object], value)
-
-    @staticmethod
-    def _string_list(value: object, context: str) -> tuple[str, ...]:
-        if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
-            raise ValueError(f"{context} must be a list")
-        result: list[str] = []
-        for index, item in enumerate(value):
-            if not isinstance(item, str):
-                raise ValueError(f"{context}[{index}] must be a string")
-            result.append(item)
-        return tuple(result)
+    _mapping = staticmethod(_as_mapping)
+    _string_list = staticmethod(_as_string_list)
 
 
 __all__ = ["StateMachineInspector"]

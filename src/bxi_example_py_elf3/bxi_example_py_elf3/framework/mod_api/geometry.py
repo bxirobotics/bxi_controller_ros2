@@ -136,10 +136,21 @@ def quat_rotate_inverse(q, v):
         v[2] * (q_conj[0]**2 - q_conj[1]**2 - q_conj[2]**2 + q_conj[3]**2)
     ])
 
-def get_gravity_orientation(quat):
-    """Get gravity vector in body frame"""
-    gravity_vec = np.array([0.0, 0.0, -1.0])
-    return quat_rotate_inverse(quat, gravity_vec)
+def get_gravity_orientation(quat, out=None):
+    """Get gravity vector in body frame for quaternion [w, x, y, z]."""
+    w = quat[0]
+    x = quat[1]
+    y = quat[2]
+    z = quat[3]
+    gx = 2.0 * (w * y - x * z)
+    gy = -2.0 * (w * x + y * z)
+    gz = x * x + y * y - w * w - z * z
+    if out is not None:
+        out[0] = gx
+        out[1] = gy
+        out[2] = gz
+        return out
+    return np.array((gx, gy, gz), dtype=np.float64)
 
 def quaternion_to_euler_array(quat):
     # Ensure quaternion is in the correct format [x, y, z, w]
