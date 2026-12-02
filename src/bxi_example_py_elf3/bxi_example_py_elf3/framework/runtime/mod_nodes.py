@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import Event, RLock, Thread, current_thread
 import time
 from typing import Protocol, cast
 
@@ -170,6 +170,13 @@ class _ModRuntimeWorker:
     ) -> object:
         if self._closed:
             raise RuntimeError("Mod runtime worker is closed")
+        if current_thread() is self._thread:
+            target = cpu_affinity or self._baseline_affinity
+            self._configure_current_thread(target)
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                self._configure_current_thread(self._baseline_affinity)
         request = _WorkerRequest(
             operation,
             args,
@@ -181,6 +188,18 @@ class _ModRuntimeWorker:
         if request.error is not None:
             raise request.error
         return request.result
+
+    def post(
+        self,
+        operation: Callable[..., object],
+        *args: object,
+        cpu_affinity: frozenset[int] | None = None,
+        **kwargs: object,
+    ) -> None:
+        """Enqueue a non-blocking operation on the background worker thread."""
+        if self._closed:
+            return
+        self._requests.put(_WorkerRequest(operation, args, kwargs, cpu_affinity))
 
     def spawn(
         self,
@@ -244,6 +263,12 @@ class _ModRuntimeWorker:
         configure_current_thread(cpus, realtime_priority=0)
 
 
+_ENV_VAR_PATTERN = re.compile(
+    r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}"
+    r"|\$([A-Za-z_][A-Za-z0-9_]*)"
+)
+
+
 class ModNodeManager:
     """Starts, scopes, monitors and deterministically closes Mod nodes."""
 
@@ -295,6 +320,8 @@ class ModNodeManager:
                     self._log_router = None
                 raise
         self._executor: ExecutorLike | None = None
+        self._lifecycle_lock = RLock()
+        self._has_state_nodes = any(spec.lifecycle == "state" for spec in specs)
         self._running: dict[str, _RunningNode] = {}
         self._faults: dict[str, str] = {}
         self._fault_attempts: dict[str, int] = {}
@@ -302,6 +329,8 @@ class ModNodeManager:
         self._stopping_instances: dict[str, _StoppingInstance] = {}
         self._active_states: set[str] = set()
         self._prepared_states: set[str] = set()
+        self._preparing_states: set[str] = set()
+        self._prepare_errors: dict[str, Exception] = {}
         self._parameter_directory: Path | None = None
         self._parameter_files: dict[str, Path] = {}
         self._closed = False
@@ -335,26 +364,134 @@ class ModNodeManager:
             raise
 
     def prepare_state(self, state_name: str) -> None:
-        if state_name in self._active_states or state_name in self._prepared_states:
-            return
-        self._prepared_states.add(state_name)
-        try:
-            self._reconcile()
-            self._ensure_state_nodes_running(state_name)
-        except Exception:
-            self._prepared_states.discard(state_name)
-            self._reconcile_safely()
-            raise
+        with self._lifecycle_lock:
+            if state_name in self._active_states or state_name in self._prepared_states:
+                return
+            self._prepared_states.add(state_name)
+            try:
+                self._reconcile()
+                self._ensure_state_nodes_running(state_name)
+            except Exception:
+                self._prepared_states.discard(state_name)
+                self._reconcile_safely()
+                raise
+
+    def request_prepare_state(self, state_name: str) -> str:
+        """Non-blocking state node preparation safe for the real-time control thread."""
+        if not self._has_state_nodes:
+            return "ready"
+        with self._lifecycle_lock:
+            if state_name in self._preparing_states:
+                return "loading"
+            state_specs = [
+                spec for spec in self._specs.values()
+                if spec.lifecycle == "state" and state_name in spec.states
+            ]
+            if not state_specs:
+                return "ready"
+            for spec in state_specs:
+                if spec.unavailable_error is not None:
+                    self._prepare_errors[state_name] = RuntimeError(
+                        f"Mod node '{spec.id}' is unavailable: {spec.unavailable_error}"
+                    )
+                    return "failed"
+            all_running = all(
+                (handle := self._running.get(spec.id)) is not None
+                and (handle.instance is not None or handle.process is not None)
+                for spec in state_specs
+            )
+            if all_running and (
+                state_name in self._active_states or state_name in self._prepared_states
+            ):
+                return "ready"
+            self._prepare_errors.pop(state_name, None)
+            self._prepared_states.add(state_name)
+            self._preparing_states.add(state_name)
+            worker = self._runtime_worker
+            if worker is None or self._closed:
+                self._run_async_prepare(state_name)
+                status, _ = self.state_preparation_status(state_name)
+                return status
+            worker.post(self._run_async_prepare, state_name)
+            return "loading"
+
+    def state_preparation_status(
+        self, state_name: str
+    ) -> tuple[str, Exception | None]:
+        if not self._has_state_nodes:
+            return "ready", None
+        with self._lifecycle_lock:
+            if state_name in self._preparing_states:
+                return "loading", None
+            error = self._prepare_errors.get(state_name)
+            if error is not None:
+                return "failed", error
+            try:
+                self._ensure_state_nodes_running(state_name)
+            except Exception as exc:
+                return "failed", exc
+            return "ready", None
+
+    def _run_async_prepare(self, state_name: str) -> None:
+        with self._lifecycle_lock:
+            try:
+                if self._closed or state_name not in self._prepared_states:
+                    return
+                self._reconcile()
+                self._ensure_state_nodes_running(state_name)
+            except Exception as exc:
+                self._prepare_errors[state_name] = exc
+                self._prepared_states.discard(state_name)
+                self._reconcile_safely()
+            finally:
+                self._preparing_states.discard(state_name)
+
+    def _reconcile_safely_locked(self) -> None:
+        with self._lifecycle_lock:
+            if not self._closed:
+                self._reconcile_safely()
 
     def cancel_prepared_state(self, state_name: str) -> None:
-        self._prepared_states.discard(state_name)
-        self._reconcile_safely()
+        with self._lifecycle_lock:
+            self._prepared_states.discard(state_name)
+            self._preparing_states.discard(state_name)
+            self._prepare_errors.pop(state_name, None)
+            self._reconcile_safely()
+
+    def cancel_prepared_state_async(self, state_name: str) -> None:
+        if not self._has_state_nodes:
+            return
+        with self._lifecycle_lock:
+            self._prepared_states.discard(state_name)
+            self._preparing_states.discard(state_name)
+            self._prepare_errors.pop(state_name, None)
+            if self._runtime_worker is not None and not self._closed:
+                self._runtime_worker.post(self._reconcile_safely_locked)
+            else:
+                self._reconcile_safely()
 
     def finish_transition(self, from_state: str, to_state: str) -> None:
-        self._active_states.discard(from_state)
-        self._prepared_states.discard(to_state)
-        self._active_states.add(to_state)
-        self._reconcile_safely()
+        with self._lifecycle_lock:
+            self._active_states.discard(from_state)
+            self._prepared_states.discard(to_state)
+            self._preparing_states.discard(to_state)
+            self._prepare_errors.pop(to_state, None)
+            self._active_states.add(to_state)
+            self._reconcile_safely()
+
+    def finish_transition_async(self, from_state: str, to_state: str) -> None:
+        if not self._has_state_nodes:
+            return
+        with self._lifecycle_lock:
+            self._active_states.discard(from_state)
+            self._prepared_states.discard(to_state)
+            self._preparing_states.discard(to_state)
+            self._prepare_errors.pop(to_state, None)
+            self._active_states.add(to_state)
+            if self._runtime_worker is not None and not self._closed:
+                self._runtime_worker.post(self._reconcile_safely_locked)
+            else:
+                self._reconcile_safely()
 
     def attach_executor(self, executor: ExecutorLike) -> None:
         if self._executor is executor:
@@ -411,8 +548,12 @@ class ModNodeManager:
             handle.attached = False
 
     def poll(self) -> None:
-        if self._closed:
-            return
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._poll_locked()
+
+    def _poll_locked(self) -> None:
         desired = self._desired_node_ids()
         now = time.monotonic()
         self._poll_stopping_processes(now)
@@ -558,32 +699,35 @@ class ModNodeManager:
         return result
 
     def close(self) -> None:
-        if self._closed:
-            return
-        self._closed = True
-        self.detach_executor()
-        for node_id in reversed(self._ordered_ids):
-            self._stop_node(node_id, wait=True)
-        for stopping in tuple(self._stopping_processes.values()):
-            if not self._wait_for_stopping_process(stopping):
-                self._log(
-                    "error",
-                    f"Mod node '{stopping.node_id}' still has live processes "
-                    "after SIGKILL",
-                    node_id=stopping.node_id,
-                )
-        self._stopping_processes.clear()
-        for stopping in tuple(self._stopping_instances.values()):
-            self._destroy_instance(stopping.node_id, stopping.instance)
-        self._stopping_instances.clear()
-        self._faults.clear()
-        self._fault_attempts.clear()
-        self._active_states.clear()
-        self._prepared_states.clear()
-        if self._parameter_directory is not None:
-            shutil.rmtree(self._parameter_directory, ignore_errors=True)
-            self._parameter_directory = None
-            self._parameter_files.clear()
+        with self._lifecycle_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self.detach_executor()
+            for node_id in reversed(self._ordered_ids):
+                self._stop_node(node_id, wait=True)
+            for stopping in tuple(self._stopping_processes.values()):
+                if not self._wait_for_stopping_process(stopping):
+                    self._log(
+                        "error",
+                        f"Mod node '{stopping.node_id}' still has live processes "
+                        "after SIGKILL",
+                        node_id=stopping.node_id,
+                    )
+            self._stopping_processes.clear()
+            for stopping in tuple(self._stopping_instances.values()):
+                self._destroy_instance(stopping.node_id, stopping.instance)
+            self._stopping_instances.clear()
+            self._faults.clear()
+            self._fault_attempts.clear()
+            self._active_states.clear()
+            self._prepared_states.clear()
+            self._preparing_states.clear()
+            self._prepare_errors.clear()
+            if self._parameter_directory is not None:
+                shutil.rmtree(self._parameter_directory, ignore_errors=True)
+                self._parameter_directory = None
+                self._parameter_files.clear()
         if self._runtime_worker is not None:
             self._runtime_worker.close()
         if self._log_router is not None:
@@ -1192,18 +1336,13 @@ class ModNodeManager:
 
     @staticmethod
     def _expand_environment(value: str, environment: Mapping[str, str]) -> str:
-        pattern = re.compile(
-            r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}"
-            r"|\$([A-Za-z_][A-Za-z0-9_]*)"
-        )
-
         def replace(match: re.Match[str]) -> str:
             name = match.group(1) or match.group(3)
             default = match.group(2)
             current = environment.get(name, "")
             return current if current else (default or "")
 
-        return pattern.sub(replace, value)
+        return _ENV_VAR_PATTERN.sub(replace, value)
 
     @staticmethod
     def _resolve_interpreter(

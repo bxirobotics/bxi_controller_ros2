@@ -31,6 +31,10 @@ fi
 sudo udevadm control --reload-rules
 sudo timeout 20s udevadm trigger
 sudo timeout 20s udevadm settle
+depth_camera_udev="$script_dir/../src/bxi_depth_camera/tools/install_udev_rules.sh"
+if [[ -f "$depth_camera_udev" ]]; then
+    bash "$depth_camera_udev"
+fi
 sudo systemctl daemon-reload
 sudo systemctl enable bxi-imu-link.service
 sudo systemctl restart bxi-imu-link.service

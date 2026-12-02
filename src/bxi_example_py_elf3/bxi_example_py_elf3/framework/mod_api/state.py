@@ -92,6 +92,11 @@ class RobotControlState(StateBehavior[RobotControlContext], ABC):
         self._logger: LoggerLike | None = None
         self.speed_profile_name: str | None = None
         self._missing_speed_profile_warned = False
+        self._cached_speed_profile_source: Mapping[str, Any] | None = None
+        self._cached_speed_profile_name: str | None = None
+        self._cached_speed_profile_params: tuple[
+            float, float, float, float, float, float, float, float, float
+        ] | None = None
         self._cmd_vel_buffer = np.zeros(3, dtype=np.float32)
         self._motor_frame_buffer: MotorFrame | None = None
 
@@ -147,46 +152,64 @@ class RobotControlState(StateBehavior[RobotControlContext], ABC):
         return cmd_vel
 
     def _profile_cmd_vel(self, ctx: RobotControlContext) -> NDArray[np.float32]:
-        self._cmd_vel_buffer.fill(0.0)
+        buf = self._cmd_vel_buffer
+        buf[0] = 0.0
+        buf[1] = 0.0
+        buf[2] = 0.0
         raw_cmd_vel = getattr(ctx, "current_raw_cmd_vel", None)
-        if raw_cmd_vel is None or not self.speed_profile_name:
-            return self._cmd_vel_buffer
+        profile_name = self.speed_profile_name
+        if raw_cmd_vel is None or not profile_name:
+            return buf
 
         profiles = getattr(ctx, "speed_profiles", {})
-        profile = profiles.get(self.speed_profile_name)
+        profile = profiles.get(profile_name)
         if not isinstance(profile, Mapping):
             if not self._missing_speed_profile_warned:
                 message = (
                     f"state '{self.name}' references unknown speed_profile "
-                    f"'{self.speed_profile_name}'"
+                    f"'{profile_name}'"
                 )
                 self.logger.warning(message)
                 self._missing_speed_profile_warned = True
-            return self._cmd_vel_buffer
+            return buf
 
-        self._cmd_vel_buffer[0] = np.clip(
-            raw_cmd_vel[0] * float(profile.get("vx_scale", 1.0)),
-            float(profile.get("vx_min", -np.inf)),
-            float(profile.get("vx_max", np.inf)),
-        )
-        self._cmd_vel_buffer[1] = np.clip(
-            raw_cmd_vel[1] * float(profile.get("vy_scale", 1.0)),
-            float(profile.get("vy_min", -np.inf)),
-            float(profile.get("vy_max", np.inf)),
-        )
-        self._cmd_vel_buffer[2] = np.clip(
-            raw_cmd_vel[2] * float(profile.get("yaw_scale", 1.0)),
-            float(profile.get("yaw_min", -np.inf)),
-            float(profile.get("yaw_max", np.inf)),
-        )
-        return self._cmd_vel_buffer
+        params = self._cached_speed_profile_params
+        if (
+            params is None
+            or self._cached_speed_profile_source is not profile
+            or self._cached_speed_profile_name != profile_name
+        ):
+            params = (
+                float(profile.get("vx_scale", 1.0)),
+                float(profile.get("vx_min", -np.inf)),
+                float(profile.get("vx_max", np.inf)),
+                float(profile.get("vy_scale", 1.0)),
+                float(profile.get("vy_min", -np.inf)),
+                float(profile.get("vy_max", np.inf)),
+                float(profile.get("yaw_scale", 1.0)),
+                float(profile.get("yaw_min", -np.inf)),
+                float(profile.get("yaw_max", np.inf)),
+            )
+            self._cached_speed_profile_source = profile
+            self._cached_speed_profile_name = profile_name
+            self._cached_speed_profile_params = params
+
+        vx_scale, vx_min, vx_max, vy_scale, vy_min, vy_max, yaw_scale, yaw_min, yaw_max = params
+        vx = float(raw_cmd_vel[0]) * vx_scale
+        vy = float(raw_cmd_vel[1]) * vy_scale
+        yaw = float(raw_cmd_vel[2]) * yaw_scale
+        buf[0] = vx_min if vx < vx_min else (vx_max if vx > vx_max else vx)
+        buf[1] = vy_min if vy < vy_min else (vy_max if vy > vy_max else vy)
+        buf[2] = yaw_min if yaw < yaw_min else (yaw_max if yaw > yaw_max else yaw)
+        return buf
 
     def _publish_cmd_vel(
         self,
         ctx: RobotControlContext,
         cmd_vel: NDArray[np.float32],
     ) -> NDArray[np.float32]:
-        self._cmd_vel_buffer[:] = np.asarray(cmd_vel, dtype=np.float32).reshape(3)
+        if cmd_vel is not self._cmd_vel_buffer:
+            self._cmd_vel_buffer[:] = np.asarray(cmd_vel, dtype=np.float32).reshape(3)
         current_cmd_vel = getattr(ctx, "current_cmd_vel", None)
         if current_cmd_vel is not None:
             current_cmd_vel[:] = self._cmd_vel_buffer

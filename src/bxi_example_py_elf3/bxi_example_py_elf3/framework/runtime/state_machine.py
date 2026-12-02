@@ -41,7 +41,22 @@ class RemoteEventAdapter:
         initial_values: Mapping[str, int] | None = None,
     ) -> None:
         self._event_slots = dict(event_slots)
-        self._last_values = {name: 0 for name in self._event_slots}
+        compiled: list[tuple[str, str, int | None]] = []
+        for event_name, slot_config in self._event_slots.items():
+            if isinstance(slot_config, Mapping):
+                slot_name = slot_config.get("slot")
+                raw_expected = slot_config.get("value")
+                expected_value = None if raw_expected is None else int(raw_expected)
+            else:
+                slot_name = slot_config
+                expected_value = None
+            if not isinstance(slot_name, str):
+                raise ValueError(
+                    f"remote event '{event_name}' must define a string slot"
+                )
+            compiled.append((event_name, slot_name, expected_value))
+        self._compiled_slots = tuple(compiled)
+        self._last_values = {name: 0 for name, _, _ in self._compiled_slots}
         if initial_values:
             self._last_values.update(
                 {
@@ -53,29 +68,14 @@ class RemoteEventAdapter:
 
     def extract_events(self, msg: object, sync_only: bool = False) -> list[str]:
         events: list[str] = []
-        for event_name, slot_config in self._event_slots.items():
-            if isinstance(slot_config, Mapping):
-                slot_name = slot_config.get("slot")
-                expected_value = slot_config.get("value")
-            else:
-                slot_name = slot_config
-                expected_value = None
-            if not isinstance(slot_name, str):
-                raise ValueError(
-                    f"remote event '{event_name}' must define a string slot"
-                )
+        last_values = self._last_values
+        for event_name, slot_name, expected_value in self._compiled_slots:
             value = int(getattr(msg, slot_name, 0))
-            previous = self._last_values.get(event_name, 0)
-            self._last_values[event_name] = value
-            if sync_only:
+            previous = last_values[event_name]
+            last_values[event_name] = value
+            if sync_only or value == previous:
                 continue
-            if expected_value is None and value != previous:
-                events.append(event_name)
-            elif (
-                expected_value is not None
-                and value == int(expected_value)
-                and value != previous
-            ):
+            if expected_value is None or value == expected_value:
                 events.append(event_name)
         return events
 
@@ -405,9 +405,16 @@ class RobotStateMachine:
         if resource_status == "failed":
             self._report_resource_failure(to_state)
             return False
-        if resource_status != "ready":
+        node_status, node_error = self._request_state_nodes(to_state.name)
+        if node_status == "failed":
+            self._report_node_start_failure(
+                to_state.name,
+                node_error or RuntimeError("Mod node preparation failed"),
+            )
+            return False
+        if resource_status != "ready" or node_status != "ready":
             self._cancel_active_transition()
-            self._cancel_resource_preparation()
+            self._cancel_resource_preparation(preserve_state=to_state.name)
             self._pending = None
             self._preparing = PendingResourcePreparation(
                 rule=rule,
@@ -415,7 +422,7 @@ class RobotStateMachine:
                 from_state=self.current.name,
             )
             self._logger.info(
-                "state transition queued for resource preparation: "
+                "state transition queued for resource/node preparation: "
                 f"{self.current.name} ──────▶ {to_state.name} | trigger={trigger}"
             )
             return True
@@ -429,8 +436,10 @@ class RobotStateMachine:
         to_state: StateBehavior[RobotControlContext],
     ) -> bool:
         self._cancel_active_transition()
-        self._cancel_resource_preparation()
-        if self._node_lifecycle is not None:
+        self._cancel_resource_preparation(preserve_state=to_state.name)
+        if self._node_lifecycle is not None and not hasattr(
+            self._node_lifecycle, "request_prepare_state"
+        ):
             try:
                 self._node_lifecycle.prepare_state(to_state.name)
             except Exception as exc:
@@ -446,8 +455,7 @@ class RobotStateMachine:
         try:
             to_state.on_prepare(self._ctx, self.current)
         except Exception:
-            if self._node_lifecycle is not None:
-                self._node_lifecycle.cancel_prepared_state(to_state.name)
+            self._cancel_prepared_state_nodes(to_state.name)
             raise
         try:
             session = transition.plan.create_session(self._ctx, self.current, to_state)
@@ -455,8 +463,7 @@ class RobotStateMachine:
             try:
                 to_state.on_prepare_cancel(self._ctx, self.current)
             finally:
-                if self._node_lifecycle is not None:
-                    self._node_lifecycle.cancel_prepared_state(to_state.name)
+                self._cancel_prepared_state_nodes(to_state.name)
             raise
         self._active = ActiveTransition(
             from_state=self.current,
@@ -485,13 +492,22 @@ class RobotStateMachine:
             return
         to_state = self._states[target_name]
         resource_status = self._state_resource_status(to_state)
-        if resource_status == "loading":
+        node_status, node_error = self._state_node_status(to_state.name)
+        if resource_status == "loading" or node_status == "loading":
             return
         self._preparing = None
         if resource_status == "failed":
+            self._cancel_prepared_state_nodes(to_state.name)
             self._report_resource_failure(to_state)
             return
+        if node_status == "failed":
+            self._report_node_start_failure(
+                to_state.name,
+                node_error or RuntimeError("Mod node preparation failed"),
+            )
+            return
         if self.current.name != preparing.from_state:
+            self._cancel_prepared_state_nodes(to_state.name)
             self._logger.info(
                 "discarded prepared state transition because source changed: "
                 f"{preparing.from_state} ──────▶ {to_state.name} | "
@@ -499,6 +515,7 @@ class RobotStateMachine:
             )
             return
         if not self._can_enter_transition(preparing.rule, preparing.trigger):
+            self._cancel_prepared_state_nodes(to_state.name)
             return
         transition = preparing.rule.transition or self._default_transition
         self._commit_transition(
@@ -507,6 +524,32 @@ class RobotStateMachine:
             transition,
             to_state,
         )
+
+    def _request_state_nodes(self, state_name: str) -> tuple[str, Exception | None]:
+        lifecycle = self._node_lifecycle
+        if lifecycle is None or not hasattr(lifecycle, "request_prepare_state"):
+            return "ready", None
+        status = lifecycle.request_prepare_state(state_name)
+        if status == "failed":
+            _, error = lifecycle.state_preparation_status(state_name)
+            return "failed", error
+        return status, None
+
+    def _state_node_status(self, state_name: str) -> tuple[str, Exception | None]:
+        lifecycle = self._node_lifecycle
+        if lifecycle is None or not hasattr(lifecycle, "state_preparation_status"):
+            return "ready", None
+        return lifecycle.state_preparation_status(state_name)
+
+    def _cancel_prepared_state_nodes(self, state_name: str) -> None:
+        lifecycle = self._node_lifecycle
+        if lifecycle is None:
+            return
+        cancel_async = getattr(lifecycle, "cancel_prepared_state_async", None)
+        if callable(cancel_async):
+            cancel_async(state_name)
+        else:
+            lifecycle.cancel_prepared_state(state_name)
 
     @staticmethod
     def _request_state_resources(
@@ -570,22 +613,33 @@ class RobotStateMachine:
         try:
             active.to_state.on_prepare_cancel(self._ctx, active.from_state)
         finally:
-            if self._node_lifecycle is not None:
-                self._node_lifecycle.cancel_prepared_state(active.to_state.name)
+            self._cancel_prepared_state_nodes(active.to_state.name)
 
-    def _cancel_resource_preparation(self) -> None:
+    def _cancel_resource_preparation(self, *, preserve_state: str | None = None) -> None:
+        preparing = self._preparing
         self._preparing = None
+        if (
+            preparing is not None
+            and preparing.rule.to_state is not None
+            and preparing.rule.to_state != preserve_state
+        ):
+            self._cancel_prepared_state_nodes(preparing.rule.to_state)
 
     def _finish_active_transition(self) -> None:
         active = self._active
         if active is None:
             return
         active.from_state.on_exit(self._ctx)
-        if self._node_lifecycle is not None:
-            self._node_lifecycle.finish_transition(
-                active.from_state.name,
-                active.to_state.name,
-            )
+        lifecycle = self._node_lifecycle
+        if lifecycle is not None:
+            finish_async = getattr(lifecycle, "finish_transition_async", None)
+            if callable(finish_async):
+                finish_async(active.from_state.name, active.to_state.name)
+            else:
+                lifecycle.finish_transition(
+                    active.from_state.name,
+                    active.to_state.name,
+                )
         self.current = active.to_state
         self.state_elapsed = 0.0
         self._pending = None

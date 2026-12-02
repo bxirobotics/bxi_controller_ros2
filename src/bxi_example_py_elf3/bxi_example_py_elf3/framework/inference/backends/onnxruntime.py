@@ -60,6 +60,7 @@ class OnnxBackend(InferenceBackend):
                 else ["CPUExecutionProvider"]
             )
 
+        self._artifact_path = artifact.resolved_path
         self._session = ort.InferenceSession(
             str(artifact.resolved_path) if model_source is None else model_source,
             providers=providers,
@@ -114,10 +115,17 @@ class OnnxBackend(InferenceBackend):
         if not self._binding_failed:
             try:
                 self._prepare_io_binding(inputs)
-            except Exception:
+            except Exception as exc:
                 # Some execution providers or unusual tensor layouts cannot
                 # bind caller-owned CPU buffers. Correct inference remains
                 # available through session.run; do not retry every cycle.
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "ONNX IO binding unavailable for %s (%s); falling back to session.run",
+                    self._artifact_path,
+                    exc,
+                )
                 self._binding_failed = True
                 self._io_binding = None
                 self._output_ortvalues.clear()

@@ -22,12 +22,6 @@ generate_ros_config() {
         return 1
     }
     awk -v domain="$domain" '
-        /^(KillMode|KillSignal|TimeoutStopSec|SendSIGKILL)=/ { next }
-        /^\[Service\]$/ {
-            print
-            print "KillMode=control-group\nKillSignal=SIGINT\nTimeoutStopSec=15s\nSendSIGKILL=yes"
-            next
-        }
         /^Environment=ROS_DOMAIN_ID=(XX|[0-9]+)$/ { $0 = "Environment=ROS_DOMAIN_ID=" domain }
         { print }
     ' "$template"

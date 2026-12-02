@@ -41,13 +41,10 @@ from bxi_example_py_elf3.framework.platform import (
     RobotObservation,
 )
 
-from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ELF3_RESET_JOINTS, ROBOT_NAME as robot_name
+from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.ros_messages import (
-    motor_command, robot_reset_request, simulation_reset_request,
+    motor_command, robot_reset_request,
 )
-
-dof_num = ELF3_RESET_JOINTS.dof_num
-joint_name = ELF3_RESET_JOINTS.names
 
 
 class BxiExample(Node):
@@ -89,7 +86,7 @@ class BxiExample(Node):
         self._next_imu_startup_warning = 0.0
         self.raw_cmd_vel = np.zeros(3, dtype=np.float32)
         self.pending_remote_events = deque()
-        self._joint_source = NamedJointStateSource(dtype=np.float64)
+        self._joint_source = NamedJointStateSource(dtype=np.float32)
         self._joint_received = False
         self._bad_joint_state_warned = False
         self._joint_snapshot: JointStateBuffer | None = None
@@ -200,9 +197,10 @@ class BxiExample(Node):
     #                                    ROS话题部分                                   #
     # ---------------------------------------------------------------------------- #
     def init_pub_sub(self):
-        # 订阅和发布主题
+        # Keep IMU, joint state, remote, and status callbacks isolated so
+        # high-rate IMU frames never queue behind joint decoding or remote I/O.
+        self.imu_callback_group = MutuallyExclusiveCallbackGroup()
         self.io_callback_group = MutuallyExclusiveCallbackGroup()
-        # Keep remote messages ordered, independently of sensor callbacks.
         self.remote_callback_group = MutuallyExclusiveCallbackGroup()
         self.status_callback_group = MutuallyExclusiveCallbackGroup()
         qos = QoSProfile(
@@ -221,13 +219,6 @@ class BxiExample(Node):
             String, state_machine_info_topic, 10
         )
 
-        self.odom_sub = self.create_subscription(
-            nav_msgs.msg.Odometry,
-            self.topic_prefix + "odom",
-            self._imu_diagnostics.wrap("odom", self.odom_callback),
-            qos,
-            callback_group=self.io_callback_group,
-        )
         self.actuator_sub = self.create_subscription(
             bxiMsg.ActuatorStates,
             self.topic_prefix + "actuator_states",
@@ -240,14 +231,7 @@ class BxiExample(Node):
             self.topic_prefix + "imu_data",
             self._imu_diagnostics.wrap("imu", self.imu_callback),
             qos,
-            callback_group=self.io_callback_group,
-        )
-        self.touch_sub = self.create_subscription(
-            bxiMsg.TouchSensor,
-            self.topic_prefix + "touch_sensor",
-            self._imu_diagnostics.wrap("touch", self.touch_callback),
-            qos,
-            callback_group=self.io_callback_group,
+            callback_group=self.imu_callback_group,
         )
         self.joy_sub = self.create_subscription(
             bxiMsg.MotionCommands,
@@ -267,12 +251,8 @@ class BxiExample(Node):
         self.rest_srv = self.create_client(
             bxiSrv.RobotReset, self.topic_prefix + "robot_reset"
         )
-        self.sim_rest_srv = self.create_client(
-            bxiSrv.SimulationReset, self.topic_prefix + "sim_reset"
-        )
 
         self.lock_in = Lock()
-        self.lock_ou = self.lock_in  # Lock()
 
         self.get_logger().info(
             "motor override input: "
@@ -335,13 +315,12 @@ class BxiExample(Node):
 
     def snapshot_control_inputs(self):
         """Copy the latest ROS inputs into one coherent framework observation."""
-        self._check_imu_runtime_safety()
         with self.lock_in:
             latest_joints = self._joint_source.view
             if self._joint_snapshot is None:
                 self._joint_snapshot = JointStateBuffer(
                     latest_joints.layout,
-                    dtype=np.float64,
+                    dtype=np.float32,
                 )
                 self._observation = RobotObservation(
                     joints=self._joint_snapshot.view,
@@ -357,6 +336,7 @@ class BxiExample(Node):
                 timestamp_ns=latest_joints.timestamp_ns,
             )
             quat, gyro, acceleration = self._imu_sample
+            imu_state = (self._imu_received, self._imu_last_received_at)
             np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
             events = (
                 ()
@@ -364,6 +344,10 @@ class BxiExample(Node):
                 else tuple(self.pending_remote_events)
             )
             self.pending_remote_events.clear()
+        if self.imu_required:
+            BxiExample._evaluate_imu_runtime_safety(self, *imu_state)
+        if self._imu_protection_latched:
+            events = ()
         self._quat_xyzw_snapshot[:] = quat
         self._quat_wxyz_snapshot[:] = quat[3], quat[0], quat[1], quat[2]
         self._omega_snapshot[:] = gyro
@@ -376,10 +360,16 @@ class BxiExample(Node):
             return
         if not self.imu_required:
             return
-        now = time.monotonic()
         with self.lock_in:
             last_received_at = self._imu_last_received_at
             imu_received = self._imu_received
+        BxiExample._evaluate_imu_runtime_safety(self, imu_received, last_received_at)
+
+    @staticmethod
+    def _evaluate_imu_runtime_safety(self, imu_received, last_received_at):
+        if self._shutting_down.is_set() or not self.context.ok():
+            return
+        now = time.monotonic()
         if not imu_received or last_received_at is None:
             return
         if not self._imu_protection_latched and (
@@ -439,13 +429,24 @@ class BxiExample(Node):
             force=True,
         )
 
-    def publish_motor_frame(self, frame: MotorFrame):
+    def publish_motor_frame(
+        self,
+        frame: MotorFrame,
+        *,
+        state_name: str | None = None,
+    ):
         """Convert a framework motor frame into the ELF3 ROS command message."""
         if self._shutting_down.is_set() or not self.context.ok():
             return
-        state_name = self.runtime.framework.current_state_name
-        override_permitted = self.motor_override_allow_in_zero_torque or (
-            state_name != "com.bxi.basic_actions/zero_torque"
+        if state_name is None:
+            state_name = self.runtime.current_state_name
+        override_permitted = (
+            not self._imu_protection_latched
+            and state_name != "com.bxi.basic_actions/imu_protection"
+            and (
+                self.motor_override_allow_in_zero_torque
+                or state_name != "com.bxi.basic_actions/zero_torque"
+            )
         )
         frame = self._motor_override.apply(
             frame,
@@ -499,17 +500,6 @@ class BxiExample(Node):
         self.rest_srv.call_async(req)
         return True
 
-    def sim_robot_reset(self):
-        req = simulation_reset_request(ELF3_RESET_JOINTS)
-
-        while not self.sim_rest_srv.wait_for_service(timeout_sec=1.0):
-            print("service not available, waiting again...")
-
-        self.sim_rest_srv.call_async(req)
-
-    def joint_callback(self, msg):
-        self._update_joint_state(msg.name, msg.position, msg.velocity)
-
     def actuator_callback(self, msg):
         self._update_joint_state(msg.name, msg.position, msg.velocity)
 
@@ -545,9 +535,6 @@ class BxiExample(Node):
                 msg.yawdot_des,
             )
             self.pending_remote_events.extend(events)
-
-        if self.step < 2:
-            return
 
     def motor_override_callback(self, msg):
         """Validate and atomically replace the final named-joint override."""
@@ -608,7 +595,6 @@ class BxiExample(Node):
         self.get_logger().warning(f"invalid motor override: {message}")
 
     def imu_callback(self, msg):
-        self._imu_diagnostics.phase("imu", "validate")
         if self.imu_required:
             stamp_status, stamp_age_ms = self._imu_stamp_observer.observe(msg.header.stamp)
             if stamp_status != "fresh":
@@ -661,16 +647,9 @@ class BxiExample(Node):
             first_frame = not self._imu_received
             self._imu_received = True
             self._imu_last_received_at = time.monotonic()
-        self._imu_diagnostics.phase("imu", "updated")
         self._imu_diagnostics.accepted(lock_wait_ns)
         if first_frame:
             self.get_logger().info(f"received first IMU frame on {self.topic_prefix}imu_data")
-
-    def touch_callback(self, _msg):
-        pass
-
-    def odom_callback(self, _msg):  # 全局里程计（上帝视角，仅限仿真使用）
-        pass
 
 
 def main(args=None):
@@ -679,7 +658,7 @@ def main(args=None):
     rclpy.init(args=args)
     node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
 
-    executor = MultiThreadedExecutor(num_threads=3)
+    executor = MultiThreadedExecutor(num_threads=4)
     try:
         executor.add_node(node)
         node.runtime.attach_executor(executor)

@@ -39,7 +39,12 @@ class ControlPlatformAdapter(Protocol):
     ) -> tuple[RobotObservation, Sequence[str]]:
         ...
 
-    def publish_motor_frame(self, frame: MotorFrame) -> None:
+    def publish_motor_frame(
+        self,
+        frame: MotorFrame,
+        *,
+        state_name: str | None = None,
+    ) -> None:
         ...
 
 
