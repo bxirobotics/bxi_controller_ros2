@@ -14,15 +14,15 @@ CASES = [
     ("elf3-arm-08.local", 38),
     ("elf3-124", 154),
     ("elf3-202", 232),
-    ("elf3-203", 1),
-    ("elf3-204", 2),
-    ("elf3-232", 30),
-    ("elf3-233", 31),
-    ("elf3-255", 53),
-    ("elf3-434", 232),
-    ("elf3-435", 1),
-    ("elf3-436", 2),
-    ("elf3-999", 101),
+    ("elf3-203", 31),
+    ("elf3-204", 32),
+    ("elf3-232", 60),
+    ("elf3-233", 61),
+    ("elf3-255", 83),
+    ("elf3-404", 232),
+    ("elf3-405", 31),
+    ("elf3-406", 32),
+    ("elf3-999", 221),
 ]
 
 
@@ -49,23 +49,21 @@ def test_generated_configs_agree(config_env, hostname, domain):
     assert f"ros_domain_id: {domain}" in config.splitlines()
     assert f"robot_id: '{hostname.split('.')[0].split('-')[-1]}'" in config.splitlines()
     service = subprocess.run(
-        ["bash", str(SCRIPTS / "generate_ros_config.sh"),
-         str(SCRIPTS / "ros_elf_launch.service"), str(domain)],
-        capture_output=True, text=True, check=True,
+        ["bash", str(SCRIPTS / "generate_ros_config.sh")],
+        env=config_env, capture_output=True, text=True, check=True,
     )
     assert f"Environment=ROS_DOMAIN_ID={domain}" in service.stdout.splitlines()
 
 
-@pytest.mark.parametrize("script", ["deploy_autostart.sh", "usr_pro.sh", "test_pro.sh"])
 @pytest.mark.parametrize("hostname, domain", CASES)
-def test_entry_point_preflight(config_env, script, hostname, domain):
+def test_load_ros_identity_matches_domain_rule(config_env, hostname, domain):
     config_env["TEST_HOSTNAME"] = hostname
-    # Run only the hostname preflight block; never invoke sudo or deployment.
-    source = (SCRIPTS / script).read_text()
-    start = source.index('short_hostname="$(hostname)"')
-    preflight = source[start:].split("\n\n", 1)[0]
     result = subprocess.run(
-        ["bash", "-euc", preflight + '\nprintf "%s\\n" "$domain"'],
+        [
+            "bash",
+            "-euc",
+            f'source "{SCRIPTS / "generate_ros_config.sh"}"; load_ros_identity; printf "%s\\n" "$domain"',
+        ],
         env=config_env, capture_output=True, text=True, check=True,
     )
     assert result.stdout.strip() == str(domain)
@@ -84,12 +82,12 @@ def test_invalid_hostname_preserves_config(config_env, hostname):
     assert output.read_text() == "existing config\n"
 
 
-@pytest.mark.parametrize("domain", ["0", "000", "233", "255", "-1", "abc"])
-def test_explicit_domain_is_validated(domain):
+@pytest.mark.parametrize("extra_args", [["1"], ["ros_elf_launch.service", "31"]])
+def test_generate_ros_config_rejects_extra_arguments(config_env, extra_args):
+    config_env["TEST_HOSTNAME"] = "elf3-001"
     result = subprocess.run(
-        ["bash", str(SCRIPTS / "generate_ros_config.sh"),
-         str(SCRIPTS / "ros_elf_launch.service"), domain],
-        capture_output=True, text=True,
+        ["bash", str(SCRIPTS / "generate_ros_config.sh"), *extra_args],
+        env=config_env, capture_output=True, text=True,
     )
-    assert result.returncode != 0
+    assert result.returncode == 2
     assert not result.stdout

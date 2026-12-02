@@ -537,14 +537,17 @@ private:
                           pub_depth_info_, depth_frame_id(),
                           config_.rectify_depth, true);
         }
+        std::shared_ptr<ob::ColorFrame> color_frame;
+        cv::Mat cached_color_bgr;
         if (need_color) {
-            auto color = frameset->getColorFrame();
-            if (color) {
-                auto image = color_bgr(color);
+            color_frame = frameset->getColorFrame();
+            if (color_frame) {
+                cached_color_bgr = color_bgr(color_frame);
                 const auto profile =
-                    color->getStreamProfile()->as<ob::VideoStreamProfile>();
+                    color_frame->getStreamProfile()->as<ob::VideoStreamProfile>();
                 publish_calibrated_image(
-                    image.data, image.cols, image.rows, image.step, CV_8UC3,
+                    cached_color_bgr.data, cached_color_bgr.cols,
+                    cached_color_bgr.rows, cached_color_bgr.step, CV_8UC3,
                     "bgr8", color_frame_id(), stamp, pub_color_,
                     pub_color_info_,
                     calibration_from(profile, config_.orbbec_fallback_hfov,
@@ -571,8 +574,12 @@ private:
             }
         }
         if (need_rgbd) {
-            publish_rgbd(frameset->getColorFrame(),
-                         aligned ? aligned->getDepthFrame() : nullptr, stamp);
+            if (!color_frame) {
+                color_frame = frameset->getColorFrame();
+            }
+            publish_rgbd(color_frame,
+                         aligned ? aligned->getDepthFrame() : nullptr, stamp,
+                         cached_color_bgr.empty() ? nullptr : &cached_color_bgr);
         }
         if (need_infra1) {
             auto frame = frameset->getFrame(OB_FRAME_IR_LEFT);
@@ -618,16 +625,35 @@ private:
         return millimeters;
     }
 
+    static bool depth_is_unit_millimeter(const std::shared_ptr<ob::DepthFrame> &depth)
+    {
+        return std::fabs(depth->getValueScale() - 1.0F) <= 1.0e-6F;
+    }
+
     void publish_rgbd(const std::shared_ptr<ob::ColorFrame> &color,
                       const std::shared_ptr<ob::DepthFrame> &depth,
-                      const rclcpp::Time &stamp)
+                      const rclcpp::Time &stamp,
+                      const cv::Mat *cached_color = nullptr)
     {
 #if BXI_DEPTH_CAMERA_HAS_RGBD_MSG
         if (!has_rgbd_inputs(color, depth)) {
             return;
         }
-        auto color_image = color_bgr(color);
-        auto depth_image = depth_millimeters(depth);
+        cv::Mat decoded_color;
+        const cv::Mat &color_image =
+            cached_color ? *cached_color : (decoded_color = color_bgr(color));
+        const int depth_width = static_cast<int>(depth->getWidth());
+        const int depth_height = static_cast<int>(depth->getHeight());
+        const auto depth_bytes =
+            static_cast<std::size_t>(depth_width) * depth_height * sizeof(std::uint16_t);
+        std::vector<std::uint16_t> scaled_depth;
+        const void *depth_ptr = nullptr;
+        if (depth_is_unit_millimeter(depth) && depth->getDataSize() >= depth_bytes) {
+            depth_ptr = depth->getData();
+        } else {
+            scaled_depth = depth_millimeters(depth);
+            depth_ptr = scaled_depth.data();
+        }
         const auto color_profile =
             color->getStreamProfile()->as<ob::VideoStreamProfile>();
         const auto calibration =
@@ -640,23 +666,21 @@ private:
                                  color_image.rows, color_image.step, CV_8UC3,
                                  "bgr8", color_frame_id(), stamp);
         message.depth = make_image(
-            depth_image.data(), static_cast<int>(depth->getWidth()),
-            static_cast<int>(depth->getHeight()),
-            static_cast<std::size_t>(depth->getWidth()) *
-                sizeof(std::uint16_t),
+            depth_ptr, depth_width, depth_height,
+            static_cast<std::size_t>(depth_width) * sizeof(std::uint16_t),
             CV_16UC1, "16UC1", color_frame_id(), stamp);
         message.rgb_camera_info = make_camera_info(
             color_image.cols, color_image.rows, color_frame_id(), stamp,
             calibration, false);
         message.depth_camera_info = make_camera_info(
-            static_cast<int>(depth->getWidth()),
-            static_cast<int>(depth->getHeight()), color_frame_id(), stamp,
+            depth_width, depth_height, color_frame_id(), stamp,
             calibration, false);
         pub_rgbd_->publish(std::move(message));
 #else
         (void)color;
         (void)depth;
         (void)stamp;
+        (void)cached_color;
 #endif
     }
 
@@ -703,11 +727,21 @@ private:
         }
         const int width = static_cast<int>(depth->getWidth());
         const int height = static_cast<int>(depth->getHeight());
-        auto millimeters = depth_millimeters(depth);
+        const auto expected_bytes =
+            static_cast<std::size_t>(width) * height * sizeof(std::uint16_t);
+        std::vector<std::uint16_t> millimeters;
+        const void *data_ptr = nullptr;
+        if (depth_is_unit_millimeter(depth) &&
+            depth->getDataSize() >= expected_bytes) {
+            data_ptr = depth->getData();
+        } else {
+            millimeters = depth_millimeters(depth);
+            data_ptr = millimeters.data();
+        }
         const auto profile =
             depth->getStreamProfile()->as<ob::VideoStreamProfile>();
         publish_calibrated_image(
-            millimeters.data(), width, height,
+            data_ptr, width, height,
             static_cast<std::size_t>(width) * sizeof(std::uint16_t), CV_16UC1,
             "16UC1", frame_id, stamp, image, info,
             calibration_from(profile, config_.orbbec_fallback_hfov,

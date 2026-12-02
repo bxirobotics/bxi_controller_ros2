@@ -15,6 +15,7 @@ from rclpy.logging import get_logger
 from bxi_example_py_elf3.framework.joints import JointCommandDefaults
 from bxi_example_py_elf3.framework.mod_api import TransitionSpec
 
+from bxi_example_py_elf3.framework.runtime._schema import log_at
 from bxi_example_py_elf3.framework.runtime.control_scheduler import (
     ControlCycleResult,
     ControlScheduler,
@@ -227,7 +228,8 @@ class RobotControlRuntime:
             )
 
     def snapshot(self, *, include_graph: bool = False) -> dict[str, object] | None:
-        """Return a coherent status snapshot, or None near a control deadline."""
+        """Allow one control period to find a safe window for a fresh snapshot."""
+        # A periodic status timer can land in the same guard window every tick.
         if not self._wait_for_maintenance_window(self.period_sec):
             return None
         if not self._framework_lock.acquire(blocking=False):
@@ -265,7 +267,7 @@ class RobotControlRuntime:
             next_period_sec = self.framework.desired_control_period
 
         if frame is not None and not self._stop_event.is_set():
-            self._platform.publish_motor_frame(frame)
+            self._platform.publish_motor_frame(frame, state_name=state_name)
         return ControlCycleResult(
             state=state_name,
             next_period_sec=next_period_sec,
@@ -424,13 +426,19 @@ class RobotControlRuntime:
 
     def _wait_for_maintenance_window(self, timeout_sec: float) -> bool:
         wait_deadline = time.monotonic() + max(0.0, timeout_sec)
-        while not self.scheduler.maintenance_window_available(
-            self.config.maintenance_guard_sec
-        ):
-            if self._stop_event.is_set() or time.monotonic() >= wait_deadline:
+        while True:
+            if self._stop_event.is_set():
                 return False
-            self._stop_event.wait(0.0005)
-        return not self._stop_event.is_set()
+            wait_sec = self.scheduler.maintenance_wait_sec(
+                self.config.maintenance_guard_sec
+            )
+            if wait_sec <= 0.0:
+                return True
+            remaining = wait_deadline - time.monotonic()
+            if remaining <= 0.0:
+                return False
+            if self._stop_event.wait(min(wait_sec, remaining)):
+                return False
 
     def _report_control_timing(self) -> None:
         timing = self.scheduler.timing_snapshot(reset_window=True)
@@ -513,23 +521,7 @@ class RobotControlRuntime:
             sys.setswitchinterval(original)
 
     def _log(self, level: str, message: str) -> bool:
-        logger = self._logger
-        try:
-            # rclpy binds severity to the Python source location of a log call.
-            # Keep each severity on a distinct call line instead of using one
-            # dynamic getattr call for INFO, WARNING and ERROR.
-            if level == "info":
-                logger.info(message)
-                return True
-            if level == "warning":
-                logger.warning(message)
-                return True
-            if level == "error":
-                logger.error(message)
-                return True
-            return False
-        except Exception:
-            return False
+        return log_at(self._logger, level, message)
 
 
 __all__ = [

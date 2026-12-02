@@ -55,6 +55,13 @@ class OutputDecoder(ABC):
     def output(self) -> PolicyOutput:
         ...
 
+    def reset(self) -> None:
+        pass
+
+    @abstractmethod
+    def decode_into(self, outputs: Mapping[str, NDArray[np.generic]]) -> None:
+        ...
+
 
 class JointPolicy:
     """Small base for hand-written policies with a class-defined joint contract.
@@ -104,10 +111,6 @@ class JointPolicy:
 
     def reset(self) -> None:
         pass
-
-    @abstractmethod
-    def decode_into(self, outputs: Mapping[str, NDArray[np.generic]]) -> None:
-        ...
 
 
 class Policy:

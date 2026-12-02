@@ -29,6 +29,13 @@ selecting one model or changing discovery order does not change its input. This
 remains a numerical smoke test; use representative policy inputs when making a
 final deployment-accuracy decision.
 
+The ELF3 ONNX Runtime backend and MJLab example accept
+`BXI_ONNX_INTRA_OP_THREADS` (a positive integer, default `4`) when creating a
+session. For example, prefix a benchmark or launch command with
+`BXI_ONNX_INTRA_OP_THREADS=1`. Compare latency at the deployed control rate,
+including p95/p99 after idle time between ticks. Different models can favor
+different thread counts.
+
 Useful variants:
 
 ```bash

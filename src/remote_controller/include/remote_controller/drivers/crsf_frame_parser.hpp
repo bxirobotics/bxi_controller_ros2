@@ -98,11 +98,20 @@ private:
         return value == kSyncByte || value == kReceiverAddress;
     }
 
+    static constexpr std::size_t kMaxBufferSize = 256;
+
     void process_buffer()
     {
+        if (buffer_.size() > kMaxBufferSize) {
+            buffer_.erase(buffer_.begin(), buffer_.end() - kMaxBufferSize);
+        }
         while (!buffer_.empty()) {
             if (!is_frame_address(buffer_.front())) {
-                buffer_.erase(buffer_.begin());
+                std::size_t skip = 1;
+                while (skip < buffer_.size() && !is_frame_address(buffer_[skip])) {
+                    ++skip;
+                }
+                buffer_.erase(buffer_.begin(), buffer_.begin() + skip);
                 continue;
             }
             if (buffer_.size() < 2) {

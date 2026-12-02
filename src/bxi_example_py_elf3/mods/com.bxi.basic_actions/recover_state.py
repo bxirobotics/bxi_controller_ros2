@@ -9,7 +9,6 @@ from bxi_example_py_elf3.policies import (
 from bxi_example_py_elf3.framework.mod_api import ResourceHandle
 from bxi_example_py_elf3.framework.mod_api import RobotControlState
 from bxi_example_py_elf3.framework.mod_api import StateBehavior
-from bxi_example_py_elf3.framework.mod_api.geometry import quaternion_to_euler_array
 from bxi_example_py_elf3.framework.mod_api.transition import (
     EntryFrameProvider,
     MotorFrame,
@@ -44,6 +43,17 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             raise RuntimeError("recover policy has not been selected")
         return self._active_policy
 
+    @staticmethod
+    def _pitch_rad(quat_xyzw) -> float:
+        x, y, z, w = quat_xyzw
+        sin_pitch = max(-1.0, min(1.0, 2.0 * (w * y - z * x)))
+        return math.asin(sin_pitch)
+
+    def is_available(self, ctx: RobotControlContext) -> bool:
+        if not super().is_available(ctx):
+            return False
+        return abs(self._pitch_rad(ctx.current_quat_xyzw)) > (math.pi / 4.0)
+
     def on_prepare(
         self, ctx: RobotControlContext, from_state: StateBehavior[RobotControlContext]
     ) -> None:
@@ -60,17 +70,17 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             )
 
     def _configure_motion(self, ctx: RobotControlContext) -> bool:
-        angles = quaternion_to_euler_array(ctx.current_quat_xyzw)
-        angles[angles > math.pi] -= 2 * math.pi
-        if angles[1] < -(math.pi / 4.0):
+        pitch = self._pitch_rad(ctx.current_quat_xyzw)
+        if pitch < -(math.pi / 4.0):
             self._active_policy = self._face_policy.get()
             self._active_policy.configure_range(start_frame=0, end_frame=355)
             self.end_frame_trim = 20
-        elif angles[1] > (math.pi / 4.0):
+        elif pitch > (math.pi / 4.0):
             self._active_policy = self._policy.get()
             self._active_policy.configure_range(start_frame=0, end_frame=295)
             self.end_frame_trim = 0
         else:
+            self._active_policy = None
             self.motion_selected = False
             return False
         self.motion_selected = True
@@ -90,7 +100,7 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def sample_running_frame(
         self, ctx: RobotControlContext, dt: float, *, advance: bool
     ) -> MotorFrame | None:
-        if self.policy.finished():
+        if not self.motion_selected or self.policy.finished():
             return None
         output = self.policy.step(
             ctx.inference_frame,
@@ -100,6 +110,8 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         return self._motor_frame_from_target(ctx, output.joints)
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
+        if not self.motion_selected:
+            return
         if self.policy.finished(self.end_frame_trim):
             ctx.request_state(
                 "com.bxi.basic_actions/normal",

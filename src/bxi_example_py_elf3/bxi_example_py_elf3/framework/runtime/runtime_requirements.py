@@ -17,6 +17,8 @@ from typing import cast
 
 from ament_index_python.packages import PackageNotFoundError, get_package_prefix
 
+from ._schema import as_mapping
+
 
 @dataclass(frozen=True)
 class PythonRequirement:
@@ -463,9 +465,7 @@ def _host_library_exists(library: str) -> bool:
 
 
 def _mapping(value: object, context: str) -> Mapping[str, object]:
-    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
-        raise ValueError(f"{context} must be a string-keyed map")
-    return cast(Mapping[str, object], value)
+    return as_mapping(value, context, allow_none=False)
 
 
 __all__ = [

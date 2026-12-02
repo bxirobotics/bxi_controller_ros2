@@ -3,9 +3,9 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <linux/joystick.h>
+#include <poll.h>
 #include <set>
 #include <string>
-#include <sys/select.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
@@ -114,26 +114,25 @@ private:
         }
 
         while (!stop_flag_) {
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(fd_, &fds);
-            struct timeval tv;
-            tv.tv_sec = 0;
-            tv.tv_usec = 100000;
-
-            const int selected = select(fd_ + 1, &fds, nullptr, nullptr, &tv);
+            struct pollfd pfd {};
+            pfd.fd = fd_;
+            pfd.events = POLLIN;
+            const int ready = poll(&pfd, 1, 100);
             if (stop_flag_) {
                 break;
             }
-            if (selected == 0) {
+            if (ready == 0) {
                 touch_runtime_sources();
                 continue;
             }
-            if (selected < 0) {
+            if (ready < 0) {
                 if (errno == EINTR) {
                     continue;
                 }
-                log("joystick select failed: " + config_.name);
+                log("joystick poll failed: " + config_.name);
+                break;
+            }
+            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
                 break;
             }
 

@@ -38,6 +38,38 @@ def _scheduler():
     )
 
 
+def test_status_timer_in_guard_window_still_reports_current_state(monkeypatch):
+    runtime = RobotControlRuntime.__new__(RobotControlRuntime)
+    runtime.scheduler = _scheduler()
+    runtime.config = ControlRuntimeConfig()
+    runtime._framework_lock = Lock()
+    runtime._last_control_events = ()
+    runtime.framework = Mock()
+    runtime._stop_event = Mock()
+    runtime._stop_event.is_set.return_value = False
+    clock = Mock()
+    monkeypatch.setattr("bxi_example_py_elf3.framework.platform.runtime.time", clock)
+    monkeypatch.setattr("bxi_example_py_elf3.framework.runtime.control_scheduler.time", clock)
+
+    def set_time(ns):
+        clock.monotonic_ns.return_value = ns
+        clock.monotonic.return_value = ns / 1e9
+        runtime.scheduler._next_wake_ns = (ns // 20_000_000 + 1) * 20_000_000
+
+    def advance(seconds):
+        set_time(clock.monotonic_ns() + round(seconds * 1e9))
+        return False
+
+    runtime._stop_event.wait.side_effect = advance
+    for tick, current in enumerate(("zero_torque", "pd_brake", "initial_pos")):
+        # The 10 Hz timer always fires 2 ms before a 50 Hz control deadline.
+        set_time(18_000_000 + tick * 100_000_000)
+        runtime.framework.snapshot.return_value = {"current": {"name": current}}
+        info = runtime.snapshot()
+        assert info is not None
+        assert info["current"]["name"] == current
+
+
 def test_scheduler_sleeps_until_absolute_deadline():
     scheduler = _scheduler()
     scheduler._stop_event = Mock()
@@ -147,11 +179,11 @@ def test_remote_subscriptions_do_not_share_sensor_callback_group(demo_class):
         c.args[1]: c.kwargs["callback_group"]
         for c in node.create_subscription.call_args_list
     }
-    assert groups["hardware/imu_data"] is node.io_callback_group
+    assert groups["hardware/imu_data"] is node.imu_callback_group
     assert groups["hardware/actuator_states"] is node.io_callback_group
     assert groups["motion_commands"] is node.remote_callback_group
     assert groups["hardware/actuators_cmds_override"] is node.remote_callback_group
-    assert node.io_callback_group is not node.remote_callback_group
+    assert len({node.imu_callback_group, node.io_callback_group, node.remote_callback_group}) == 3
 
 
 def test_graph_is_encoded_once_but_present_in_every_message():
@@ -294,6 +326,9 @@ def test_motor_frame_wire_format(demo_class, size, contiguous):
     node = Mock()
     node._shutting_down.is_set.return_value = False
     node.context.ok.return_value = True
+    node._imu_protection_latched = False
+    node.motor_override_allow_in_zero_torque = False
+    node.runtime.current_state_name = "com.bxi.basic_actions/normal"
     node._motor_override.apply.return_value = frame
     expected = ActuatorCmds()
     expected.header.frame_id = "elf3"
@@ -604,3 +639,146 @@ def test_cpu_sampling_runs_only_at_maintenance_rate():
         runtime._maintenance_loop()
     assert runtime._cpu_usage.sample.call_count == 2  # Baseline + one tick.
     runtime._report_control_timing.assert_called_once_with()
+
+
+def test_scheduler_period_switch_uses_current_cycle_deadline():
+    from bxi_example_py_elf3.framework.runtime.control_scheduler import ControlCycleResult
+
+    scheduler_ref = []
+
+    def cycle():
+        scheduler_ref[0].request_stop()
+        return ControlCycleResult(state="fast", active=True, next_period_sec=0.005)
+
+    scheduler = ControlScheduler(
+        cycle, period_sec=0.02, compute_budget_sec=0.004, logger=Mock()
+    )
+    scheduler_ref.append(scheduler)
+    with patch.object(scheduler, "_configure_current_thread"), patch(
+        "bxi_example_py_elf3.framework.runtime.control_scheduler.time.monotonic_ns",
+        side_effect=[1_000_000_000, 1_000_000_000, 1_000_000_000, 1_010_000_000],
+    ):
+        scheduler._run()
+    snap = scheduler.timing_snapshot()
+    assert snap["fatal_error"] is None
+    assert snap["cycles"] == 1
+    assert snap["skipped_periods"] == 0
+    assert snap["deadline_misses"] == 0
+    assert snap["period_ms"] == pytest.approx(5.0)
+
+
+def test_output_decoder_and_joint_policy_contracts():
+    from bxi_example_py_elf3.framework.inference.api import InferenceFrame, PolicyOutput
+    from bxi_example_py_elf3.framework.inference.contract import PolicyJointContract
+    from bxi_example_py_elf3.framework.inference.policy import (
+        InputBuilder,
+        JointPolicy,
+        OutputDecoder,
+        Policy,
+    )
+    from bxi_example_py_elf3.framework.joints import (
+        JointLayout,
+        JointStateBuffer,
+        JointTargetBuffer,
+    )
+
+    layout = JointLayout.create(["j0"])
+    contract = PolicyJointContract(observation=layout, action=layout)
+
+    # OutputDecoder requires decode_into; JointPolicy does not.
+    class IncompleteDecoder(OutputDecoder):
+        @property
+        def output(self):
+            return PolicyOutput(joints=JointTargetBuffer(layout).view)
+
+    with pytest.raises(TypeError, match="decode_into"):
+        IncompleteDecoder()
+
+    class MinimalJointPolicy(JointPolicy):
+        joint_contract = contract
+
+    assert isinstance(MinimalJointPolicy(), JointPolicy)
+
+    class EchoBuilder(InputBuilder):
+        def __init__(self):
+            self._inputs = {"obs": np.zeros(1, dtype=np.float32)}
+            self.reset_calls = 0
+
+        @property
+        def joint_contract(self):
+            return contract
+
+        @property
+        def inputs(self):
+            return self._inputs
+
+        def reset(self, frame, joints):
+            self.reset_calls += 1
+
+        def build_into(self, frame, joints, dt, *, advance):
+            self._inputs["obs"][:] = joints.position
+
+    class EchoDecoder(OutputDecoder):
+        def __init__(self):
+            self._buf = JointTargetBuffer(layout)
+            self._out = PolicyOutput(joints=self._buf.view)
+            self.reset_calls = 0
+
+        @property
+        def output(self):
+            return self._out
+
+        def reset(self):
+            self.reset_calls += 1
+
+        def decode_into(self, outputs):
+            self._buf.update_position(outputs["act"])
+
+    backend = Mock()
+    backend.run.side_effect = lambda inputs: {"act": inputs["obs"] * 2.0}
+    runtime = Mock()
+    runtime.open_backend.return_value = backend
+    runtime.options = SimpleNamespace(warmup_runs=1)
+    builder, decoder = EchoBuilder(), EchoDecoder()
+    policy = Policy(Mock(), builder, decoder, name="echo", runtime=runtime)
+
+    joints = JointStateBuffer(layout)
+    joints.update(np.array([1.5], dtype=np.float32), np.zeros(1, dtype=np.float32))
+    frame = InferenceFrame(
+        joints=joints.view,
+        quat_wxyz=np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32),
+        angular_velocity=np.zeros(3, dtype=np.float32),
+        command=np.zeros(3, dtype=np.float32),
+    )
+    policy.reset(frame)
+    assert builder.reset_calls == 1 and decoder.reset_calls == 1
+    out = policy.step(frame, 0.02)
+    np.testing.assert_allclose(out.joints.position, [3.0])
+
+
+def test_recover_state_availability_and_unselected_guard():
+    import importlib.util
+    import math
+    from pathlib import Path
+
+    recover_path = (
+        Path(__file__).resolve().parents[1]
+        / "mods"
+        / "com.bxi.basic_actions"
+        / "recover_state.py"
+    )
+    spec = importlib.util.spec_from_file_location("_test_recover_state", recover_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    state = module.RecoverState("com.bxi.basic_actions/recover", 10, Mock(), Mock())
+    # Upright: pitch = 0 -> unavailable.
+    upright_ctx = SimpleNamespace(current_quat_xyzw=np.array([0.0, 0.0, 0.0, 1.0]))
+    assert state.is_available(upright_ctx) is False
+    # Fallen forward / backward: |pitch| = pi/2 > pi/4 -> available.
+    half = math.sqrt(0.5)
+    assert state.is_available(SimpleNamespace(current_quat_xyzw=np.array([0.0, half, 0.0, half]))) is True
+    assert state.is_available(SimpleNamespace(current_quat_xyzw=np.array([0.0, -half, 0.0, half]))) is True
+    # Before a recover motion is selected, sampling/updating must return safely instead of raising.
+    assert state.sample_running_frame(upright_ctx, 0.02, advance=True) is None
+    state.on_update(upright_ctx, 0.02)

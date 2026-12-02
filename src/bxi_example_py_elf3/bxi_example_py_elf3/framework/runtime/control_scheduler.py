@@ -15,6 +15,7 @@ from bxi_example_py_elf3.framework.platform.cpu_affinity import (
     configure_current_thread,
     format_cpu_set,
 )
+from ._schema import log_at
 
 
 @dataclass(frozen=True)
@@ -192,10 +193,16 @@ class ControlScheduler:
 
     def timing_snapshot(self, *, reset_window: bool = False) -> dict[str, object]:
         with self._stats_lock:
-            wake = list(self._wake_ns)
-            cycle = list(self._cycle_ns)
-            frame_interval = list(self._frame_interval_ns)
-            finish_late = list(self._finish_late_ns)
+            if reset_window:
+                wake, self._wake_ns = self._wake_ns, []
+                cycle, self._cycle_ns = self._cycle_ns, []
+                frame_interval, self._frame_interval_ns = self._frame_interval_ns, []
+                finish_late, self._finish_late_ns = self._finish_late_ns, []
+            else:
+                wake = list(self._wake_ns)
+                cycle = list(self._cycle_ns)
+                frame_interval = list(self._frame_interval_ns)
+                finish_late = list(self._finish_late_ns)
             window_cycles = self._window_cycles
             window_budget_overruns = self._window_budget_overruns
             window_deadline_misses = self._window_deadline_misses
@@ -209,7 +216,10 @@ class ControlScheduler:
             fatal_error = self._fatal_error
             period_ns = self.period_ns
             if reset_window:
-                self._reset_window_locked()
+                self._window_cycles = 0
+                self._window_budget_overruns = 0
+                self._window_deadline_misses = 0
+                self._window_skipped_periods = 0
         return {
             "period_ms": period_ns / 1_000_000.0,
             "compute_budget_ms": self.compute_budget_ns / 1_000_000.0,
@@ -250,6 +260,18 @@ class ControlScheduler:
         minimum_ns = max(0, int(round(float(minimum_sec) * 1_000_000_000.0)))
         next_wake_ns = self._next_wake_ns
         return next_wake_ns is None or time.monotonic_ns() + minimum_ns < next_wake_ns
+
+    def maintenance_wait_sec(self, minimum_sec: float) -> float:
+        """Return how long to sleep past the imminent control cycle, or 0 if safe."""
+        minimum_ns = max(0, int(round(float(minimum_sec) * 1_000_000_000.0)))
+        next_wake_ns = self._next_wake_ns
+        if next_wake_ns is None:
+            return 0.0
+        now_ns = time.monotonic_ns()
+        if now_ns + minimum_ns < next_wake_ns:
+            return 0.0
+        wait_ns = max(0, next_wake_ns - now_ns) + self.compute_budget_ns
+        return max(0.002, wait_ns / 1_000_000_000.0)
 
     def _run(self) -> None:
         self._configure_current_thread()
@@ -323,7 +345,9 @@ class ControlScheduler:
             )
             budget_overrun = cycle_ns > self.compute_budget_ns
 
-            next_release_ns = release_ns + next_period_ns
+            # The current cycle owns cycle_period_ns; any newly requested period
+            # takes effect starting from the boundary of the current cycle.
+            next_release_ns = deadline_ns
             skipped_periods = 0
             # A small overrun runs the overdue release immediately and catches
             # the original time line on a later short cycle.  Skip only release
@@ -361,7 +385,7 @@ class ControlScheduler:
         current_period_sec: float,
         current_period_ns: int,
     ) -> tuple[float, int]:
-        if requested_sec is None:
+        if requested_sec is None or requested_sec == current_period_sec:
             return current_period_sec, current_period_ns
         if isinstance(requested_sec, bool) or not isinstance(
             requested_sec, (int, float)
@@ -458,7 +482,7 @@ class ControlScheduler:
                     "count": self._total_deadline_misses,
                 }
                 self._last_miss = miss_event
-        return dict(miss_event) if miss_event is not None else None
+        return miss_event
 
     def _configure_current_thread(self) -> None:
         cpu_description = (
@@ -494,21 +518,7 @@ class ControlScheduler:
         self._window_skipped_periods = 0
 
     def _log(self, level: str, message: str) -> None:
-        logger = self._logger
-        try:
-            # rclpy binds severity to a Python log call's source location.
-            # A shared dynamic call line can emit INFO once and then reject a
-            # later WARNING or ERROR from that same line.
-            if level == "info":
-                logger.info(message)
-                return
-            if level == "warning":
-                logger.warning(message)
-                return
-            if level == "error":
-                logger.error(message)
-        except Exception:
-            pass
+        log_at(self._logger, level, message)
 
 
 __all__ = ["ControlCycleResult", "ControlScheduler"]

@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from bxi_example_py_elf3.framework.mod_api.geometry import (
     get_gravity_orientation,
-    matrix_to_quaternion_simple,
-    quaternion_conjugate,
-    quaternion_multiply,
-    quaternion_to_rotation_matrix,
-    yaw_quat,
 )
 from .joints import (
     ELF3_ISAAC_PARAMETERS,
@@ -37,21 +34,57 @@ class _MotionGeometry:
     init_to_world: np.ndarray
 
     def compute_init_to_world(self, robot_quat, motion_quat):
-        yaw_motion_matrix = quaternion_to_rotation_matrix(
-            yaw_quat(motion_quat)
-        ).reshape(3, 3)
-        yaw_robot_matrix = quaternion_to_rotation_matrix(yaw_quat(robot_quat)).reshape(
-            3, 3
-        )
-        self.init_to_world = yaw_robot_matrix @ yaw_motion_matrix.T
+        mw, mx, my, mz = motion_quat
+        rw, rx, ry, rz = robot_quat
+        yaw_motion = math.atan2(2.0 * (mw * mz + mx * my), 1.0 - 2.0 * (my * my + mz * mz))
+        yaw_robot = math.atan2(2.0 * (rw * rz + rx * ry), 1.0 - 2.0 * (ry * ry + rz * rz))
+        half = 0.5 * (yaw_robot - yaw_motion)
+        target = getattr(self, "init_to_world", None)
+        if target is None or target.shape != (4,):
+            target = np.empty(4, dtype=np.float64)
+            self.init_to_world = target
+        target[0] = math.cos(half)
+        target[1] = 0.0
+        target[2] = 0.0
+        target[3] = math.sin(half)
 
-    def compute_relmatrix(self, robot_quat, motion_quat):
-        rel_quat = quaternion_multiply(
-            matrix_to_quaternion_simple(self.init_to_world), motion_quat
-        )
-        rel_quat = quaternion_multiply(quaternion_conjugate(robot_quat), rel_quat)
-        rel_quat /= max(float(np.linalg.norm(rel_quat)), 1e-8)
-        return quaternion_to_rotation_matrix(rel_quat)[:, :2].reshape(-1)
+    def compute_relmatrix(self, robot_quat, motion_quat, out=None):
+        iw, ix, iy, iz = self.init_to_world
+        mw, mx, my, mz = motion_quat
+        # q_tmp = init_to_world ⊗ motion_quat (ix == iy == 0)
+        tw = iw * mw - iz * mz
+        tx = iw * mx - iz * my
+        ty = iw * my + iz * mx
+        tz = iw * mz + iz * mw
+
+        rw, rx, ry, rz = robot_quat
+        # rel_quat = conj(robot_quat) ⊗ q_tmp
+        w = rw * tw + rx * tx + ry * ty + rz * tz
+        x = rw * tx - rx * tw - ry * tz + rz * ty
+        y = rw * ty + rx * tz - ry * tw - rz * tx
+        z = rw * tz - rx * ty + ry * tx - rz * tw
+
+        inv_norm = 1.0 / max(math.sqrt(w * w + x * x + y * y + z * z), 1e-8)
+        w *= inv_norm
+        x *= inv_norm
+        y *= inv_norm
+        z *= inv_norm
+
+        r00 = 1.0 - 2.0 * (y * y + z * z)
+        r01 = 2.0 * (x * y - z * w)
+        r10 = 2.0 * (x * y + z * w)
+        r11 = 1.0 - 2.0 * (x * x + z * z)
+        r20 = 2.0 * (x * z - y * w)
+        r21 = 2.0 * (y * z + x * w)
+        if out is not None:
+            out[0] = r00
+            out[1] = r01
+            out[2] = r10
+            out[3] = r11
+            out[4] = r20
+            out[5] = r21
+            return out
+        return np.array((r00, r01, r10, r11, r20, r21), dtype=np.float32)
 
 
 class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
@@ -134,7 +167,7 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         self._inputs = {"obs": self._input, "time_step": self._time_input}
         self._action = np.zeros(self.num_actions, dtype=np.float32)
         self._previous_action = np.zeros(self.num_actions, dtype=np.float32)
-        self._alignment_checkpoint = np.empty((3, 3), dtype=np.float64)
+        self._alignment_checkpoint = np.empty(4, dtype=np.float64)
         self._target = self._target_buffer.position
         np.copyto(self._target, self._parameters.default_position)
         self._joint_delta = np.empty(self.num_actions, dtype=np.float32)
@@ -201,10 +234,10 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         obs[0:29] = self.motioninputpos[t]
         obs[29:58] = self.motioninputvel[t]
         offset = 58
-        obs[offset : offset + 6] = self.compute_relmatrix(quat, motion_quat)
+        self.compute_relmatrix(quat, motion_quat, out=obs[offset : offset + 6])
         offset += 6
         if self._include_gravity:
-            obs[offset : offset + 3] = get_gravity_orientation(quat)
+            get_gravity_orientation(quat, out=obs[offset : offset + 3])
             offset += 3
         obs[offset : offset + 3] = omega
         offset += 3
@@ -398,7 +431,7 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         self._inputs = {"obs": self._input, "time_step": self._time_input}
         self._action = np.zeros(self.num_actions, dtype=np.float32)
         self._previous_action = np.zeros(self.num_actions, dtype=np.float32)
-        self._alignment_checkpoint = np.empty((3, 3), dtype=np.float64)
+        self._alignment_checkpoint = np.empty(4, dtype=np.float64)
         self._target = self._target_buffer.position
         np.copyto(self._target, self._parameters.default_position)
         self._scaled_action = np.empty(self.num_actions, dtype=np.float32)
@@ -416,21 +449,22 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         }
         if "motion_anchor_pos_b" in self.observation_names:
             raise ValueError("models requiring motion_anchor_pos_b are not supported")
-        self._feature_values = {
-            name: np.empty(feature_dims[name], dtype=np.float32)
-            for name in self.observation_names
-        }
         self.history_buffers: dict[str, HistoryBuffer] = {}
         self._feature_slices: dict[str, slice] = {}
+        self._feature_values: dict[str, np.ndarray] = {}
         offset = 0
         for name, history_length in zip(
             self.observation_names, self.observation_history_lengths
         ):
             dim = feature_dims[name]
             width = dim * history_length
-            self._feature_slices[name] = slice(offset, offset + width)
+            feature_slice = slice(offset, offset + width)
+            self._feature_slices[name] = feature_slice
             if history_length > 1:
+                self._feature_values[name] = np.empty(dim, dtype=np.float32)
                 self.history_buffers[name] = HistoryBuffer(history_length, (dim,))
+            else:
+                self._feature_values[name] = self._obs[feature_slice]
             offset += width
         if offset != self.num_obs:
             raise ValueError(f"obs dim mismatch: layout={offset}, model={self.num_obs}")
@@ -515,15 +549,14 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
 
         values = self._feature_values
         self._build_command_window_into(t, values["command"])
-        values["motion_anchor_ori_b"][:] = self.compute_relmatrix(quat, motion_quat)
-        values["projected_gravity"][:] = get_gravity_orientation(quat)
+        self.compute_relmatrix(quat, motion_quat, out=values["motion_anchor_ori_b"])
+        get_gravity_orientation(quat, out=values["projected_gravity"])
         values["base_ang_vel"][:] = omega
         np.subtract(
             q,
             self._parameters.default_position,
-            out=self._joint_delta,
+            out=values["joint_pos"],
         )
-        values["joint_pos"][:] = self._joint_delta
         values["joint_vel"][:] = dq
         values["actions"][:] = self._previous_action
         if "base_lin_vel" in values:
@@ -534,11 +567,10 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         for name, history_length in zip(
             self.observation_names, self.observation_history_lengths
         ):
+            if history_length == 1:
+                continue
             target = self._obs[self._feature_slices[name]]
             value = values[name]
-            if history_length == 1:
-                target[:] = value
-                continue
             history = self.history_buffers[name]
             if not history.initialized:
                 if advance_history:

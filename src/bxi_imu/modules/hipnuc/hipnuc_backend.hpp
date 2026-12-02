@@ -52,6 +52,7 @@ private:
   std::string port_;
   int baudrate_;
   rclcpp::Logger logger_;
+  mutable rclcpp::Clock system_clock_{RCL_SYSTEM_TIME};
   int fd_{-1};
   std::atomic<bool> opened_{false};
   hipnuc_raw_t raw_{};

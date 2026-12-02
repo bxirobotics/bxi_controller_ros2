@@ -1,6 +1,8 @@
 """Platform receive/lifecycle regression tests. Never start hardware."""
 import importlib
 import json
+from pathlib import Path
+import runpy
 from threading import Event, Lock
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,6 +13,31 @@ import pytest
 from bxi_example_py_elf3.imu_diagnostics import ImuReceiveDiagnostics
 from bxi_example_py_elf3.framework.platform.runtime import RobotControlRuntime
 from bxi_example_py_elf3.framework.runtime.control_scheduler import ControlScheduler
+
+
+@pytest.mark.parametrize("hardware,external,expected", [
+    ("false", "true", True), ("false", "auto", True),
+    ("false", "false", False), ("true", "true", False),
+])
+def test_walk_launch_selects_imu_owner(tmp_path, monkeypatch, hardware, external, expected):
+    from launch import LaunchContext
+    from launch.actions import IncludeLaunchDescription, OpaqueFunction
+    from launch_ros.actions import Node
+    from ament_index_python import packages
+
+    monkeypatch.setattr(packages, "get_package_prefix", lambda _: str(tmp_path))
+    monkeypatch.setattr(packages, "get_package_share_path", lambda _: tmp_path)
+    path = Path(__file__).resolve().parents[1] / "launch/example_walk_hw.launch.py"
+    description = runpy.run_path(str(path))["generate_launch_description"]()
+    action = next(a for a in description.entities if isinstance(a, OpaqueFunction))
+    ctx = LaunchContext()
+    ctx.launch_configurations.update(
+        robot_config_file="", enable_head="false", enable_imu=hardware,
+        launch_external_imu=external,
+    )
+    nodes = action.execute(ctx)
+    assert isinstance(nodes[0], Node)
+    assert [type(a) for a in nodes[1:]] == ([IncludeLaunchDescription] if expected else [])
 
 
 class Clock:
@@ -285,3 +312,32 @@ def test_callback_diagnostics_remain_readable_while_input_lock_is_blocked(demo_c
         worker.join(2.0)
     assert not worker.is_alive() and not errors
     assert node._imu_diagnostics.snapshot()["accepted"] == 1
+
+
+@pytest.mark.parametrize(
+    "latched,state_name,allow_zero,expected_permitted",
+    [
+        (True, "com.bxi.basic_actions/normal", True, False),
+        (False, "com.bxi.basic_actions/imu_protection", True, False),
+        (False, "com.bxi.basic_actions/zero_torque", False, False),
+        (False, "com.bxi.basic_actions/zero_torque", True, True),
+        (False, "com.bxi.basic_actions/normal", False, True),
+    ],
+)
+def test_motor_override_blocked_during_imu_protection(
+    demo_class, latched, state_name, allow_zero, expected_permitted
+):
+    from builtin_interfaces.msg import Time
+    from bxi_example_py_elf3.framework.joints import JointLayout
+    from bxi_example_py_elf3.framework.mod_api.frame import MotorFrame
+
+    frame = MotorFrame.create(JointLayout.create(["j0"]), [0.0], [0.0], [0.0])
+    node = platform()
+    node._imu_protection_latched = latched
+    node.motor_override_allow_in_zero_torque = allow_zero
+    node._motor_override = Mock(apply=Mock(return_value=frame))
+    node.get_clock = Mock(return_value=Mock(now=Mock(return_value=Mock(to_msg=Mock(return_value=Time())))))
+    node.act_pub = Mock()
+    demo_class.publish_motor_frame(node, frame, state_name=state_name)
+    assert node._motor_override.apply.call_args.kwargs["permitted"] is expected_permitted
+    node.act_pub.publish.assert_called_once()
