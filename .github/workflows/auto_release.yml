@@ -102,6 +102,17 @@ jobs:
           source: bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz,bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz.sha256
           target: ${{ secrets.DEPLOY_PATH }}
 
+      - name: Keep the three newest download versions
+        shell: bash
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          bash .github/scripts/prune-downloads.sh "." bxi_rl_controller_ros2_example_ .tar.gz
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
