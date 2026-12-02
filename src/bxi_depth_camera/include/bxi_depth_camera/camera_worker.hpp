@@ -43,6 +43,10 @@ public:
         return logical_name_;
     }
     bool stale(std::chrono::steady_clock::time_point now) const override;
+    bool has_received_frame() const noexcept override
+    {
+        return last_frame_ns_.load(std::memory_order_relaxed) != 0;
+    }
     void stop() noexcept override;
 
 protected:
@@ -150,6 +154,7 @@ private:
     mutable std::mutex log_mutex_;
     mutable std::map<std::string, std::chrono::steady_clock::time_point>
         log_times_;
+    std::mutex rectification_mutex_;
     std::map<std::string, RectificationMaps> rectification_maps_;
 
     std::mutex pointcloud_mutex_;

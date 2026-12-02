@@ -159,10 +159,15 @@ public:
         , second_hole_filter_(config_.second_hole_filling_mode)
     {
         try {
+            if (config_.enable_color) {
+                color_thread_ =
+                    std::thread(&RealSenseCamera::run_color_worker, this);
+            }
             start_sensors();
             video_thread_ =
                 std::thread(&RealSenseCamera::run_video_worker, this);
         } catch (...) {
+            stop_sensors();
             stop_color_worker();
             throw;
         }
@@ -227,12 +232,17 @@ private:
         }
 
         std::lock_guard<std::mutex> lock(time_mutex_);
-        if (!time_base_initialized_ || previous_camera_time_ms_ > timestamp_ms) {
+        // Only reset the time base on large hardware clock wrap/reset (>1s),
+        // not normal few-ms inter-sensor callback arrival jitter.
+        if (!time_base_initialized_ ||
+            (previous_camera_time_ms_ - timestamp_ms) > 1000.0) {
             ros_time_base_ns_ = node_.now().nanoseconds();
             camera_time_base_ms_ = timestamp_ms;
+            previous_camera_time_ms_ = timestamp_ms;
             time_base_initialized_ = true;
+        } else if (timestamp_ms > previous_camera_time_ms_) {
+            previous_camera_time_ms_ = timestamp_ms;
         }
-        previous_camera_time_ms_ = timestamp_ms;
         const auto elapsed_ns = static_cast<std::int64_t>(
             std::llround((timestamp_ms - camera_time_base_ms_) * 1.0e6));
         return rclcpp::Time(ros_time_base_ns_ + elapsed_ns,
@@ -855,6 +865,7 @@ private:
 
     rs2::frameset process_depth(rs2::frameset frameset)
     {
+        std::lock_guard<std::mutex> lock(depth_filter_mutex_);
         rs2::frame processed = frameset;
         if (config_.decimation_enabled) {
             processed = decimation_filter_.process(processed);
@@ -887,6 +898,7 @@ private:
         if (!depth_filters_enabled()) {
             return frame;
         }
+        std::lock_guard<std::mutex> lock(depth_filter_mutex_);
         rs2::frame processed = frame;
         if (config_.decimation_enabled) {
             processed = decimation_filter_.process(processed);
@@ -1104,6 +1116,7 @@ private:
     std::vector<ActiveSensor> active_sensors_;
     rs2::syncer syncer_{ 1 };
     rs2::align align_to_color_;
+    std::mutex depth_filter_mutex_;
     rs2::decimation_filter decimation_filter_;
     rs2::threshold_filter threshold_filter_;
     rs2::spatial_filter spatial_filter_;
@@ -1129,7 +1142,7 @@ private:
     std::condition_variable color_cv_;
     std::deque<PendingColorFrame> color_queue_;
     bool color_stopping_{ false };
-    std::thread color_thread_{ &RealSenseCamera::run_color_worker, this };
+    std::thread color_thread_;
     std::uint64_t dropped_color_frames_{ 0 };
 
     std::mutex video_mutex_;

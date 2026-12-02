@@ -499,7 +499,13 @@ void CameraManager::reconcile()
         }
         for (const auto &key : removals) {
             remove_camera(key, "configuration changed");
-            failures_.erase(key);
+        }
+        for (auto it = failures_.begin(); it != failures_.end();) {
+            if (pending_restarts_.count("*") || pending_restarts_.count(it->second.logical_name)) {
+                it = failures_.erase(it);
+            } else {
+                ++it;
+            }
         }
         pending_restarts_.clear();
         next_discovery_ = std::chrono::steady_clock::time_point::min();
@@ -540,6 +546,9 @@ void CameraManager::reconcile()
     // disconnect event. It is not the normal discovery mechanism.
     std::vector<std::string> stale_workers;
     for (const auto &entry : workers_) {
+        if (entry.second->has_received_frame()) {
+            failures_.erase(entry.first);
+        }
         if (entry.second->stale(now)) {
             stale_workers.push_back(entry.first);
             if (entry.second->descriptor().backend == "realsense") {
@@ -550,13 +559,9 @@ void CameraManager::reconcile()
         }
     }
     for (const auto &key : stale_workers) {
+        const auto descriptor = workers_.at(key)->descriptor();
         remove_camera(key, "stream timed out");
-        failures_[key] =
-            Failure{ now + std::chrono::duration_cast<
-                                std::chrono::steady_clock::duration>(
-                                std::chrono::duration<double>(positive(
-                                    get_parameter("retry_interval_sec")))),
-                     {}, {} };
+        record_failure(descriptor, "stream timed out");
     }
     if (!stale_workers.empty()) {
         next_discovery_ = std::chrono::steady_clock::time_point::min();
@@ -566,8 +571,8 @@ void CameraManager::reconcile()
     // A device that was found but failed to start needs a timed retry. Outside
     // that failure path, healthy runtime discovery is strictly event-driven.
     const bool retry_due = std::any_of(
-        failures_.begin(), failures_.end(), [&now](const auto &entry) {
-            return now >= entry.second.retry_at;
+        failures_.begin(), failures_.end(), [&](const auto &entry) {
+            return workers_.count(entry.first) == 0 && entry.second.retry.due(now);
         });
     const bool absence_retry = !force_discovery && failures_.empty() &&
                                workers_.empty() && now >= next_discovery_;
@@ -600,39 +605,29 @@ void CameraManager::reconcile()
         discovered[descriptor.key()] = descriptor;
     }
 
-    std::vector<std::string> removals;
+    std::vector<std::pair<std::string, std::string>> removals;
     for (const auto &entry : workers_) {
         const auto found = discovered.find(entry.first);
         if (found == discovered.end()) {
-            removals.push_back(entry.first);
+            removals.emplace_back(entry.first, "disconnected");
         } else if (entry.second->logical_name() !=
                    logical_name_for(found->second.serial)) {
-            removals.push_back(entry.first);
+            removals.emplace_back(entry.first, "logical name changed");
             failures_.erase(entry.first);
-        } else if (entry.second->stale(now)) {
-            removals.push_back(entry.first);
-            failures_[entry.first] =
-                Failure{ now + std::chrono::duration_cast<
-                                   std::chrono::steady_clock::duration>(
-                                   std::chrono::duration<double>(positive(
-                                       get_parameter("retry_interval_sec")))),
-                         {},
-                         {} };
         }
     }
-    for (const auto &key : removals) {
-        remove_camera(key, discovered.count(key) == 0 ? "disconnected" :
-                                                        "stream timed out");
+    for (const auto &removal : removals) {
+        remove_camera(removal.first, removal.second);
     }
     for (const auto &entry : discovered) {
         if (workers_.count(entry.first) != 0) {
             continue;
         }
         const auto failure = failures_.find(entry.first);
-        if (failure != failures_.end() && now < failure->second.retry_at) {
+        if (failure != failures_.end() && !failure->second.retry.due(now)) {
             continue;
         }
-        start_camera(entry.second, now);
+        start_camera(entry.second);
     }
     for (auto iterator = failures_.begin(); iterator != failures_.end();) {
         if (discovered.count(iterator->first) == 0 &&
@@ -644,8 +639,7 @@ void CameraManager::reconcile()
     }
 }
 
-void CameraManager::start_camera(const DeviceDescriptor &descriptor,
-                                 std::chrono::steady_clock::time_point now)
+void CameraManager::start_camera(const DeviceDescriptor &descriptor)
 {
     try {
         const auto logical = logical_name_for(descriptor.serial);
@@ -655,32 +649,31 @@ void CameraManager::start_camera(const DeviceDescriptor &descriptor,
                 make_realsense_camera(*this, descriptor, logical, config) :
                 make_orbbec_camera(*this, descriptor, logical, config);
         workers_[descriptor.key()] = std::move(worker);
-        failures_.erase(descriptor.key());
         RCLCPP_INFO(
             get_logger(),
             "camera online: backend=%s, serial=%s, logical_name=%s, topics=/%s/%s",
             descriptor.backend.c_str(), descriptor.serial.c_str(),
             logical.c_str(), config.camera_namespace.c_str(), logical.c_str());
     } catch (const std::exception &error) {
-        const double retry = positive(get_parameter("retry_interval_sec"));
-        auto &failure = failures_[descriptor.key()];
-        const bool should_log =
-            failure.message != error.what() ||
-            failure.last_log.time_since_epoch().count() == 0 ||
-            now - failure.last_log >= std::chrono::seconds(30);
-        failure.retry_at =
-            now +
-            std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                std::chrono::duration<double>(retry));
-        failure.message = error.what();
-        if (should_log) {
-            failure.last_log = now;
-            RCLCPP_ERROR(
-                get_logger(),
-                "camera start failed; retrying: backend=%s, serial=%s: %s",
-                descriptor.backend.c_str(), descriptor.serial.c_str(),
-                error.what());
-        }
+        record_failure(descriptor, error.what());
+    }
+}
+
+void CameraManager::record_failure(const DeviceDescriptor &descriptor,
+                                   const std::string &reason)
+{
+    auto &failure = failures_[descriptor.key()];
+    failure.logical_name = logical_name_for(descriptor.serial);
+    const auto delay = failure.retry.schedule(
+        CameraRetry::Clock::now(), positive(get_parameter("retry_interval_sec")));
+    if (delay) {
+        RCLCPP_WARN(get_logger(), "%s camera %s: %s; retry %u/%u in %.2f s",
+                    descriptor.backend.c_str(), descriptor.serial.c_str(), reason.c_str(),
+                    failure.retry.scheduled, CameraRetry::max_retries, *delay);
+    } else {
+        RCLCPP_ERROR(get_logger(), "%s camera %s: %s; all %u retries exhausted",
+                     descriptor.backend.c_str(), descriptor.serial.c_str(), reason.c_str(),
+                     CameraRetry::max_retries);
     }
 }
 

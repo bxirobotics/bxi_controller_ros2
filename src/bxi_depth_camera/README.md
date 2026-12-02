@@ -501,7 +501,10 @@ ros2 param set /depth_camera_manager depth_module.depth_profile "640x480x30"
 ```
 
 参数会先检查名称、类型和取值范围。具体 profile 是否受设备支持由 SDK 在重建
-pipeline 时确认；不支持时节点会记录错误并按 `retry_interval_sec` 重试。
+pipeline 时确认。启动失败或启动后持续无帧时，每台相机最多自动重试 5 次。
+默认从每次失败起分别等待 2、4、8、16、32 秒。`retry_interval_sec` 调整首次等待，
+后续逐次翻倍，单次最长 32 秒。收到帧后清零；耗尽后，检测到该相机拔出再插入、
+修改该相机的流配置或重启节点可重新尝试。
 
 运行节点和探测工具均为原生 C++ 可执行文件：
 
