@@ -36,8 +36,17 @@ ROS2 硬件结构：![ROS2 structure hardware](docs/ROS2_structure_hardware.png)
 
 ## 描述文件（URDF）
 
-1. `elf3_dof29`：Elf3，29 自由度。
-2. `elf3_dof31`：Elf3，31 自由度（头部 2 自由度）。
+resource目录下多个urdf版本，使用提示词得到完整信息： 
+```text  
+resource目录下，每个子目录是一个版本的urdf。检查所有这些不同版本的urdf，确认它们：    
+- 自由度    
+- 是否包含夹爪；    
+- 是否包含手；    
+- 是否包含手腕相机    
+- 是否包含腹部相机    
+- 头部 D435i 安装位姿    
+给出结果表格   
+```
 
 USD 或 XML 格式请参考：[unofficial models](https://github.com/MelodyAI/TienKung-Lab-bxi/tree/main/legged_lab/assets/elf3_lite)。
 
