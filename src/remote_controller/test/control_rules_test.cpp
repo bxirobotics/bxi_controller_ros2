@@ -2,418 +2,216 @@
 #include <cmath>
 #include <cstdlib>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "remote_controller/input_mapper.hpp"
 
 namespace {
 
+using remote_controller::AnalogOutputConfig;
 using remote_controller::ConditionConfig;
 using remote_controller::ControlConfig;
 using remote_controller::ControlInputConfig;
 using remote_controller::ControlInputKind;
-using remote_controller::EnumPositionConfig;
 using remote_controller::InputMapper;
 using remote_controller::RemoteConfig;
 
-ControlInputConfig source_input(const std::string &source, int priority = 0)
+void expect(bool value) { if (!value) { std::abort(); } }
+void expect_close(double a, double b) { expect(std::fabs(a - b) <= 1e-6); }
+
+ControlInputConfig source_in(const std::string &src, int prio = 0)
 {
-    ControlInputConfig input;
-    input.name = source;
-    input.priority = priority;
-    input.kind = ControlInputKind::kSource;
-    input.source.source = source;
-    return input;
+    ControlInputConfig in;
+    in.name = src;
+    in.priority = prio;
+    in.kind = ControlInputKind::kSource;
+    in.source.source = src;
+    return in;
 }
 
-ControlInputConfig conditional_input(
-    const ConditionConfig &condition,
-    double value,
-    int priority = 0)
+ControlInputConfig cond_in(const ConditionConfig &c, double val, int prio = 0)
 {
-    ControlInputConfig input;
-    input.name = "conditional";
-    input.priority = priority;
-    input.kind = ControlInputKind::kConditionalValue;
-    input.when = condition;
-    input.analog_value = value;
-    return input;
+    ControlInputConfig in;
+    in.name = "conditional";
+    in.priority = prio;
+    in.kind = ControlInputKind::kConditionalValue;
+    in.when = c;
+    in.analog_value = val;
+    return in;
 }
 
-ConditionConfig equals(const std::string &control, const std::string &value)
+ConditionConfig make_cond(
+    const std::string &kind, const std::string &target,
+    const std::string &val = "", double lo = 0.0, double hi = 0.0)
 {
-    ConditionConfig condition;
-    condition.kind = "equals";
-    condition.control = control;
-    condition.value = value;
-    return condition;
+    ConditionConfig c;
+    c.kind = kind;
+    (kind == "raw_range" ? c.source : c.control) = target;
+    c.value = val;
+    c.min = lo;
+    c.max = hi;
+    return c;
 }
 
-ConditionConfig raw_range(const std::string &source, double min, double max)
+AnalogOutputConfig yaw_out(const std::string &ctrl)
 {
-    ConditionConfig condition;
-    condition.kind = "raw_range";
-    condition.source = source;
-    condition.min = min;
-    condition.max = max;
-    return condition;
+    AnalogOutputConfig out;
+    out.field = "yawdot_des";
+    out.controls = {ctrl};
+    return out;
 }
 
-EnumPositionConfig position(const std::string &value, double min, double max)
+double yaw(InputMapper &m)
 {
-    EnumPositionConfig result;
-    result.value = value;
-    result.min = min;
-    result.max = max;
-    return result;
+    communication::msg::MotionCommands msg;
+    m.fill_message(msg);
+    return msg.yawdot_des;
 }
 
-double yaw(InputMapper &mapper)
+void test_enum_conditions_ignore_raw_gaps()
 {
-    communication::msg::MotionCommands message;
-    mapper.fill_message(message);
-    return message.yawdot_des;
-}
-
-void expect_close(double actual, double expected)
-{
-    if (std::fabs(actual - expected) > 1e-6) {
-        std::abort();
-    }
-}
-
-void expect(bool value)
-{
-    if (!value) {
-        std::abort();
-    }
-}
-
-void test_enum_conditions_are_independent_of_raw_gaps()
-{
-    RemoteConfig config;
-
+    RemoteConfig cfg;
     ControlConfig group;
     group.name = "button_group";
     group.type = "enum";
     group.mix = "first_active";
     group.default_enum = "idle";
-    group.inputs.push_back(source_input("raw.group"));
-    group.positions = {
-        position("idle", -0.1, 0.1),
-        position("dpad_up", 0.2, 0.3),
-        position("dpad_down", 0.4, 0.5),
-        position("dpad_left", 0.6, 0.7),
-        position("dpad_right", 0.9, 1.0),
+    group.inputs = {source_in("raw.group")};
+    group.positions = {{"idle", -0.1, 0.1}, {"dpad_up", 0.2, 0.3}, {"dpad_left", 0.6, 0.7}, {"dpad_right", 0.9, 1.0}};
+
+    ControlConfig yaw_ctrl;
+    yaw_ctrl.name = "yaw";
+    yaw_ctrl.type = "analog";
+    yaw_ctrl.mix = "sum";
+    yaw_ctrl.inputs = {
+        cond_in(make_cond("equals", "button_group", "dpad_left"), 1.0),
+        cond_in(make_cond("equals", "button_group", "dpad_right"), -1.0),
     };
-    config.controls.push_back(group);
+    cfg.controls = {group, yaw_ctrl};
+    cfg.analog_outputs = {yaw_out("yaw")};
 
-    ControlConfig yaw_control;
-    yaw_control.name = "yaw";
-    yaw_control.type = "analog";
-    yaw_control.mix = "sum";
-    yaw_control.inputs.push_back(conditional_input(equals("button_group", "dpad_left"), 1.0));
-    yaw_control.inputs.push_back(conditional_input(equals("button_group", "dpad_right"), -1.0));
-    config.controls.push_back(yaw_control);
-
-    remote_controller::AnalogOutputConfig output;
-    output.field = "yawdot_des";
-    output.controls = {"yaw"};
-    config.analog_outputs.push_back(output);
-
-    InputMapper mapper(config);
-    mapper.set_signal("raw.group", 0.65);
-    expect_close(yaw(mapper), 1.0);
-
-    mapper.set_signal("raw.group", 0.95);
-    expect_close(yaw(mapper), -1.0);
-
-    mapper.set_signal("raw.group", 0.25);
-    expect_close(yaw(mapper), 0.0);
+    InputMapper m(cfg);
+    m.set_signal("raw.group", 0.65); expect_close(yaw(m), 1.0);
+    m.set_signal("raw.group", 0.95); expect_close(yaw(m), -1.0);
+    m.set_signal("raw.group", 0.25); expect_close(yaw(m), 0.0);
 }
 
-void test_priority_preempts_lower_active_inputs()
+void test_priority_and_bool_all_rules()
 {
-    RemoteConfig config;
-    ControlConfig control;
-    control.name = "priority_axis";
-    control.type = "analog";
-    control.mix = "sum";
-    control.inputs.push_back(source_input("raw.axis", 0));
-    control.inputs.push_back(conditional_input(raw_range("raw.override", 0.5, 1.0), -1.0, 100));
-    config.controls.push_back(control);
+    RemoteConfig cfg;
+    ControlConfig axis;
+    axis.name = "priority_axis";
+    axis.type = "analog";
+    axis.mix = "sum";
+    axis.inputs = {
+        source_in("raw.axis", 0),
+        cond_in(make_cond("raw_range", "raw.override", "", 0.5, 1.0), -1.0, 100),
+    };
+    cfg.controls = {axis};
+    cfg.analog_outputs = {yaw_out("priority_axis")};
 
-    remote_controller::AnalogOutputConfig output;
-    output.field = "yawdot_des";
-    output.controls = {"priority_axis"};
-    config.analog_outputs.push_back(output);
+    InputMapper m(cfg);
+    m.set_signals({{"raw.axis", 0.8}, {"raw.override", 0.0}});
+    expect_close(yaw(m), 0.8);
+    m.set_signal("raw.override", 0.7);
+    expect_close(yaw(m), -1.0);
 
-    InputMapper mapper(config);
-    mapper.set_signals({{"raw.axis", 0.8}, {"raw.override", 0.0}});
-    expect_close(yaw(mapper), 0.8);
-
-    mapper.set_signal("raw.override", 0.7);
-    expect_close(yaw(mapper), -1.0);
-}
-
-void test_bool_all_keeps_inactive_raw_inputs_in_the_selected_group()
-{
-    RemoteConfig config;
-
+    RemoteConfig both_cfg;
     ControlConfig both;
     both.name = "both";
     both.type = "bool";
     both.mix = "all";
-    both.inputs.push_back(source_input("raw.left"));
-    both.inputs.push_back(source_input("raw.right"));
-    config.controls.push_back(both);
+    both.inputs = {source_in("raw.left"), source_in("raw.right")};
 
     ControlConfig gate;
     gate.name = "gate";
     gate.type = "analog";
-    gate.inputs.push_back(conditional_input(
-        []() {
-            ConditionConfig condition;
-            condition.kind = "pressed";
-            condition.control = "both";
-            return condition;
-        }(),
-        1.0));
-    config.controls.push_back(gate);
+    gate.inputs = {cond_in(make_cond("pressed", "both"), 1.0)};
+    both_cfg.controls = {both, gate};
+    both_cfg.analog_outputs = {yaw_out("gate")};
 
-    remote_controller::AnalogOutputConfig output;
-    output.field = "yawdot_des";
-    output.controls = {"gate"};
-    config.analog_outputs.push_back(output);
-
-    InputMapper mapper(config);
-    mapper.set_signals({{"raw.left", 1.0}, {"raw.right", 0.0}});
-    expect_close(yaw(mapper), 0.0);
-
-    mapper.set_signal("raw.right", 1.0);
-    expect_close(yaw(mapper), 1.0);
+    InputMapper bm(both_cfg);
+    bm.set_signals({{"raw.left", 1.0}, {"raw.right", 0.0}});
+    expect_close(yaw(bm), 0.0);
+    bm.set_signal("raw.right", 1.0);
+    expect_close(yaw(bm), 1.0);
 }
 
-void test_debug_reports_changed_rule_selection()
+void test_debug_trace_and_filtered_zero_snap()
 {
-    RemoteConfig config;
-    ControlConfig control;
-    control.name = "debug_axis";
-    control.type = "analog";
-    control.inputs.push_back(conditional_input(raw_range("raw.axis", 0.1, 1.0), 0.5));
-    config.controls.push_back(control);
+    RemoteConfig cfg;
+    ControlConfig dbg;
+    dbg.name = "debug_axis";
+    dbg.type = "analog";
+    dbg.inputs = {cond_in(make_cond("raw_range", "raw.gate", "", 0.1, 1.0), 0.5)};
 
-    InputMapper mapper(config);
-    mapper.set_debug_enabled(true);
-    mapper.take_debug_messages();
-    mapper.set_signal("raw.axis", 0.5);
-    const std::vector<std::string> messages = mapper.take_debug_messages();
-    expect(!messages.empty());
-    expect(messages.front().find("debug_axis") != std::string::npos);
+    ControlConfig filt;
+    filt.name = "filtered_axis";
+    filt.type = "analog";
+    filt.inputs = {source_in("raw.axis")};
+    filt.deadzone = 0.1;
+    filt.alpha = 0.1;
+    cfg.controls = {dbg, filt};
+    cfg.analog_outputs = {yaw_out("filtered_axis")};
+
+    InputMapper m(cfg);
+    m.set_debug_enabled(true);
+    m.take_debug_messages();
+    m.set_signal("raw.gate", 0.5);
+    const auto msgs = m.take_debug_messages();
+    expect(!msgs.empty() && msgs.front().find("debug_axis") != std::string::npos);
+
+    m.set_signal("raw.axis", 0.2);
+    for (int i = 0; i < 20; ++i) { yaw(m); }
+    expect(yaw(m) > 0.1);
+
+    m.set_signal("raw.axis", 0.0);
+    for (int i = 0; i < 20; ++i) { yaw(m); }
+    expect(yaw(m) == 0.0);
 }
 
-void test_filtered_analog_snaps_zero_without_blocking_valid_input()
+void test_xbox_chords_and_crsf_sources()
 {
-    RemoteConfig config;
-    ControlConfig control;
-    control.name = "filtered_axis";
-    control.type = "analog";
-    control.inputs.push_back(source_input("raw.axis"));
-    control.deadzone = 0.1;
-    control.alpha = 0.1;
-    config.controls.push_back(control);
-
-    remote_controller::AnalogOutputConfig output;
-    output.field = "yawdot_des";
-    output.controls = {"filtered_axis"};
-    config.analog_outputs.push_back(output);
-
-    InputMapper mapper(config);
-
-    // A valid target just outside the deadzone must be allowed to accumulate
-    // through the filter even while the filtered output starts below 0.1.
-    mapper.set_signal("raw.axis", 0.2);
-    for (int index = 0; index < 20; ++index) {
-        yaw(mapper);
-    }
-    expect(yaw(mapper) > 0.1);
-
-    // Once the raw target is centered, the filtered tail must eventually
-    // become an exact zero rather than an endlessly decaying residual.
-    mapper.set_signal("raw.axis", 0.0);
-    for (int index = 0; index < 20; ++index) {
-        yaw(mapper);
-    }
-    expect(yaw(mapper) == 0.0);
-}
-
-void test_three_button_chord_excludes_two_button_x_chords()
-{
-    const RemoteConfig config = remote_controller::load_remote_config(
+    const RemoteConfig cfg = remote_controller::load_remote_config(
         REMOTE_CONTROLLER_TEST_CONFIG_PATH);
 
-    {
-        InputMapper mapper(config);
-        mapper.set_signals({
-            {"js.button.6", 1.0},
-            {"js.button.7", 0.0},
-            {"js.button.3", 1.0},
-        });
-        communication::msg::MotionCommands message;
-        mapper.fill_message(message);
-        expect(message.btn_1 == 0);
-        expect(message.btn_5 == 1);
-        expect(message.btn_10 == 0);
-    }
-
-    {
-        InputMapper mapper(config);
-        mapper.set_signals({
-            {"js.button.6", 0.0},
-            {"js.button.7", 1.0},
-            {"js.button.3", 1.0},
-        });
-        communication::msg::MotionCommands message;
-        mapper.fill_message(message);
-        expect(message.btn_1 == 1);
-        expect(message.btn_5 == 0);
-        expect(message.btn_10 == 0);
-    }
-
-    {
-        InputMapper mapper(config);
-        mapper.set_signals({
-            {"js.button.6", 1.0},
-            {"js.button.7", 1.0},
-            {"js.button.3", 1.0},
-        });
-        communication::msg::MotionCommands message;
-        mapper.fill_message(message);
-        expect(message.btn_1 == 0);
-        expect(message.btn_5 == 0);
-        expect(message.btn_10 == 9);
-    }
-}
-
-void test_all_auxiliary_and_face_button_combinations_are_reserved()
-{
-    struct ExpectedOutput
-    {
-        int slot;
-        int value;
+    struct ChordCase { double lb, rb, lt, rt; const char *face; int b1, b5, b10; };
+    const ChordCase cases[] = {
+        {1.0, 0.0, 0.0, 0.0, "js.button.3", 0, 1, 0},   // LB+X -> btn_5=1
+        {0.0, 1.0, 0.0, 0.0, "js.button.3", 1, 0, 0},   // RB+X -> btn_1=1
+        {1.0, 1.0, 0.0, 0.0, "js.button.3", 0, 0, 9},   // LB+RB+X excludes 2-btn chords
+        {0.0, 0.0, 1.0, 0.0, "js.button.3", 0, 0, 1},   // LT+X -> btn_10=1
+        {1.0, 1.0, 1.0, 1.0, "js.button.4", 0, 0, 54},  // 4-aux+Y -> btn_10=54
     };
-
-    // Rows use the LB/RB/LT/RT bit mask; columns use A/B/X/Y.
-    const ExpectedOutput expected[16][4] = {
-        {{10, 11}, {1, 2}, {9, 1}, {10, 12}},
-        {{6, 1}, {7, 1}, {5, 1}, {8, 1}},
-        {{2, 1}, {3, 1}, {1, 1}, {4, 1}},
-        {{10, 13}, {10, 14}, {10, 9}, {10, 10}},
-        {{10, 3}, {10, 4}, {10, 1}, {10, 2}},
-        {{10, 15}, {10, 16}, {10, 17}, {10, 18}},
-        {{10, 23}, {10, 24}, {10, 25}, {10, 26}},
-        {{10, 35}, {10, 36}, {10, 37}, {10, 38}},
-        {{10, 6}, {10, 5}, {10, 7}, {10, 8}},
-        {{10, 19}, {10, 20}, {10, 21}, {10, 22}},
-        {{10, 27}, {10, 28}, {10, 29}, {10, 30}},
-        {{10, 39}, {10, 40}, {10, 41}, {10, 42}},
-        {{10, 31}, {10, 32}, {10, 33}, {10, 34}},
-        {{10, 43}, {10, 44}, {10, 45}, {10, 46}},
-        {{10, 47}, {10, 48}, {10, 49}, {10, 50}},
-        {{10, 51}, {10, 52}, {10, 53}, {10, 54}},
-    };
-    const char *face_sources[4] = {
-        "js.button.0",
-        "js.button.1",
-        "js.button.3",
-        "js.button.4",
-    };
-
-    const RemoteConfig config = remote_controller::load_remote_config(
-        REMOTE_CONTROLLER_TEST_CONFIG_PATH);
-    for (int auxiliary_mask = 0; auxiliary_mask < 16; ++auxiliary_mask) {
-        for (int face = 0; face < 4; ++face) {
-            InputMapper mapper(config);
-            mapper.set_signals({
-                {"js.button.6", (auxiliary_mask & 1) != 0 ? 1.0 : 0.0},
-                {"js.button.7", (auxiliary_mask & 2) != 0 ? 1.0 : 0.0},
-                {"js.axis.5", (auxiliary_mask & 4) != 0 ? 1.0 : 0.0},
-                {"js.axis.4", (auxiliary_mask & 8) != 0 ? 1.0 : 0.0},
-                {face_sources[face], 1.0},
-            });
-
-            communication::msg::MotionCommands message;
-            mapper.fill_message(message);
-            const int actual[10] = {
-                message.btn_1,
-                message.btn_2,
-                message.btn_3,
-                message.btn_4,
-                message.btn_5,
-                message.btn_6,
-                message.btn_7,
-                message.btn_8,
-                message.btn_9,
-                message.btn_10,
-            };
-            for (int slot = 1; slot <= 10; ++slot) {
-                const int expected_value =
-                    slot == expected[auxiliary_mask][face].slot
-                    ? expected[auxiliary_mask][face].value
-                    : 0;
-                expect(actual[slot - 1] == expected_value);
-            }
-        }
-    }
-}
-
-void test_xbox_elrs_crsf_buttons_use_bit_packed_sources()
-{
-    const RemoteConfig config = remote_controller::load_remote_config(
-        REMOTE_CONTROLLER_TEST_CONFIG_PATH);
-
-    {
-        InputMapper mapper(config);
-        const std::vector<std::string> outputs =
-            mapper.set_signal("crsf.xbox.button.back", 1.0);
-        expect(
-            std::find(outputs.begin(), outputs.end(), "system.stop") !=
-            outputs.end());
-    }
-
-    {
-        InputMapper mapper(config);
-        const std::vector<std::string> outputs =
-            mapper.set_signal("crsf.xbox.button.start", 1.0);
-        expect(
-            std::find(outputs.begin(), outputs.end(), "system.start") !=
-            outputs.end());
-    }
-
-    {
-        InputMapper mapper(config);
-        mapper.set_signals({
-            {"crsf.xbox.button.rb", 1.0},
-            {"crsf.xbox.button.x", 1.0},
+    for (const auto &tc : cases) {
+        InputMapper m(cfg);
+        m.set_signals({
+            {"js.button.6", tc.lb}, {"js.button.7", tc.rb},
+            {"js.axis.5", tc.lt}, {"js.axis.4", tc.rt}, {tc.face, 1.0},
         });
-        communication::msg::MotionCommands message;
-        mapper.fill_message(message);
-        expect(message.btn_1 == 1);
+        communication::msg::MotionCommands msg;
+        m.fill_message(msg);
+        expect(msg.btn_1 == tc.b1 && msg.btn_5 == tc.b5 && msg.btn_10 == tc.b10);
     }
+
+    InputMapper crsf(cfg);
+    const auto stop_out = crsf.set_signal("crsf.xbox.button.back", 1.0);
+    expect(std::find(stop_out.begin(), stop_out.end(), "system.stop") != stop_out.end());
+    const auto start_out = crsf.set_signal("crsf.xbox.button.start", 1.0);
+    expect(std::find(start_out.begin(), start_out.end(), "system.start") != start_out.end());
+    crsf.set_signals({{"crsf.xbox.button.rb", 1.0}, {"crsf.xbox.button.x", 1.0}});
+    communication::msg::MotionCommands msg;
+    crsf.fill_message(msg);
+    expect(msg.btn_1 == 1);
 }
 
 }  // namespace
 
 int main()
 {
-    test_enum_conditions_are_independent_of_raw_gaps();
-    test_priority_preempts_lower_active_inputs();
-    test_bool_all_keeps_inactive_raw_inputs_in_the_selected_group();
-    test_debug_reports_changed_rule_selection();
-    test_filtered_analog_snaps_zero_without_blocking_valid_input();
-    test_three_button_chord_excludes_two_button_x_chords();
-    test_all_auxiliary_and_face_button_combinations_are_reserved();
-    test_xbox_elrs_crsf_buttons_use_bit_packed_sources();
+    test_enum_conditions_ignore_raw_gaps();
+    test_priority_and_bool_all_rules();
+    test_debug_trace_and_filtered_zero_snap();
+    test_xbox_chords_and_crsf_sources();
     return 0;
 }

@@ -27,6 +27,9 @@ from .zero_torque_state import ZeroTorqueState
 NORMAL_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
     "com.bxi.basic_actions/normal_policy"
 )
+STANDING_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
+    "com.bxi.basic_actions/standing_policy"
+)
 WITHOUT_ARM_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
     "com.bxi.basic_actions/without_arm_policy"
 )
@@ -57,6 +60,12 @@ def _load_normal_policy(
     return HumanoidGaitPolicyLiteIsaaclab(
         str(context.asset("assets/amp_terrain.onnx"))
     )
+
+
+def _load_standing_policy(
+    context: ResourceLoadContext,
+) -> HumanoidGaitPolicyLiteIsaaclab:
+    return HumanoidGaitPolicyLiteIsaaclab(str(context.asset("assets/dwaq.onnx")))
 
 
 def _load_without_arm_policy(
@@ -130,6 +139,7 @@ def _load_applause_clip(context: ResourceLoadContext) -> PlaybackClip:
 
 def create_mod(context: ModLoadContext) -> ModDefinition:
     context.register_resource(NORMAL_POLICY, _load_normal_policy)
+    context.register_resource(STANDING_POLICY, _load_standing_policy)
     context.register_resource(
         WITHOUT_ARM_POLICY, _load_without_arm_policy, policy="on_demand"
     )
@@ -150,6 +160,7 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
     context.register_resource(APPLAUSE_CLIP, _load_applause_clip, policy="on_demand")
 
     normal_policy = context.resource(NORMAL_POLICY)
+    standing_policy = context.resource(STANDING_POLICY)
     without_arm_policy = context.resource(WITHOUT_ARM_POLICY)
     amp_run_policy = context.resource(AMP_RUN_POLICY)
     normal_run_policy = context.resource(NORMAL_RUN_POLICY)
@@ -162,7 +173,7 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
     return ModDefinition(
         state_factories={
             "normal": lambda state: NormalState(
-                state.name, state.state_id, normal_policy
+                state.name, state.state_id, normal_policy, standing_policy
             ),
             "zero_torque": lambda state: ZeroTorqueState(
                 state.name, state.state_id

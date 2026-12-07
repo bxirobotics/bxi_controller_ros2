@@ -26,15 +26,22 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     _CMD_VEL_TOPIC = "/cmd_vel"
     _CMD_VEL_MINIMUM = np.asarray((-1.0, -0.5, -1.5), dtype=np.float32)
     _CMD_VEL_MAXIMUM = np.asarray((1.0, 0.5, 1.5), dtype=np.float32)
+    _STAND_DELAY = 0.3
+    _BLEND_DURATION = 0.3
 
     def __init__(
         self,
         name: str,
         state_id: int,
         policy: ResourceHandle[HumanoidGaitPolicyLiteIsaaclab],
+        standing_policy: ResourceHandle[HumanoidGaitPolicyLiteIsaaclab],
     ) -> None:
-        super().__init__(name, state_id, resources=(policy,))
+        super().__init__(name, state_id, resources=(policy, standing_policy))
         self._policy = policy
+        self._standing_policy = standing_policy
+        self._active_policy: HumanoidGaitPolicyLiteIsaaclab | None = None
+        layout = HumanoidGaitPolicyLiteIsaaclab.joint_contract.action
+        self._blend_start = np.empty(layout.dof_num, dtype=np.float32)
         self._navigation_control = False
         self._navigation_command = np.zeros(3, dtype=np.float32)
         self._navigation_command_lock = Lock()
@@ -60,6 +67,8 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
     def on_enter(self, ctx: RobotControlContext) -> None:
         self._navigation_control = False
+        if self._active_policy is None:
+            self.on_prepare(ctx, self)
 
     def _cmd_vel_callback(self, msg: Twist) -> None:
         command = (msg.linear.x, msg.linear.y, msg.angular.z)
@@ -94,9 +103,24 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         ctx: RobotControlContext,
         from_state: StateBehavior[RobotControlContext],
     ) -> None:
-        ctx.preheat_model(
-            self._policy.get(), command=self.get_cmd_vel(ctx)
-        )
+        self._walk = self._policy.get()
+        self._stand = self._standing_policy.get()
+        self._active_policy = self._walk
+        self._idle_elapsed = 0.0
+        self._blend_elapsed = self._BLEND_DURATION
+        self._robot_to_policy = [
+            ctx.robot_layout.index(name) for name in self._walk.output.joints.layout.names
+        ]
+        try:
+            ctx.preheat_model(self._stand, command=(0.0, 0.0, 0.0))
+            if not np.isfinite(self._stand.output.joints.position).all():
+                raise ValueError("non-finite standing target")
+        except Exception as exc:
+            self._stand = None
+            self.logger.warning(
+                f"standing policy preheat failed; keeping normal walk: {exc}"
+            )
+        ctx.preheat_model(self._walk, command=self.get_cmd_vel(ctx))
 
     def get_entry_frame(self, ctx: RobotControlContext) -> MotorFrame:
         policy = self._policy.get()
@@ -105,14 +129,52 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def sample_running_frame(
         self, ctx: RobotControlContext, dt: float, *, advance: bool
     ) -> MotorFrame:
-        policy = self._policy.get()
-        self.get_cmd_vel(ctx)
-        output = policy.step(
-            ctx.inference_frame,
-            dt,
-            advance=advance,
-        )
-        return self._motor_frame_from_target(ctx, output.joints)
+        command = self.get_cmd_vel(ctx)
+        if advance:
+            self._blend_elapsed = min(self._blend_elapsed + dt, self._BLEND_DURATION)
+            self._idle_elapsed = (
+                0.0 if command.any() else min(self._idle_elapsed + dt, self._STAND_DELAY)
+            )
+            next_policy = self._walk
+            if self._stand is not None and self._idle_elapsed >= self._STAND_DELAY:
+                next_policy = self._stand
+            if next_policy is not self._active_policy:
+                self._switch_policy(ctx, next_policy)
+
+        policy = self._active_policy
+        assert policy is not None
+        try:
+            output = policy.step(ctx.inference_frame, dt, advance=advance)
+            if policy is self._stand and not np.isfinite(output.joints.position).all():
+                raise ValueError("non-finite standing target")
+        except Exception as exc:
+            if policy is not self._stand:
+                raise
+            if advance:
+                self._stand = None
+                self._switch_policy(ctx, self._walk)
+                self.logger.warning(
+                    f"standing policy failed; resuming normal walk: {exc}"
+                )
+            output = self._walk.step(ctx.inference_frame, dt, advance=advance)
+
+        frame = self._motor_frame_from_target(ctx, output.joints)
+        if self._blend_elapsed < self._BLEND_DURATION:
+            progress = self._blend_elapsed / self._BLEND_DURATION
+            alpha = progress * progress * (3.0 - 2.0 * progress)
+            # Both policies use the same gains and zero velocity/torque targets.
+            frame.qpos[:] -= self._blend_start
+            frame.qpos[:] *= alpha
+            frame.qpos[:] += self._blend_start
+        return frame
+
+    def _switch_policy(
+        self, ctx: RobotControlContext, policy: HumanoidGaitPolicyLiteIsaaclab
+    ) -> None:
+        np.take(ctx.last_motor_frame.qpos, self._robot_to_policy, out=self._blend_start)
+        policy.reset(ctx.inference_frame)
+        self._active_policy = policy
+        self._blend_elapsed = 0.0
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         if ctx.is_orientation_unsafe(ctx.current_quat_xyzw):
