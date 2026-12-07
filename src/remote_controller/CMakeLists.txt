@@ -91,6 +91,17 @@ if(BUILD_TESTING)
     NAME ${PROJECT_NAME}_control_rules_test
     COMMAND ${PROJECT_NAME}_control_rules_test
   )
+
+  add_executable(${PROJECT_NAME}_config_and_mapper_test
+    test/config_and_mapper_test.cpp
+  )
+  target_include_directories(${PROJECT_NAME}_config_and_mapper_test PRIVATE include)
+  ament_target_dependencies(${PROJECT_NAME}_config_and_mapper_test communication)
+  target_link_libraries(${PROJECT_NAME}_config_and_mapper_test ${PROJECT_NAME}_core)
+  add_test(
+    NAME ${PROJECT_NAME}_config_and_mapper_test
+    COMMAND ${PROJECT_NAME}_config_and_mapper_test
+  )
 endif()
 
 add_executable(${PROJECT_NAME}
