@@ -12,7 +12,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
 from bxi_example_py_elf3.framework.mod_api.hardware_launch import (
     declare_hardware_launch_arguments,
-    hardware_node_from_context,
+    hardware_nodes_from_context,
 )
 
 LOCK_FILE = "/tmp/bxi_example_hw.lock"
@@ -113,7 +113,9 @@ def generate_launch_description():
                 PythonLaunchDescriptionSource(cameras_launch),
             ),
             OpaqueFunction(
-                function=lambda context: [hardware_node_from_context(context)]
+                function=lambda context: hardware_nodes_from_context(
+                    context, include_external_imu=True
+                )
             ),
             Node(
                 package="bxi_example_py_elf3",
@@ -130,7 +132,6 @@ def generate_launch_description():
                     },
                 ],
                 emulate_tty=True,
-                arguments=[("__log_level:=debug")],
             ),
         ]
     )

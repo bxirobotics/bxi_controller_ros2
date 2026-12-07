@@ -65,7 +65,8 @@ endforeach()
 
 install(TARGETS imu_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
-install(DIRECTORY modules DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY modules DESTINATION share/${PROJECT_NAME}
+  FILES_MATCHING PATTERN "config.yaml")
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)

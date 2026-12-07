@@ -1,9 +1,14 @@
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
+#include <sys/wait.h>
+#include <thread>
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
@@ -21,7 +26,7 @@ public:
         const std::string &config_path,
         const std::string &driver_filter,
         bool driver_debug_enabled)
-        : Node("COM_publisher"),
+        : Node("remote_controller"),
           mapper_(remote_controller::load_remote_config(config_path))
     {
         print_config_diagnostics(mapper_.config());
@@ -42,6 +47,7 @@ public:
         if (driver_debug_enabled) {
             RCLCPP_INFO(this->get_logger(), "input driver debug is enabled");
         }
+        system_action_thread_ = std::thread(&COMPublisher::system_action_worker, this);
     }
 
     ~COMPublisher()
@@ -49,13 +55,33 @@ public:
         if (input_manager_) {
             input_manager_->stop();
         }
+        {
+            const std::lock_guard<std::mutex> guard(system_queue_mutex_);
+            system_worker_stopping_ = true;
+        }
+        system_queue_cv_.notify_all();
+        if (system_action_thread_.joinable()) {
+            system_action_thread_.join();
+        }
     }
 
 private:
+    struct PendingSystemAction {
+        std::string action;
+        std::vector<std::string> commands;
+        bool reset_motion_after = false;
+    };
+
     mutable std::mutex lock_;
     InputMapper mapper_;
     std::unique_ptr<remote_controller::InputDeviceManager> input_manager_;
     std::map<std::string, bool> system_mutex_locked_;
+    std::set<std::string> pending_acquire_mutexes_;
+    std::mutex system_queue_mutex_;
+    std::condition_variable system_queue_cv_;
+    std::deque<PendingSystemAction> system_action_queue_;
+    bool system_worker_stopping_ = false;
+    std::thread system_action_thread_;
     bool has_last_published_payload_ = false;
     communication::msg::MotionCommands last_published_payload_;
 
@@ -117,15 +143,15 @@ private:
 
     void run_system_action(const std::string &action)
     {
-        std::vector<std::string> commands;
-        bool reset_motion_after_system = false;
+        PendingSystemAction task;
+        task.action = action;
         {
             const std::lock_guard<std::mutex> guard(lock_);
             const std::string blocked_by = blocking_system_mutex_locked(action);
             if (!blocked_by.empty()) {
                 RCLCPP_WARN(
                     this->get_logger(),
-                    "system.%s ignored because mutex '%s' is already acquired",
+                    "system.%s ignored because mutex '%s' is already acquired or pending",
                     action.c_str(),
                     blocked_by.c_str());
                 return;
@@ -137,16 +163,58 @@ private:
                 RCLCPP_WARN(this->get_logger(), "unknown system output: system.%s", action.c_str());
                 return;
             }
-            commands = command_it->second;
-            reset_motion_after_system = mapper_.config().reset_motion_after_system.count(action) > 0;
+            task.commands = command_it->second;
+            task.reset_motion_after = mapper_.config().reset_motion_after_system.count(action) > 0;
+            for (const auto &mutex : mapper_.config().system_mutexes) {
+                if (mutex.acquire == action) {
+                    pending_acquire_mutexes_.insert(mutex.name);
+                }
+            }
         }
 
-        run_commands(commands);
-
         {
+            const std::lock_guard<std::mutex> queue_guard(system_queue_mutex_);
+            if (system_worker_stopping_) {
+                return;
+            }
+            system_action_queue_.push_back(std::move(task));
+        }
+        system_queue_cv_.notify_one();
+    }
+
+    void system_action_worker()
+    {
+        while (true) {
+            PendingSystemAction task;
+            {
+                std::unique_lock<std::mutex> queue_lock(system_queue_mutex_);
+                system_queue_cv_.wait(queue_lock, [this]() {
+                    return system_worker_stopping_ || !system_action_queue_.empty();
+                });
+                if (system_worker_stopping_ && system_action_queue_.empty()) {
+                    return;
+                }
+                task = std::move(system_action_queue_.front());
+                system_action_queue_.pop_front();
+            }
+
+            const bool ok = run_commands(task.action, task.commands);
+
             const std::lock_guard<std::mutex> guard(lock_);
-            update_system_mutexes_locked(action);
-            if (reset_motion_after_system) {
+            for (const auto &mutex : mapper_.config().system_mutexes) {
+                if (mutex.acquire == task.action) {
+                    pending_acquire_mutexes_.erase(mutex.name);
+                }
+            }
+            if (ok) {
+                update_system_mutexes_locked(task.action);
+            } else {
+                RCLCPP_ERROR(
+                    this->get_logger(),
+                    "system.%s failed; keeping existing mutex state",
+                    task.action.c_str());
+            }
+            if (task.reset_motion_after) {
                 mapper_.reset_motion();
             }
         }
@@ -157,6 +225,9 @@ private:
         for (const auto &mutex : mapper_.config().system_mutexes) {
             if (mutex.acquire != action) {
                 continue;
+            }
+            if (pending_acquire_mutexes_.count(mutex.name) > 0) {
+                return mutex.name;
             }
             const auto lock_it = system_mutex_locked_.find(mutex.name);
             if (lock_it != system_mutex_locked_.end() && lock_it->second) {
@@ -178,12 +249,21 @@ private:
         }
     }
 
-    void run_commands(const std::vector<std::string> &commands)
+    bool run_commands(const std::string &action, const std::vector<std::string> &commands)
     {
         for (const auto &command : commands) {
             const int ret = std::system(command.c_str());
-            (void)ret;
+            if (ret == -1 || !WIFEXITED(ret) || WEXITSTATUS(ret) != 0) {
+                RCLCPP_ERROR(
+                    this->get_logger(),
+                    "system.%s command failed (status=%d): %s",
+                    action.c_str(),
+                    ret,
+                    command.c_str());
+                return false;
+            }
         }
+        return true;
     }
 };
 

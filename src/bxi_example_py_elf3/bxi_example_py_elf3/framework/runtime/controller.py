@@ -394,12 +394,16 @@ class RobotControlFramework:
             )
 
     def is_orientation_unsafe(self, quat_xyzw: object) -> bool:
-        angles = quaternion_to_euler_array(quat_xyzw)
-        angles[angles > math.pi] -= 2 * math.pi
-        return bool(
-            (np.abs(angles[0]) > (math.pi / 3.0))
-            or (np.abs(angles[1]) > (math.pi / 3.0))
-        )
+        x, y, z, w = quat_xyzw
+        roll = math.atan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
+        sin_pitch = 2.0 * (w * y - z * x)
+        if sin_pitch > 1.0:
+            sin_pitch = 1.0
+        elif sin_pitch < -1.0:
+            sin_pitch = -1.0
+        pitch = math.asin(sin_pitch)
+        limit = math.pi / 3.0
+        return abs(roll) > limit or abs(pitch) > limit
 
     def preheat_model(
         self,

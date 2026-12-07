@@ -9,10 +9,10 @@
 #include <fcntl.h>
 #include <iomanip>
 #include <mutex>
+#include <poll.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <sys/select.h>
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
@@ -224,6 +224,7 @@ public:
                 config_.name + "'");
         }
         (void)baud_to_termios_speed(baud_rate_);
+        compile_active_signals();
     }
 
     ~CrsfInputDriver() override
@@ -292,15 +293,18 @@ public:
     void start() override
     {
         stop();
+        int handoff_fd = -1;
         {
             const std::lock_guard<std::mutex> guard(io_lock_);
-            close_fd(probe_fd_);
+            handoff_fd = probe_fd_;
+            probe_fd_ = -1;
             probe_open_ = false;
             probe_parser_.reset();
+            active_fd_ = handoff_fd;
         }
         last_valid_frame_ns_ = 0;
         ready_ = false;
-        reader_open_ = false;
+        reader_open_ = active_fd_ >= 0;
         clear_debug_channels();
         stop_flag_ = false;
         started_ = true;
@@ -371,13 +375,85 @@ private:
         has_debug_channels_ = false;
     }
 
-    void cache_debug_channels(const CrsfFrameParser::Channels &channels)
+    enum class SignalKind {
+        kChannel,
+        kLeftX,
+        kLeftY,
+        kRightX,
+        kRightY,
+        kTriggerLeft,
+        kTriggerRight,
+        kNamedButtonMask,
+        kRawButtonBit,
+        kDpadUp,
+        kDpadDown,
+        kDpadLeft,
+        kDpadRight,
+        kHatX,
+        kHatY,
+        kHat,
+        kConnected,
+    };
+
+    struct ActiveSignalSpec {
+        SignalKind kind;
+        std::uint32_t param = 0;
+    };
+
+    std::vector<ActiveSignalSpec> active_signals_;
+    std::vector<std::pair<std::string, double>> frame_signals_;
+
+    void compile_active_signals()
+    {
+        active_signals_.clear();
+        frame_signals_.clear();
+        auto register_if_used = [this](const std::string &name, SignalKind kind, std::uint32_t param = 0) {
+            if (config_.raw_sources.count(name) > 0) {
+                active_signals_.push_back({kind, param});
+                frame_signals_.emplace_back(name, 0.0);
+            }
+        };
+        for (std::uint32_t index = 0; index < CrsfFrameParser::kChannelCount; ++index) {
+            register_if_used("crsf.channel." + std::to_string(index + 1), SignalKind::kChannel, index);
+        }
+        register_if_used("crsf.xbox.left_x", SignalKind::kLeftX);
+        register_if_used("crsf.xbox.left_y", SignalKind::kLeftY);
+        register_if_used("crsf.xbox.right_x", SignalKind::kRightX);
+        register_if_used("crsf.xbox.right_y", SignalKind::kRightY);
+        register_if_used("crsf.xbox.trigger_left", SignalKind::kTriggerLeft);
+        register_if_used("crsf.xbox.trigger_right", SignalKind::kTriggerRight);
+        register_if_used("crsf.xbox.button.a", SignalKind::kNamedButtonMask, kXboxElrsButtonA);
+        register_if_used("crsf.xbox.button.b", SignalKind::kNamedButtonMask, kXboxElrsButtonB);
+        register_if_used("crsf.xbox.button.x", SignalKind::kNamedButtonMask, kXboxElrsButtonX);
+        register_if_used("crsf.xbox.button.y", SignalKind::kNamedButtonMask, kXboxElrsButtonY);
+        register_if_used("crsf.xbox.button.lb", SignalKind::kNamedButtonMask, kXboxElrsButtonLb);
+        register_if_used("crsf.xbox.button.rb", SignalKind::kNamedButtonMask, kXboxElrsButtonRb);
+        register_if_used("crsf.xbox.button.back", SignalKind::kNamedButtonMask, kXboxElrsButtonBack);
+        register_if_used("crsf.xbox.button.start", SignalKind::kNamedButtonMask, kXboxElrsButtonStart);
+        register_if_used("crsf.xbox.button.lstick", SignalKind::kNamedButtonMask, kXboxElrsButtonLStick);
+        register_if_used("crsf.xbox.button.rstick", SignalKind::kNamedButtonMask, kXboxElrsButtonRStick);
+        register_if_used("crsf.xbox.button.dpad_up", SignalKind::kDpadUp);
+        register_if_used("crsf.xbox.button.dpad_down", SignalKind::kDpadDown);
+        register_if_used("crsf.xbox.button.dpad_left", SignalKind::kDpadLeft);
+        register_if_used("crsf.xbox.button.dpad_right", SignalKind::kDpadRight);
+        register_if_used("crsf.xbox.hat_x", SignalKind::kHatX);
+        register_if_used("crsf.xbox.hat_y", SignalKind::kHatY);
+        register_if_used("crsf.xbox.hat", SignalKind::kHat);
+        for (std::uint32_t bit = 0; bit < 16; ++bit) {
+            register_if_used("crsf.xbox.button." + std::to_string(bit), SignalKind::kRawButtonBit, bit);
+        }
+        register_if_used("crsf.connected", SignalKind::kConnected);
+    }
+
+    void cache_debug_channels(
+        const CrsfFrameParser::Channels &channels,
+        const XboxElrsState &xbox_state)
     {
         const std::lock_guard<std::mutex> guard(debug_lock_);
         for (std::size_t index = 0; index < channels.size(); ++index) {
             debug_channels_[index] = normalize_channel(channels[index]);
         }
-        debug_xbox_state_ = decode_xbox_elrs_state(channels);
+        debug_xbox_state_ = xbox_state;
         has_debug_channels_ = true;
     }
 
@@ -491,30 +567,28 @@ private:
                 log("CRSF serial opened: " + config_.device);
             }
 
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(active_fd_, &fds);
-            struct timeval timeout;
-            timeout.tv_sec = 0;
-            timeout.tv_usec = 100000;
-            const int selected = select(active_fd_ + 1, &fds, nullptr, nullptr, &timeout);
+            struct pollfd pfd {};
+            pfd.fd = active_fd_;
+            pfd.events = POLLIN;
+            const int ready = poll(&pfd, 1, 100);
             if (stop_flag_) {
                 break;
             }
-            if (selected == 0) {
+            if (ready == 0) {
                 continue;
             }
-            if (selected < 0) {
+            if (ready < 0) {
                 if (errno == EINTR) {
                     continue;
                 }
-                log("CRSF serial select failed: " + config_.name);
+                log("CRSF serial poll failed: " + config_.name);
                 close_fd(active_fd_);
                 reader_open_ = false;
                 ready_ = false;
                 continue;
             }
-            if (!read_available(active_fd_, active_parser_)) {
+            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 ||
+                !read_available(active_fd_, active_parser_)) {
                 log("CRSF serial lost: " + config_.name);
                 close_fd(active_fd_);
                 reader_open_ = false;
@@ -538,81 +612,74 @@ private:
     void handle_active_frame(const CrsfFrameParser::Channels &channels)
     {
         record_valid_frame();
-        cache_debug_channels(channels);
         const XboxElrsState xbox_state = decode_xbox_elrs_state(channels);
+        cache_debug_channels(channels, xbox_state);
 
-        std::vector<std::pair<std::string, double>> signals;
-        signals.reserve(CrsfFrameParser::kChannelCount + 32);
-        for (std::size_t index = 0; index < CrsfFrameParser::kChannelCount; ++index) {
-            const std::string source = "crsf.channel." + std::to_string(index + 1);
-            if (config_.raw_sources.count(source) == 0) {
-                continue;
+        for (std::size_t i = 0; i < active_signals_.size(); ++i) {
+            const ActiveSignalSpec &spec = active_signals_[i];
+            double &out = frame_signals_[i].second;
+            switch (spec.kind) {
+            case SignalKind::kChannel:
+                out = normalize_channel(channels[spec.param]);
+                break;
+            case SignalKind::kLeftX:
+                out = normalize_quantized_axis(xbox_state.left_x, 31);
+                break;
+            case SignalKind::kLeftY:
+                out = normalize_quantized_axis(xbox_state.left_y, 31);
+                break;
+            case SignalKind::kRightX:
+                out = normalize_quantized_axis(xbox_state.right_x, 31);
+                break;
+            case SignalKind::kRightY:
+                out = normalize_quantized_axis(xbox_state.right_y, 31);
+                break;
+            case SignalKind::kTriggerLeft:
+                out = normalize_trigger(channels[5]);
+                break;
+            case SignalKind::kTriggerRight:
+                out = normalize_trigger(channels[6]);
+                break;
+            case SignalKind::kNamedButtonMask:
+                out = button_value(xbox_state.buttons, static_cast<XboxElrsButton>(spec.param));
+                break;
+            case SignalKind::kRawButtonBit:
+                out = raw_button_value(xbox_state.buttons, spec.param);
+                break;
+            case SignalKind::kDpadUp:
+                out = hat_direction_value(xbox_state.hat, 1, 2, 8);
+                break;
+            case SignalKind::kDpadDown:
+                out = hat_direction_value(xbox_state.hat, 4, 5, 6);
+                break;
+            case SignalKind::kDpadLeft:
+                out = hat_direction_value(xbox_state.hat, 6, 7, 8);
+                break;
+            case SignalKind::kDpadRight:
+                out = hat_direction_value(xbox_state.hat, 2, 3, 4);
+                break;
+            case SignalKind::kHatX:
+                out = hat_x_value(xbox_state.hat);
+                break;
+            case SignalKind::kHatY:
+                out = hat_y_value(xbox_state.hat);
+                break;
+            case SignalKind::kHat:
+                out = static_cast<double>(xbox_state.hat);
+                break;
+            case SignalKind::kConnected:
+                out = 1.0;
+                break;
             }
-            signals.emplace_back(source, normalize_channel(channels[index]));
         }
-        add_signal_if_used(signals, "crsf.xbox.left_x",
-                           normalize_quantized_axis(xbox_state.left_x, 31));
-        add_signal_if_used(signals, "crsf.xbox.left_y",
-                           normalize_quantized_axis(xbox_state.left_y, 31));
-        add_signal_if_used(signals, "crsf.xbox.right_x",
-                           normalize_quantized_axis(xbox_state.right_x, 31));
-        add_signal_if_used(signals, "crsf.xbox.right_y",
-                           normalize_quantized_axis(xbox_state.right_y, 31));
-        add_signal_if_used(signals, "crsf.xbox.trigger_left",
-                           normalize_trigger(channels[5]));
-        add_signal_if_used(signals, "crsf.xbox.trigger_right",
-                           normalize_trigger(channels[6]));
-        add_signal_if_used(signals, "crsf.xbox.button.a",
-                           button_value(xbox_state.buttons, kXboxElrsButtonA));
-        add_signal_if_used(signals, "crsf.xbox.button.b",
-                           button_value(xbox_state.buttons, kXboxElrsButtonB));
-        add_signal_if_used(signals, "crsf.xbox.button.x",
-                           button_value(xbox_state.buttons, kXboxElrsButtonX));
-        add_signal_if_used(signals, "crsf.xbox.button.y",
-                           button_value(xbox_state.buttons, kXboxElrsButtonY));
-        add_signal_if_used(signals, "crsf.xbox.button.lb",
-                           button_value(xbox_state.buttons, kXboxElrsButtonLb));
-        add_signal_if_used(signals, "crsf.xbox.button.rb",
-                           button_value(xbox_state.buttons, kXboxElrsButtonRb));
-        add_signal_if_used(signals, "crsf.xbox.button.back",
-                           button_value(xbox_state.buttons, kXboxElrsButtonBack));
-        add_signal_if_used(signals, "crsf.xbox.button.start",
-                           button_value(xbox_state.buttons, kXboxElrsButtonStart));
-        add_signal_if_used(signals, "crsf.xbox.button.lstick",
-                           button_value(xbox_state.buttons, kXboxElrsButtonLStick));
-        add_signal_if_used(signals, "crsf.xbox.button.rstick",
-                           button_value(xbox_state.buttons, kXboxElrsButtonRStick));
-        add_signal_if_used(signals, "crsf.xbox.button.dpad_up",
-                           hat_direction_value(xbox_state.hat, 1, 2, 8));
-        add_signal_if_used(signals, "crsf.xbox.button.dpad_down",
-                           hat_direction_value(xbox_state.hat, 4, 5, 6));
-        add_signal_if_used(signals, "crsf.xbox.button.dpad_left",
-                           hat_direction_value(xbox_state.hat, 6, 7, 8));
-        add_signal_if_used(signals, "crsf.xbox.button.dpad_right",
-                           hat_direction_value(xbox_state.hat, 2, 3, 4));
-        add_signal_if_used(signals, "crsf.xbox.hat_x",
-                           hat_x_value(xbox_state.hat));
-        add_signal_if_used(signals, "crsf.xbox.hat_y",
-                           hat_y_value(xbox_state.hat));
-        add_signal_if_used(signals, "crsf.xbox.hat",
-                           static_cast<double>(xbox_state.hat));
-        for (unsigned int bit = 0; bit < 16; ++bit) {
-            add_signal_if_used(
-                signals,
-                "crsf.xbox.button." + std::to_string(bit),
-                raw_button_value(xbox_state.buttons, bit));
-        }
-        if (config_.raw_sources.count("crsf.connected") > 0) {
-            signals.emplace_back("crsf.connected", 1.0);
-        }
-        set_signals(signals);
+        set_signals(frame_signals_);
         ready_ = true;
     }
 
     void handle_probe_frame(const CrsfFrameParser::Channels &channels)
     {
         record_valid_frame();
-        cache_debug_channels(channels);
+        cache_debug_channels(channels, decode_xbox_elrs_state(channels));
     }
 
     double normalize_trigger(std::uint16_t value) const
@@ -622,16 +689,6 @@ private:
             static_cast<double>(kElrsHybridWideChannelMax - kElrsHybridWideChannelMin);
         const double normalized = zero_to_one * 2.0 - 1.0;
         return std::max(-1.0, std::min(1.0, normalized));
-    }
-
-    void add_signal_if_used(
-        std::vector<std::pair<std::string, double>> &signals,
-        const std::string &source,
-        double value) const
-    {
-        if (config_.raw_sources.count(source) > 0) {
-            signals.emplace_back(source, value);
-        }
     }
 };
 

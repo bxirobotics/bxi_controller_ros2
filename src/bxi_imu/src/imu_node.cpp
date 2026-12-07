@@ -99,31 +99,12 @@ public:
       return;
     }
 
-    if (!std::isfinite(quaternion_norm_tolerance_) ||
-      quaternion_norm_tolerance_ < 0.0 || quaternion_norm_tolerance_ >= 1.0)
-    {
-      RCLCPP_WARN(
-        get_logger(),
-        "invalid quaternion_norm_tolerance=%.6f; using 0.1",
-        quaternion_norm_tolerance_);
-      quaternion_norm_tolerance_ = 0.1;
-    }
-    if (!std::isfinite(imu_frequency_hz_) || imu_frequency_hz_ <= 0.0) {
-      RCLCPP_WARN(get_logger(), "invalid imu_frequency_hz; using 200 Hz");
-      imu_frequency_hz_ = 200.0;
-    }
-    if (!std::isfinite(imu_timeout_multiplier_) || imu_timeout_multiplier_ < 1.0) {
-      RCLCPP_WARN(get_logger(), "invalid imu_timeout_multiplier; using 1.5");
-      imu_timeout_multiplier_ = 1.5;
-    }
-
     if (driver_ == "auto" || port_ == "auto") {
       select_backend_from_candidates();
     } else {
       if (driver_ == "hipnuc" || driver_ == "yesense") {
         try {
           prepare_imu_device(port_, driver_, get_logger());
-          baudrate_ = 921600;
         } catch (const std::exception & error) {
           RCLCPP_ERROR(get_logger(), "IMU setup failed: %s", error.what());
           return;
@@ -149,8 +130,6 @@ public:
         driver_.c_str(), port_.c_str());
       return;
     }
-    if (driver_ == "hipnuc") {imu_frequency_hz_ = 500.0;}
-    if (driver_ == "yesense") {imu_frequency_hz_ = 200.0;}
     apply_record_enabled_override();
     if (!std::isfinite(quaternion_norm_tolerance_) ||
       quaternion_norm_tolerance_ < 0.0 || quaternion_norm_tolerance_ >= 1.0)
@@ -205,11 +184,11 @@ public:
   ~ImuNode() override
   {
     running_ = false;
-    if (backend_) {
-      backend_->close();
-    }
     if (reader_thread_.joinable()) {
       reader_thread_.join();
+    }
+    if (backend_) {
+      backend_->close();
     }
     close_imu_recorder();
   }
@@ -433,8 +412,7 @@ private:
           }
           if (prepared.first->second != candidate_config.driver) {continue;}
         }
-        const int candidate_baud = candidate_config.driver == "hipnuc" ||
-          candidate_config.driver == "yesense" ? 921600 : candidate_config.baudrate;
+        const int candidate_baud = candidate_config.baudrate > 0 ? candidate_config.baudrate : 921600;
         auto candidate = create_backend(
           candidate_config.driver, candidate_config.port, candidate_baud, get_logger());
         if (!candidate) {
@@ -682,8 +660,10 @@ private:
     }
     recorded_rows_since_flush_ = 0;
     prune_imu_record_files();
-    recording_running_ = true;
-    record_writer_thread_ = std::thread([this]() {record_writer_loop();});
+    if (!record_writer_thread_.joinable()) {
+      recording_running_ = true;
+      record_writer_thread_ = std::thread([this]() {record_writer_loop();});
+    }
   }
 
   void prune_imu_record_files()

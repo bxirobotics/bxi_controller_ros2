@@ -1,8 +1,6 @@
 from bxi_example_py_elf3.policies import (
     HumanoidGaitPolicyLiteIsaaclab,
-    DanceMotionPolicyGravityIsaaclabV2,
     DanceMotionPolicyGravityIsaaclabV3,
-    DanceMotionPolicyMjlab,
     NormalMotionPolicyMjlab,
 )
 from bxi_example_py_elf3.framework.mod_api import (

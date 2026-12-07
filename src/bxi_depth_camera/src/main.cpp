@@ -9,8 +9,7 @@ int main(int argc, char **argv)
     rclcpp::init(argc, argv);
     try {
         auto node = std::make_shared<bxi_depth_camera::CameraManager>();
-        rclcpp::executors::MultiThreadedExecutor executor(
-            rclcpp::ExecutorOptions(), 2);
+        rclcpp::executors::SingleThreadedExecutor executor;
         executor.add_node(node);
         executor.spin();
         executor.remove_node(node);

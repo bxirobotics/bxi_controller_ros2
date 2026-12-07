@@ -207,6 +207,15 @@ class NamedJointCommandOverride:
         permitted: bool = True,
     ) -> MotorFrame:
         """Return the base frame or a reusable frame with override applied."""
+        generation, submitted = self._mailbox
+        if (
+            generation == self._seen_generation
+            and self._command is None
+            and not self._was_applied
+            and not self._release_active
+        ):
+            return base
+
         timestamp = time.monotonic() if now is None else float(now)
         if not math.isfinite(timestamp):
             raise ValueError("motor override apply time must be finite")
@@ -214,7 +223,6 @@ class NamedJointCommandOverride:
             raise TypeError("motor override permitted flag must be a bool")
 
         self._ensure_output(base.layout)
-        generation, submitted = self._mailbox
         if generation != self._seen_generation:
             self._seen_generation = generation
             self._command = submitted
@@ -260,24 +268,15 @@ class NamedJointCommandOverride:
             self._last_applied_command = None
             return base
 
-        alpha = elapsed / self.release_blend_sec
+        alpha = np.float32(elapsed / self.release_blend_sec)
+        one_minus_alpha = np.float32(1.0) - alpha
         output = self._copy_base(base)
-        for offset, index in enumerate(self._release_indices):
-            output.qpos[index] = self._release_qpos[offset] + alpha * (
-                base.qpos[index] - self._release_qpos[offset]
-            )
-            output.kp[index] = self._release_kp[offset] + alpha * (
-                base.kp[index] - self._release_kp[offset]
-            )
-            output.kd[index] = self._release_kd[offset] + alpha * (
-                base.kd[index] - self._release_kd[offset]
-            )
-            output.vel[index] = self._release_vel[offset] + alpha * (
-                base.vel[index] - self._release_vel[offset]
-            )
-            output.torque[index] = self._release_torque[offset] + alpha * (
-                base.torque[index] - self._release_torque[offset]
-            )
+        indices = self._release_indices
+        output.qpos[indices] = one_minus_alpha * self._release_qpos + alpha * base.qpos[indices]
+        output.kp[indices] = one_minus_alpha * self._release_kp + alpha * base.kp[indices]
+        output.kd[indices] = one_minus_alpha * self._release_kd + alpha * base.kd[indices]
+        output.vel[indices] = one_minus_alpha * self._release_vel + alpha * base.vel[indices]
+        output.torque[indices] = one_minus_alpha * self._release_torque + alpha * base.torque[indices]
         return output
 
     def _ensure_output(self, layout: JointLayout) -> None:

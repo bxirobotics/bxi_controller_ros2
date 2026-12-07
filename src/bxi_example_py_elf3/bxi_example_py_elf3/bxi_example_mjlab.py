@@ -23,7 +23,6 @@ from bxi_example_py_elf3.framework.mod_api import MotorFrame
 from bxi_example_py_elf3.framework.inference.backends.onnxruntime import periodic_session_options
 import onnx
 import ast
-from scipy.spatial.transform import Rotation
 
 from bxi_example_py_elf3.elf3.model import ELF3_BODY_JOINTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.ros_messages import (
@@ -56,26 +55,37 @@ def quaternion_to_euler_array(quat):
     # Returns roll, pitch, yaw in a NumPy array in radians
     return np.array([roll_x, pitch_y, yaw_z])
 
-def projected_gravity_from_quat(quaternion, gravity=np.array([0, 0, -9.81])):
-    """
-    计算重力在机体坐标系中的投影
-    
-    参数:
-        quaternion: 四元数 [w, x, y, z] 或 [x, y, z, w]
-        gravity: 世界坐标系中的重力向量 [x, y, z]，默认 [0, 0, -9.81]
-    
-    返回:
-        重力在机体坐标系中的投影向量 [x, y, z]
-    """
-    # 创建旋转对象（自动处理四元数顺序）
-    rot = Rotation.from_quat(quaternion)
-    
-    rot_inv = rot.inv()
-    
-    # 将重力向量从世界坐标系转换到机体坐标系
-    # apply方法将向量从世界系旋转到机体系
-    return rot_inv.apply(gravity)
-    # return gravity
+def projected_gravity_from_quat(quaternion, gravity=None):
+    """计算世界坐标系单位重力 [0, 0, -1] 在机体坐标系中的投影（输入为 [x, y, z, w]）。"""
+    x, y, z, w = quaternion
+    if gravity is None:
+        return np.array(
+            [
+                2.0 * (w * y - x * z),
+                -2.0 * (w * x + y * z),
+                2.0 * (x * x + y * y) - 1.0,
+            ],
+            dtype=np.float32,
+        )
+    gx, gy, gz = gravity
+    # R^T @ g for quaternion (x, y, z, w)
+    r00 = 1.0 - 2.0 * (y * y + z * z)
+    r01 = 2.0 * (x * y - w * z)
+    r02 = 2.0 * (x * z + w * y)
+    r10 = 2.0 * (x * y + w * z)
+    r11 = 1.0 - 2.0 * (x * x + z * z)
+    r12 = 2.0 * (y * z - w * x)
+    r20 = 2.0 * (x * z - w * y)
+    r21 = 2.0 * (y * z + w * x)
+    r22 = 1.0 - 2.0 * (x * x + y * y)
+    return np.array(
+        [
+            r00 * gx + r10 * gy + r20 * gz,
+            r01 * gx + r11 * gy + r21 * gz,
+            r02 * gx + r12 * gy + r22 * gz,
+        ],
+        dtype=np.float32,
+    )
 
 class BxiExample(Node):
 
@@ -223,28 +233,24 @@ class BxiExample(Node):
             
         elif self.step == 2:
             with self.lock_in:
-                q = self.qpos
-                dq = self.qvel
-                quat = self.quat
-                omega = self.omega
+                q = self.qpos.copy()
+                dq = self.qvel.copy()
+                quat = self.quat.copy()
+                omega = self.omega.copy()
                 
                 x_vel_cmd = self.vx
                 y_vel_cmd = self.vy
                 yaw_vel_cmd = self.dyaw
             
-            # count_lowlevel = self.loop_count
-                    
             obs = np.zeros([1, self.num_obs], dtype=np.float32)
             
             eu_ang = quaternion_to_euler_array(quat)
-            eu_ang[eu_ang > math.pi] -= 2 * math.pi
-            
-            projected_gravity = projected_gravity_from_quat(quat, np.array([0, 0, -1]))
+            projected_gravity = projected_gravity_from_quat(quat)
             
             #check safe
             if (np.abs(eu_ang[0]) > (math.pi/3.0)) or (np.abs(eu_ang[1]) > (math.pi/3.0)):
                 print("check safe error, exit!")
-                os._exit()
+                os._exit(1)
 
             obs[0, :3] = omega
             obs[0, 3:6] = projected_gravity
@@ -255,29 +261,17 @@ class BxiExample(Node):
             obs[0, -3] = x_vel_cmd 
             obs[0, -2] = y_vel_cmd
             obs[0, -1] = yaw_vel_cmd
-            
-            # obs = np.clip(obs, -env_cfg.normalization.clip_observations, env_cfg.normalization.clip_observations)
 
-            # self.hist_obs.append(obs)
-            # self.hist_obs.popleft()
-
-            policy_input = np.zeros([1, self.num_obs], dtype=np.float32)
-
-            policy_input = obs
-            
-            self.action[:] = self.inference_step(policy_input)
+            self.action[:] = self.inference_step(obs)
             self.check_inference_frame_timeout()
-            # self.action = np.clip(self.action, -env_cfg.normalization.clip_actions, env_cfg.normalization.clip_actions)
             self.target_q = self.action * self.action_scale
-            qpos = self.default_joint_pos.copy()
-            qpos[:] += self.target_q[:]
+            qpos = self.default_joint_pos + self.target_q
             
             kp = self.joint_stiffness #* 0.9
             kd = self.joint_damping #* 0.2
             
             frame = MotorFrame(ELF3_BODY_JOINTS, qpos, kp, kd)
             self.act_pub.publish(motor_command(frame, self.get_clock().now().to_msg()))
-            self.last_action=self.action.copy()
 
         self.loop_count += 1
 
@@ -303,8 +297,8 @@ class BxiExample(Node):
         joint_tor = msg.effort
         
         with self.lock_in:
-            self.qpos[:] = np.array(joint_pos[:])
-            self.qvel[:] = np.array(joint_vel[:])
+            self.qpos[:] = joint_pos[: self.num_action]
+            self.qvel[:] = joint_vel[: self.num_action]
 
     def actuator_callback(self, msg):
         joint_pos = msg.position
@@ -314,8 +308,8 @@ class BxiExample(Node):
         motor_temperature = msg.motor_temperature
         
         with self.lock_in:
-            self.qpos[:] = np.array(joint_pos[:])
-            self.qvel[:] = np.array(joint_vel[:])
+            self.qpos[:] = joint_pos[: self.num_action]
+            self.qvel[:] = joint_vel[: self.num_action]
 
     def joy_callback(self, msg):
         with self.lock_in:

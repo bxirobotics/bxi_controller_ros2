@@ -74,14 +74,20 @@ class JointStateBuffer:
         stamp = int(timestamp_ns)
         # Finish all conversions before changing either field of the live view.
         dtype = self.position.dtype
-        if position_array.dtype != dtype:
+        pos_is_float = np.issubdtype(position_array.dtype, np.floating)
+        vel_is_float = np.issubdtype(velocity_array.dtype, np.floating)
+        if not pos_is_float and position_array.dtype != dtype:
             position_array = position_array.astype(dtype, casting="same_kind", copy=False)
-        if velocity_array.dtype != dtype:
+        if not vel_is_float and velocity_array.dtype != dtype:
             velocity_array = velocity_array.astype(dtype, casting="same_kind", copy=False)
         if mapping is None or mapping.is_identity:
-            self.position[:] = position_array
-            self.velocity[:] = velocity_array
+            np.copyto(self.position, position_array)
+            np.copyto(self.velocity, velocity_array)
         else:
+            if position_array.dtype != dtype:
+                position_array = position_array.astype(dtype, copy=False)
+            if velocity_array.dtype != dtype:
+                velocity_array = velocity_array.astype(dtype, copy=False)
             mapping.map_into(position_array, self.position)
             mapping.map_into(velocity_array, self.velocity)
         self.view.timestamp_ns = stamp

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 from typing import Literal, cast
 
+from ._schema import as_mapping as _mapping
 from .runtime_requirements import (
     runtime_platform_tag,
     runtime_python_tag,
@@ -386,14 +387,6 @@ def _string_list(value: object, context: str) -> tuple[str, ...]:
             raise ValueError(f"{context}[{index}] must be a safe relative path")
         result.append(item)
     return tuple(result)
-
-
-def _mapping(value: object, context: str) -> Mapping[str, object]:
-    if value is None:
-        return {}
-    if not isinstance(value, Mapping) or not all(isinstance(key, str) for key in value):
-        raise ValueError(f"{context} must be a string-keyed map")
-    return cast(Mapping[str, object], value)
 
 
 __all__ = [

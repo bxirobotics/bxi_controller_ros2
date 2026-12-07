@@ -11,7 +11,6 @@ def generate_launch_description():
                 name="remote_py_test",
                 output="screen",
                 emulate_tty=True,
-                arguments=["__log_level:=debug"],
             ),
         ]
     )

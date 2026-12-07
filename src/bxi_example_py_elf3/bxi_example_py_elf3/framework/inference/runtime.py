@@ -201,6 +201,7 @@ class InferenceRuntime:
         errors: list[str] = []
         skipped: list[str] = []
         matched = False
+        last_error: Exception | None = None
 
         for artifact in spec.artifacts:
             if requested != "auto" and artifact.backend != requested:
@@ -227,6 +228,7 @@ class InferenceRuntime:
                     else factory.open(artifact, spec)
                 )
             except Exception as exc:
+                last_error = exc
                 detail = f"{artifact.backend}: initialization failed: {exc}"
                 errors.append(detail)
                 skipped.append(detail)
@@ -244,7 +246,9 @@ class InferenceRuntime:
         if not matched:
             errors.append(f"no artifact matches requested backend '{requested}'")
         detail = "; ".join(errors) if errors else "no compatible artifact"
-        raise BackendUnavailableError(f"cannot open inference model: {detail}")
+        raise BackendUnavailableError(
+            f"cannot open inference model: {detail}"
+        ) from last_error
 
 
 _DEFAULT_RUNTIME: InferenceRuntime | None = None

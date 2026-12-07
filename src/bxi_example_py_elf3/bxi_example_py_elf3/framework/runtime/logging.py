@@ -172,11 +172,11 @@ class _StreamState:
     window_started: float = field(default_factory=time.monotonic)
     emitted_in_window: int = 0
     dropped_in_window: int = 0
+    prefix: bytes = field(init=False)
 
-    @property
-    def prefix(self) -> bytes:
+    def __post_init__(self) -> None:
         stream = "out" if self.stream_name == "stdout" else "err"
-        return f"[{self.mod_id}/{self.node_name}:{stream}] ".encode("utf-8")
+        self.prefix = f"[{self.mod_id}/{self.node_name}:{stream}] ".encode("utf-8")
 
 
 class SubprocessLogRouter:

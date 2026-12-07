@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bxi_depth_camera/camera_worker.hpp"
+#include "bxi_depth_camera/camera_retry.hpp"
 
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
@@ -27,17 +28,16 @@ private:
     using Proposed = std::unordered_map<std::string, rclcpp::Parameter>;
 
     struct Failure {
-        std::chrono::steady_clock::time_point retry_at;
-        std::string message;
-        std::chrono::steady_clock::time_point last_log;
+        CameraRetry retry;
+        std::string logical_name;
     };
 
     void declare_defaults();
     void reconcile();
     std::vector<DeviceDescriptor> discover(bool refresh_realsense,
                                            bool refresh_orbbec);
-    void start_camera(const DeviceDescriptor &descriptor,
-                      std::chrono::steady_clock::time_point now);
+    void start_camera(const DeviceDescriptor &descriptor);
+    void record_failure(const DeviceDescriptor &descriptor, const std::string &reason);
     void remove_camera(const std::string &key, const std::string &reason);
     void close() noexcept;
 

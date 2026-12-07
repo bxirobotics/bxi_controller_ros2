@@ -210,6 +210,10 @@ class PolicyState(_FrameState, Generic[PolicyT], ABC):
         ctx: RobotControlContext,
         policy: PolicyT,
     ) -> tuple[object, object]:
+        output = getattr(policy, "output", None)
+        joints = getattr(output, "joints", None)
+        if joints is not None:
+            return joints.kp, joints.kd
         kp = getattr(policy, "kps", None)
         kd = getattr(policy, "kds", None)
         return self.gains(ctx) if kp is None or kd is None else (kp, kd)

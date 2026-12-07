@@ -139,18 +139,27 @@ class ResourceManager:
             )
         return cast(ResourceT, provider.instance)
 
-    def close(self) -> None:
+    def close(self, *, timeout: float = 5.0) -> None:
         with self._lock:
             if self._closed:
                 return
             self._closed = True
             self._requests.put(None)
-        # The FIFO sentinel follows every accepted load. No factory can still
-        # publish an instance once the worker has joined.
-        self._worker.join()
+        # The FIFO sentinel follows every accepted load. Wait with a bounded
+        # timeout so a stuck resource factory cannot hang process shutdown.
+        self._worker.join(timeout=timeout)
+        worker_alive = self._worker.is_alive()
 
-        first_error: Exception | None = None
+        first_error: Exception | None = (
+            RuntimeError(
+                f"resource worker did not stop within {timeout:.1f}s during close"
+            )
+            if worker_alive
+            else None
+        )
         for provider in reversed(tuple(self._providers.values())):
+            if worker_alive and provider.status == "loading":
+                continue
             instance = provider.instance
             if instance is None:
                 continue

@@ -426,6 +426,7 @@ const CameraWorker::RectificationMaps &
 CameraWorker::rectification_maps(const std::string &key, int width, int height,
                                  const Calibration &calibration)
 {
+    std::lock_guard<std::mutex> lock(rectification_mutex_);
     auto found = rectification_maps_.find(key);
     if (found != rectification_maps_.end()) {
         return found->second;
@@ -689,7 +690,9 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
     if (!has_subscribers(pub_pointcloud_) || points.empty()) {
         return;
     }
+    // All points in a frame share the same color channel presence.
     const bool with_color =
+        points.front().has_color ||
         std::any_of(points.begin(), points.end(),
                     [](const PointXYZRGB &point) { return point.has_color; });
     const std::size_t point_step = with_color ? 16U : 12U;
@@ -698,27 +701,19 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
                std::isfinite(point.z) && point.z > 0.0F &&
                (point.texture_valid || config_.pointcloud_allow_no_texture_points);
     };
-    std::size_t output_size = points.size();
-    if (config_.pointcloud_ordered) {
-        if (points.size() != static_cast<std::size_t>(width) * height) {
-            throw std::runtime_error(
-                "ordered point cloud size does not match frame dimensions");
-        }
-    } else {
-        output_size = std::count_if(points.begin(), points.end(), valid_point);
-        width = static_cast<std::uint32_t>(output_size);
-        height = 1;
+    if (config_.pointcloud_ordered &&
+        points.size() != static_cast<std::size_t>(width) * height) {
+        throw std::runtime_error(
+            "ordered point cloud size does not match frame dimensions");
     }
 
     sensor_msgs::msg::PointCloud2 message;
     message.header.stamp = stamp;
     message.header.frame_id = depth_frame_id();
-    message.width = width;
-    message.height = height;
     message.is_bigendian = false;
     message.is_dense = !config_.pointcloud_ordered;
     message.point_step = static_cast<std::uint32_t>(point_step);
-    message.row_step = message.point_step * message.width;
+    message.fields.reserve(with_color ? 4U : 3U);
     for (std::uint32_t index = 0; index < 3; ++index) {
         sensor_msgs::msg::PointField field;
         field.name = index == 0 ? "x" : (index == 1 ? "y" : "z");
@@ -735,9 +730,10 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
         field.count = 1;
         message.fields.push_back(field);
     }
-    message.data.resize(output_size * point_step);
+    message.data.resize(points.size() * point_step);
     const float nan = std::numeric_limits<float>::quiet_NaN();
     std::size_t output_index = 0;
+    std::uint8_t *base = message.data.data();
     for (const auto &point : points) {
         const bool valid = valid_point(point);
         if (!valid && !config_.pointcloud_ordered) {
@@ -745,7 +741,7 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
         }
         const float xyz[3] = { valid ? point.x : nan, valid ? point.y : nan,
                                valid ? point.z : nan };
-        auto *destination = message.data.data() + output_index++ * point_step;
+        auto *destination = base + output_index++ * point_step;
         std::memcpy(destination, xyz, sizeof(xyz));
         if (with_color) {
             const std::uint32_t rgb =
@@ -757,6 +753,15 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
             std::memcpy(destination + 12, &rgb, sizeof(rgb));
         }
     }
+    if (config_.pointcloud_ordered) {
+        message.width = width;
+        message.height = height;
+    } else {
+        message.data.resize(output_index * point_step);
+        message.width = static_cast<std::uint32_t>(output_index);
+        message.height = 1;
+    }
+    message.row_step = message.point_step * message.width;
     pub_pointcloud_->publish(std::move(message));
 }
 

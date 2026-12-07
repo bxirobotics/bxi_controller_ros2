@@ -21,9 +21,8 @@ log() {
 mkdir -p "$(dirname "$log_file")"
 
 # Keep the complete ownership decision and the child ros2 launch output in a
-# dedicated imu_*.log file. The outer launcher retains a separate guard log
-# only for shell startup errors.
-exec > >(tee -a "$log_file" >/dev/null) 2>&1
+# dedicated imu_*.log file without spawning a persistent tee subprocess.
+exec >> "$log_file" 2>&1
 
 stop_children() {
   log "received shutdown signal; stopping IMU child processes"
@@ -56,13 +55,13 @@ bxi_imu_prefix="$(ros2 pkg prefix bxi_imu 2>/dev/null || true)"
 bxi_imu_executable="${bxi_imu_prefix:+$bxi_imu_prefix/lib/bxi_imu/imu_node}"
 remote_controller_prefix="$(ros2 pkg prefix remote_controller 2>/dev/null || true)"
 imu_publisher_guard="${remote_controller_prefix:+$remote_controller_prefix/lib/remote_controller/imu_publisher_guard}"
-log "bxi_imu package found"
 
 if [ -z "$bxi_imu_prefix" ] || [ ! -d "${bxi_imu_prefix:+$bxi_imu_prefix/share/bxi_imu/modules}" ] ||
   [ ! -x "$bxi_imu_executable" ]; then
   log "bxi_imu is not installed completely; refusing to start the fallback"
   exit 1
 fi
+log "bxi_imu package found"
 if [ -z "$remote_controller_prefix" ] || [ ! -x "$imu_publisher_guard" ]; then
   log "imu_publisher_guard is not installed; refusing to start bxi_imu without publisher ownership checks"
   exit 1
@@ -115,6 +114,7 @@ fi
 log "hardware IMU did not publish valid frames within ${imu_data_wait_seconds}s; evaluating bxi_imu fallback"
 
 if [ "$device_link" = "auto" ]; then
+  shopt -s nullglob
   available_candidate=0
   for candidate_link in /dev/ttyIMU*; do
     candidate="$(readlink -f "$candidate_link" 2>/dev/null || true)"
@@ -187,15 +187,15 @@ while kill -0 "$bxi_imu_pid" 2>/dev/null; do
       wait "$bxi_imu_pid" 2>/dev/null || true
       exit 0
     else
-      log "IMU publisher guard exited unexpectedly with status=$imu_guard_status; stopping bxi_imu fallback"
-      kill -SIGINT "$bxi_imu_pid" 2>/dev/null || true
-      wait "$bxi_imu_pid" 2>/dev/null || true
-      exit 1
+      log "WARNING: IMU publisher guard exited unexpectedly with status=$imu_guard_status; keeping active bxi_imu running"
+      imu_guard_pid=""
+      break
     fi
   fi
   sleep 0.1
 done
 
-kill -SIGINT "$imu_guard_pid" 2>/dev/null || true
-wait "$imu_guard_pid" 2>/dev/null || true
+wait "$bxi_imu_pid" 2>/dev/null || true
+[ -z "$imu_guard_pid" ] || kill -SIGINT "$imu_guard_pid" 2>/dev/null || true
+[ -z "$imu_guard_pid" ] || wait "$imu_guard_pid" 2>/dev/null || true
 wait "$bxi_imu_pid"

@@ -1,15 +1,17 @@
 #include "remote_controller/drivers/input_driver.hpp"
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <map>
+#include <poll.h>
 #include <string>
-#include <sys/select.h>
 #include <termios.h>
 #include <thread>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace remote_controller {
 namespace {
@@ -116,15 +118,13 @@ private:
         using clock = std::chrono::steady_clock;
         std::map<std::string, clock::time_point> expiry;
         const KeyboardConfig &keyboard = config_.keyboard;
+        const int poll_timeout_ms = std::max(1, keyboard.poll_timeout_us / 1000);
         while (!stop_flag_) {
-            fd_set fds;
-            FD_ZERO(&fds);
-            FD_SET(tty_fd, &fds);
-            struct timeval tv;
-            tv.tv_sec = 0;
-            tv.tv_usec = keyboard.poll_timeout_us;
-            const int selected = select(tty_fd + 1, &fds, nullptr, nullptr, &tv);
-            if (selected < 0) {
+            struct pollfd pfd {};
+            pfd.fd = tty_fd;
+            pfd.events = POLLIN;
+            const int ready_count = poll(&pfd, 1, poll_timeout_ms);
+            if (ready_count < 0) {
                 if (errno == EINTR) {
                     continue;
                 }
@@ -132,17 +132,24 @@ private:
             }
 
             const auto now = clock::now();
+            std::vector<std::pair<std::string, double>> expired;
             for (auto it = expiry.begin(); it != expiry.end();) {
                 if (it->second <= now) {
-                    set_signal(it->first, 0.0);
+                    expired.emplace_back(it->first, 0.0);
                     it = expiry.erase(it);
                 } else {
                     ++it;
                 }
             }
+            if (!expired.empty()) {
+                set_signals(expired);
+            }
 
-            if (selected == 0) {
+            if (ready_count == 0) {
                 continue;
+            }
+            if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                break;
             }
 
             char key = '\0';
@@ -150,7 +157,20 @@ private:
                 break;
             }
             if (key == '\x1b') {
-                break;
+                // Drain ANSI escape sequences (arrow/function keys) instead of disconnecting.
+                while (!stop_flag_) {
+                    struct pollfd esc_fd {};
+                    esc_fd.fd = tty_fd;
+                    esc_fd.events = POLLIN;
+                    if (poll(&esc_fd, 1, 10) <= 0 || (esc_fd.revents & POLLIN) == 0) {
+                        break;
+                    }
+                    char discard = '\0';
+                    if (read(tty_fd, &discard, 1) != 1) {
+                        break;
+                    }
+                }
+                continue;
             }
             handle_key(key, expiry, now);
         }
@@ -207,9 +227,14 @@ private:
             return;
         }
         if (key == keyboard.stop) {
-            set_signal(keyboard.vx_source, 0.0);
-            set_signal(keyboard.vy_source, 0.0);
-            set_signal(keyboard.yaw_source, 0.0);
+            expiry.erase(keyboard.vx_source);
+            expiry.erase(keyboard.vy_source);
+            expiry.erase(keyboard.yaw_source);
+            set_signals({
+                {keyboard.vx_source, 0.0},
+                {keyboard.vy_source, 0.0},
+                {keyboard.yaw_source, 0.0},
+            });
             return;
         }
 

@@ -67,10 +67,9 @@ class ImuReceiveDiagnostics:
                 self._header_age_ms = age
 
     def phase(self, name, phase):
-        with self._lock:
-            active = self._active.get(name)
-            if active is not None:
-                self._active[name] = (active[0], phase)
+        active = self._active.get(name)
+        if active is not None:
+            self._active[name] = (active[0], phase)
 
     def accepted(self, lock_wait_ns):
         now = self._clock()
@@ -106,7 +105,7 @@ class ImuReceiveDiagnostics:
 
             active = {
                 name: {"age_ms": age(start), "phase": phase}
-                for name, (start, phase) in self._active.items()
+                for name, (start, phase) in tuple(self._active.items())
             }
             imu = active.get("imu")
             if imu is not None:

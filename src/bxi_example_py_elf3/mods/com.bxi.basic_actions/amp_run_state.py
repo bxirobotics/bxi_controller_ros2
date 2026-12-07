@@ -63,9 +63,6 @@ class AmpRunState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             dt,
             advance=advance,
         )
-        velocity = output.estimated_velocity
-        if velocity is None:
-            raise RuntimeError("AMP policy did not provide estimated velocity")
         return self._motor_frame_from_target(ctx, output.joints)
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:

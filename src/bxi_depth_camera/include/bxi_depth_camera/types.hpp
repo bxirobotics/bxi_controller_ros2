@@ -134,6 +134,7 @@ public:
     virtual const DeviceDescriptor &descriptor() const noexcept = 0;
     virtual const std::string &logical_name() const noexcept = 0;
     virtual bool stale(std::chrono::steady_clock::time_point now) const = 0;
+    virtual bool has_received_frame() const noexcept = 0;
     virtual void stop() noexcept = 0;
 };
 

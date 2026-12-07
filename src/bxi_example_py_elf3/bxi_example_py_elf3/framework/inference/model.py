@@ -179,12 +179,9 @@ def _value_info_shape(value_info) -> tuple[object, ...]:
 def _load_onnx_for_inspection(path: Path):
     if path.suffix.lower() != ".onnx" or importlib.util.find_spec("onnx") is None:
         return None
-    try:
-        import onnx
+    import onnx
 
-        return onnx.load_model(str(path), load_external_data=False)
-    except Exception:
-        return None
+    return onnx.load_model(str(path), load_external_data=False)
 
 
 def _read_onnx_description(
