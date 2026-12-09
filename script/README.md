@@ -13,7 +13,7 @@
 | `bxi-battle-dragon-link` | 创建和维护 Battle Dragon 手柄的固定设备链接。 |
 | `bxi-imu-link` | 按 udev 标记扫描 IMU，维护唯一的 `/dev/ttyIMU` 链接。 |
 | `bxi-imu-link.service` | 开机扫描已有 IMU，在 ROS 遥控服务之前运行。 |
-| `udev/70-bxi-bat.rules` | 为电池管理串口创建 `/dev/ttyBAT` 链接。 |
+| `udev/70-bxi-bat.rules` | 按 `ttyACM*` 与 `1a86:55d3` 创建 `/dev/ttyBAT`，不限制架构、USB 口或序列号；多个同 VID/PID 设备需另加区分条件。 |
 | `udev/70-bxi-imu.rules` | 不限制架构或 USB 口，标记匹配 IMU 并在插拔和 change 事件时更新映射。 |
 | `udev/70-bxi-remote.rules` | 在手柄插拔时调用链接助手。 |
 
