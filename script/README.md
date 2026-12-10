@@ -7,13 +7,15 @@
 | `download_imu_tool.sh` | 按 Linux x86_64／ARM64 下载 IMU 配置工具，校验 ELF 架构后保存为 `imu-tool`。 |
 | `generate_robot_config.sh` | 生成机器人配置；默认无头，参数 `1` 为有头，覆盖 `/opt/bxi/robot_config.yaml`。 |
 | `generate_ros_config.sh` | 无参数按主机名计算 domain，读取同目录模板并输出服务配置；集中提供编号解析和计算逻辑。 |
-| `deploy_device_links.sh` | 安装设备规则和链接助手，备份移出旧规则、重载 udev 并启用 IMU 开机扫描。 |
+| `deploy_device_links.sh` | 安装设备规则和链接助手，重载 udev，启用 IMU/BAT 开机扫描。 |
 | `deploy_autostart.sh` | 备份并替换旧服务配置，安装、启用并重启 ROS 服务。 |
 | `ros_elf_launch.service` | ROS 遥控器开机自启动的 systemd 服务模板。 |
 | `bxi-battle-dragon-link` | 创建和维护 Battle Dragon 手柄的固定设备链接。 |
 | `bxi-imu-link` | 按 udev 标记扫描 IMU，维护唯一的 `/dev/ttyIMU` 链接。 |
 | `bxi-imu-link.service` | 开机扫描已有 IMU，在 ROS 遥控服务之前运行。 |
-| `udev/70-bxi-bat.rules` | 按 `ttyACM*` 与 `1a86:55d3` 创建 `/dev/ttyBAT`，不限制架构、USB 口或序列号；多个同 VID/PID 设备需另加区分条件。 |
+| `bxi-bat-link` | 对候选串口发送只读 BMS 状态查询，校验成功才建立 `/dev/ttyBAT`，保留已验证的有效映射。 |
+| `bxi-bat-link.service` | 与 IMU 一样只在开机扫描；插拔由 udev 直接调用同一个脚本处理。 |
+| `udev/70-bxi-bat.rules` | 按 `ttyACM*` 与 `1a86:55d3` 标记候选并直接调用脚本探测，不直接创建别名，不限制架构、USB 口或序列号。 |
 | `udev/70-bxi-imu.rules` | 不限制架构或 USB 口，标记匹配 IMU 并在插拔和 change 事件时更新映射。 |
 | `udev/70-bxi-remote.rules` | 在手柄插拔时调用链接助手。 |
 
@@ -46,6 +48,32 @@ usr/test沿用旧入口的内置密码自动完成sudo验证，并将提权函�
 AMD64、ARM64 和测试分支发布 CI 将两个入口覆盖上传到下载站的
 `bxi_ws/usr_pro.sh`、`robot_test/test_pro.sh`。IMU 依赖 `udevadm`、`flock` 和 systemd；
 多匹配设备保留当前有效映射，串口读取进程在拔插后仍需 Stop/Start 重新打开串口。
+
+BAT 探测额外依赖 Python 3 和 `fuser`（`psmisc` 包）。与 IMU 相同，udev 的
+add/change/remove 事件直接调用同一个脚本，开机由一次性 service 执行 scan。
+没有每个候选的独立 service。按现有驱动使用
+9600/8N1，仅发送状态查询 `dd a5 03 00 ff fd 77`，最多查询三次，
+校验回复帧头、长度、结束字节、校验和及温度字段长度后才生成 `ttyBAT`。
+探测后恢复原串口设置，不写参数、不发送电源开关指令。没有有效回复、
+串口被占用或探测期间设备变化时，不建立别名；协议不同的 BMS 也不会匹配。
+
+已有已验证且未重新插拔的 BAT 会保持，新的同 VID/PID 非 BMS 设备不会抢占。
+拔掉 BAT 后清理别名并扫描其余候选；多个真正的 BMS 同时接入时，
+优先保留当前已确认设备。部署时旧规则生成的未验证别名会被撤下，不能作为已确认结果使用。
+探测失败或当时端口被占用，释放端口后可手动重试（将编号替换成实际候选）：
+
+```bash
+sudo /usr/local/bin/bxi-bat-link add ttyACM0
+# 或扫描全部候选
+sudo /usr/local/bin/bxi-bat-link scan
+# udev 事件的脚本输出在 systemd-udevd 日志中
+journalctl -u systemd-udevd.service -n 30 --no-pager
+readlink -f /dev/ttyBAT
+```
+
+这些命令只探测身份，不启动持续的 BMS 发布节点。
+udev 会同步等待探测完成：每个无回复候选最多等待约 2.7 秒，多候选由锁串行处理。`ttyFIQ0` 等调试控制台
+不在候选范围。部署入口会检查新 helper 与 unit 是否齐全，不兼容缺少它们的旧源码包。
 
 `bxi_imu` 启动时按参数协议识别元生（Yesense）／超核（HiPNUC），探测
 921600、115200、460800，读回配置后只修改不符的参数：统一 921600，

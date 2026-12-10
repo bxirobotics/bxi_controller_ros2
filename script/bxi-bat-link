@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Assign ttyBAT only after a USB candidate returns a valid BMS status frame."""
+
+import copy
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import stat
+import subprocess
+import sys
+import termios
+import time
+
+DEV = Path('/dev')
+LINK = DEV / 'ttyBAT'
+STATE = Path('/run/bxi-bat-link.json')
+LOCK = Path('/run/lock/bxi-bat-link.lock')
+QUERY = bytes.fromhex('dd a5 03 00 ff fd 77')
+REPLY_TIMEOUT = 0.8
+
+
+def decode_status(data):
+    for start in range(max(0, len(data) - 6)):
+        if data[start:start + 3] != b'\xdd\x03\x00':
+            continue
+        size = data[start + 3]
+        frame = data[start:start + size + 7]
+        if size < 23 or len(frame) != size + 7 or frame[-1] != 0x77:
+            continue
+        payload = frame[4:4 + size]
+        if int.from_bytes(frame[-3:-1], 'big') != (-(size + sum(payload)) & 0xffff):
+            continue
+        sensors = payload[22]
+        if 23 + 2 * sensors > size:
+            continue
+        return {
+            'voltage_v': int.from_bytes(payload[:2], 'big') * 0.01,
+            'current_a': int.from_bytes(payload[2:4], 'big', signed=True) * 0.01,
+            'soc_percent': payload[19],
+        }
+    return None
+
+
+def candidate_identity(name):
+    device = DEV / name
+    try:
+        if not stat.S_ISCHR(device.stat().st_mode):
+            return None
+        info = subprocess.check_output(
+            ['udevadm', 'info', '-q', 'property', '-n', str(device)], text=True)
+        fields = dict(line.split('=', 1) for line in info.splitlines() if '=' in line)
+        # RUN may execute before udev has published the current event properties.
+        if os.environ.get('DEVNAME') == str(device) and os.environ.get('ACTION') in ('add', 'change'):
+            fields.update(os.environ)
+        if (fields.get('ID_VENDOR_ID'), fields.get('ID_MODEL_ID')) != ('1a86', '55d3'):
+            return None
+        initialized = fields.get('USEC_INITIALIZED')
+        if not initialized:
+            return None
+        return {'name': name, 'path': fields['DEVPATH'], 'initialized': initialized,
+                'serial': fields.get('ID_SERIAL_SHORT', '')}
+    except (OSError, subprocess.CalledProcessError, KeyError):
+        return None
+
+
+def port_users(device):
+    result = subprocess.run(['fuser', str(device)], capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise RuntimeError('cannot check serial port users: ' + result.stderr.strip())
+    return set(result.stdout.split())
+
+
+def probe_status(device):
+    if port_users(device):
+        raise RuntimeError('serial port is busy; probe skipped')
+    fd = os.open(device, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    original = None
+    exclusive = False
+    try:
+        fcntl.ioctl(fd, termios.TIOCEXCL)
+        exclusive = True
+        if port_users(device) - {str(os.getpid())}:
+            raise RuntimeError('another process opened the serial port; probe skipped')
+        original = termios.tcgetattr(fd)
+        settings = copy.deepcopy(original)
+        settings[:6] = [0, 0, termios.CS8 | termios.CREAD | termios.CLOCAL, 0,
+                        termios.B9600, termios.B9600]
+        settings[6][termios.VMIN] = settings[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, settings)
+        data = bytearray()
+        for query in (False, True, True, True):
+            if query and os.write(fd, QUERY) != len(QUERY):
+                raise RuntimeError('incomplete BMS status query write')
+            deadline = time.monotonic() + (REPLY_TIMEOUT if query else 0.3)
+            while time.monotonic() < deadline:
+                if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+                    break
+                try:
+                    chunk = os.read(fd, 4096)
+                except BlockingIOError:
+                    continue
+                if not chunk:
+                    raise RuntimeError('serial device disconnected')
+                data.extend(chunk)
+                data = data[-4096:]
+                status = decode_status(data)
+                if status is not None:
+                    return status
+        return None
+    finally:
+        try:
+            if original is not None:
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+        finally:
+            try:
+                if exclusive:
+                    fcntl.ioctl(fd, termios.TIOCNXCL)
+            finally:
+                os.close(fd)
+
+
+def clear_link():
+    if LINK.is_symlink():
+        LINK.unlink()
+    STATE.unlink(missing_ok=True)
+
+
+def verified_current():
+    if LINK.exists() and not LINK.is_symlink():
+        raise RuntimeError('refusing to replace non-symlink ' + str(LINK))
+    try:
+        saved = json.loads(STATE.read_text())
+        name = saved['name']
+        if (re.fullmatch(r'ttyACM[0-9]+', name) and LINK.is_symlink()
+                and LINK.resolve() == DEV / name and candidate_identity(name) == saved):
+            return name
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    clear_link()
+    return None
+
+
+def claim(name):
+    identity = candidate_identity(name)
+    if identity is None:
+        raise RuntimeError('device is absent or is not a BMS USB candidate')
+    status = probe_status(DEV / name)
+    if status is None:
+        print(name + ': no valid BMS reply; ttyBAT not assigned', flush=True)
+        return
+    if candidate_identity(name) != identity:
+        raise RuntimeError('USB device changed during probe; ttyBAT not assigned')
+    temporary = LINK.with_name('.ttyBAT.' + str(os.getpid()))
+    try:
+        STATE.write_text(json.dumps(identity) + '\n')
+        temporary.symlink_to(DEV / name)
+        temporary.replace(LINK)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(name + ': verified BMS, ttyBAT assigned: ' + json.dumps(status), flush=True)
+
+
+def handle(action, name):
+    if action == 'remove' and LINK.is_symlink() and LINK.resolve() == DEV / name:
+        clear_link()
+    current = verified_current()
+    if current:
+        print('keeping verified BAT:', current, flush=True)
+        return
+    candidates = [DEV / name] if action in ('add', 'change') else sorted(DEV.glob('ttyACM*'))
+    for device in candidates:
+        if action == 'remove' and device.name == name:
+            continue
+        if candidate_identity(device.name) is None:
+            continue
+        try:
+            claim(device.name)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            print(device.name + ': ' + str(error), file=sys.stderr, flush=True)
+        if LINK.is_symlink():
+            return
+
+
+def main():
+    action = sys.argv[1] if len(sys.argv) > 1 else 'scan'
+    name = sys.argv[2] if len(sys.argv) > 2 else ''
+    if not ((action == 'scan' and len(sys.argv) <= 2) or (
+            action in ('add', 'change', 'remove') and len(sys.argv) == 3
+            and re.fullmatch(r'ttyACM[0-9]+', name))):
+        raise SystemExit('usage: bxi-bat-link [scan|add|change|remove] [ttyACM<N>]')
+    if os.geteuid() != 0:
+        raise SystemExit('bxi-bat-link must run as root')
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit('BMS probe interrupted'))
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        handle(action, name)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error))
