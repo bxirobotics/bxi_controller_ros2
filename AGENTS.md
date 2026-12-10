@@ -12,7 +12,7 @@
 
 ## 独占式硬件 `robot_reset` 客户端约束
 
-- RL 控制器启动时必须生成进程级唯一 `owner_id`（如 `<hostname>:<node>:<pid>:<rand>`），在调用 `/hardware/robot_reset` 与发布每一帧 `/hardware/actuators_cmds` 时携带。
+- RL 控制器启动时必须生成进程级唯一 `owner_id`（如 `<hostname>:<node>:<pid>:<rand>`），在调用 `/hardware/robot_reset` 与发布每一帧 `/hardware/actuators_cmds` 时携带；`reset_step=1` 客户端等待超时须 ≥ `10.0s`（兼容常驻 `hardware_elf3` 拉起 `hardware_elf3_worker` 子进程与原版 3s 上电探活）。
 - 必须同步检查 `RobotReset` 响应的 `is_success`：遇 `ERROR_LOCKED_BY_OTHER`（已有其他控制器持锁）时立即打印 `active_owner_id` 并安全退出，禁止绕过或强抢。
 - 控制器正常退出或收到 `SIGINT`/`SIGTERM` 时，应尽量发送 `reset_step=0`（附带自身 `owner_id`）显式释放硬件锁。
 

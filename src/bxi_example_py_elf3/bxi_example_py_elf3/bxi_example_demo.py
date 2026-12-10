@@ -294,7 +294,7 @@ class BxiExample(Node):
                 self._next_imu_startup_warning = now + 2.0
             return False
         if self.step == 0:
-            if self.robot_reset(1, False, lease_timeout_ms=5000):
+            if self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
                 self._lock_acquired = True
                 self.get_logger().info(
                     f"robot reset step 1 acquired lock (owner={self.owner_id})"
@@ -551,7 +551,7 @@ class BxiExample(Node):
             return False
         return True
 
-    def release_hardware_lock(self, timeout_sec: float = 0.5) -> None:
+    def release_hardware_lock(self, timeout_sec: float = 3.0) -> None:
         if not self._lock_acquired:
             return
         self._lock_acquired = False

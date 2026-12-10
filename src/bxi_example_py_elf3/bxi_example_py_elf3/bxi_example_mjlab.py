@@ -210,7 +210,7 @@ class BxiExample(Node):
         
         # ptyhon 与 rclpy 多线程不太友好，这里使用定时间+简易状态机运行a
         if self.step == 0:
-            if not self.robot_reset(1, False, lease_timeout_ms=15000):
+            if not self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
                 rclpy.try_shutdown()
                 return
             self._lock_acquired = True
@@ -313,7 +313,7 @@ class BxiExample(Node):
             return False
         return True
 
-    def release_hardware_lock(self, timeout_sec=0.5):
+    def release_hardware_lock(self, timeout_sec=3.0):
         if not self._lock_acquired:
             return
         self._lock_acquired = False
