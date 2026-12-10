@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore the BXI BMS serial link
+After=systemd-udev-trigger.service
+Before=ros_elf_launch.service bxi_rc_ros2.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/bxi-bat-link scan
+TimeoutStartSec=30
+
+[Install]
+WantedBy=multi-user.target
