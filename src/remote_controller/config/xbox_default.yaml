@@ -918,7 +918,8 @@ system:
   start:
     # hardware_elf3、bxi_imu、bxi_bms 与 bxi-voice 均已由 systemd 开机常驻，
     # 此处仅拉起 RL 控制器（通过独占式 /hardware/robot_reset 申请硬件控制权）。
-    - "ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py > /var/log/bxi_log/$(date +%Y-%m-%d_%H-%M-%S)_elf.log 2>&1 &"
+    - 'mkdir -p "/var/log/bxi_log/$(date +%Y-%m-%d)/control" "/var/log/bxi_log/$(date +%Y-%m-%d)/ros" && ln -sfn "$(date +%Y-%m-%d)" /var/log/bxi_log/current'
+    - 'ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py > "/var/log/bxi_log/$(date +%Y-%m-%d)/control/rl_controller_$(date +%H-%M-%S)_elf.log" 2>&1 &'
   stop:
     # 仅停止 RL 控制器，保持常驻硬件/IMU/BMS/语音服务运行。
     - 'bash "$(ros2 pkg prefix remote_controller)/share/remote_controller/scripts/stop_robot.sh"'

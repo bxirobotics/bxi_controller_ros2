@@ -10,7 +10,7 @@ TimeoutStopSec=15s
 SendSIGKILL=yes
 User=root
 EnvironmentFile=-/etc/bxi/dds.env
-ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source /opt/bxi/bxi_ros2_pkg/setup.bash && source /opt/bxi/bxi_rl_controller_ros2_example/setup.bash && exec ros2 launch remote_controller remote_controller.launch.py"
+ExecStart=/opt/bxi/bxi_rl_controller_ros2_example/script/ros_elf_launch_start.sh
 Restart=on-failure
 RestartSec=3
 
