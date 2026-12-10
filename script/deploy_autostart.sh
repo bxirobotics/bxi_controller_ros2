@@ -5,7 +5,6 @@ script_name="${BASH_SOURCE[0]##*/}"
 printf '[进入脚本] %s\n' "$script_name" >&2
 trap '
     script_status=$?
-    if [[ -n "${config:-}" ]]; then rm -f -- "$config" || true; fi
     printf "[离开脚本] %s (退出码=%s)\n" "$script_name" "$script_status" >&2
     exit "$script_status"
 ' EXIT
@@ -17,9 +16,8 @@ mode="${BXI_AUTOSTART_MODE:-deploy}"
 [[ "$mode" =~ ^(deploy|prepare|start)$ ]] || { echo 'mode must be deploy, prepare or start' >&2; exit 1; }
 
 if [[ "$mode" != start ]]; then
-    config="$(mktemp --suffix=.service)"
-
-    bash "$script_dir/generate_ros_config.sh" > "$config"
+    config="$script_dir/ros_elf_launch.service"
+    [[ -f "$config" ]] || { echo "missing service file: $config" >&2; exit 1; }
     SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/lib/systemd/system systemd-analyze --generators=no verify "$config"
     sudo -v
     backup="$(sudo mktemp -d /var/backups/ros-elf-launch.XXXXXX)"

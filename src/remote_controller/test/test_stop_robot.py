@@ -1,4 +1,4 @@
-"""Exercise ordered shutdown with fake pgrep/pkill. Never signal real processes."""
+"""Exercise RL-only shutdown with fake pgrep/pkill. Never signal real processes."""
 
 import os
 from pathlib import Path
@@ -35,18 +35,20 @@ def _run_stop(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", ["clean", "slow"])
-def test_control_exits_before_imu_is_signalled(tmp_path, mode):
+def test_stops_only_rl_controller_and_leaves_resident_services_untouched(tmp_path, mode):
     res, calls = _run_stop(tmp_path, mode)
     assert res.returncode == 0, res.stdout + res.stderr
     kills = [c for c in calls if c[0] == "pkill"]
-    assert "xi_example_py_elf3_demo" in kills[0][2] and "imu_node" not in kills[0][2]
-    assert "imu_node" in kills[1][2] and any(c[0] == "pgrep" for c in calls[: calls.index(kills[1])])
+    assert len(kills) == 1
+    assert "xi_example_py_elf3_demo" in kills[0][2]
+    for resident in ("hardware_elf3", "imu_node", "bxi_imu", "bxi_bms", "bxi-voice"):
+        assert resident not in kills[0][2]
 
 
-def test_stuck_control_and_inspect_error_keep_imu_alive(tmp_path):
+def test_stuck_controller_escalates_signals_and_fails_cleanly(tmp_path):
     res, calls = _run_stop(tmp_path, "stuck")
-    assert res.returncode == 1 and "keeping IMU alive" in res.stdout
-    assert not any(c[0] == "pkill" and "imu_node" in c[2] for c in calls)
-    assert [c[1] for c in calls if c[0] == "pkill" and "xi_example_py_elf3_demo" in c[2]] == ["-SIGINT", "-SIGTERM", "-SIGKILL"]
+    assert res.returncode == 1
+    assert [c[1] for c in calls if c[0] == "pkill"] == ["-SIGINT", "-SIGTERM", "-SIGKILL"]
     res2, calls2 = _run_stop(tmp_path, "inspect_error")
-    assert res2.returncode == 1 and not any(c[0] == "pkill" and "imu_node" in c[2] for c in calls2)
+    assert res2.returncode == 1
+    assert not any(c[0] == "pkill" and "imu_node" in c[2] for c in calls2)

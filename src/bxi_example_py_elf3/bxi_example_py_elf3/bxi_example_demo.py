@@ -43,7 +43,7 @@ from bxi_example_py_elf3.framework.platform import (
 
 from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.ros_messages import (
-    motor_command, robot_reset_request,
+    make_owner_id, motor_command, robot_reset_request,
 )
 
 
@@ -98,6 +98,8 @@ class BxiExample(Node):
         self._observation: RobotObservation | None = None
 
         # 控制循环初始化
+        self.owner_id = make_owner_id(self.get_name())
+        self._lock_acquired = False
         self.step = 0
         self._second_reset_at = 0.0
         self.runtime = RobotControlRuntime(
@@ -184,6 +186,8 @@ class BxiExample(Node):
         rclpy.try_shutdown()
 
     def destroy_node(self):
+        if self._lock_acquired and self.context.ok():
+            self.release_hardware_lock()
         self._begin_shutdown()
         runtime = getattr(self, "runtime", None)
         if runtime is not None:
@@ -290,8 +294,11 @@ class BxiExample(Node):
                 self._next_imu_startup_warning = now + 2.0
             return False
         if self.step == 0:
-            if self.robot_reset(1, False):
-                self.get_logger().info("robot reset step 1 requested")
+            if self.robot_reset(1, False, lease_timeout_ms=5000):
+                self._lock_acquired = True
+                self.get_logger().info(
+                    f"robot reset step 1 acquired lock (owner={self.owner_id})"
+                )
                 self._second_reset_at = now + 1.0
                 self.step = 1
             return False
@@ -300,7 +307,9 @@ class BxiExample(Node):
                 return False
             if not self.robot_reset(2, True):
                 return False
-            self.get_logger().info("robot reset step 2 requested")
+            self.get_logger().info(
+                f"robot reset step 2 succeeded (owner={self.owner_id})"
+            )
             self.step = 2
             if self.topic_prefix.find("simulation") != -1:
                 self.runtime.request_state(
@@ -454,7 +463,9 @@ class BxiExample(Node):
             permitted=override_permitted,
         )
 
-        msg = motor_command(frame, self.get_clock().now().to_msg())
+        msg = motor_command(
+            frame, self.get_clock().now().to_msg(), owner_id=self.owner_id
+        )
         if not self._shutting_down.is_set() and self.context.ok():
             self.act_pub.publish(msg)
 
@@ -489,16 +500,71 @@ class BxiExample(Node):
         msg.data = encoder.encode(info)
         self.state_machine_info_pub.publish(msg)
 
-    def robot_reset(self, reset_step, release):
-        req = robot_reset_request(reset_step, release)
+    def robot_reset(
+        self,
+        reset_step,
+        release,
+        *,
+        lease_timeout_ms: int = 0,
+        timeout_sec: float = 2.0,
+        abort_on_reject: bool = True,
+    ):
+        req = robot_reset_request(
+            reset_step,
+            release,
+            owner_id=self.owner_id,
+            lease_timeout_ms=lease_timeout_ms,
+        )
 
         while not self.rest_srv.wait_for_service(timeout_sec=0.2):
             if self._shutting_down.is_set() or not rclpy.ok():
                 return False
             self.get_logger().info("robot reset service not available; waiting")
 
-        self.rest_srv.call_async(req)
+        done = Event()
+        future = self.rest_srv.call_async(req)
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout_sec):
+            self.get_logger().error(
+                f"robot reset step {reset_step} timed out after {timeout_sec:.1f}s"
+            )
+            return False
+
+        try:
+            response = future.result()
+        except Exception as exc:
+            self.get_logger().error(f"robot reset step {reset_step} failed: {exc}")
+            return False
+
+        if response is None or not response.is_success:
+            active_owner = getattr(response, "active_owner_id", "") if response else ""
+            message = getattr(response, "message", "") if response else "empty response"
+            error_code = getattr(response, "error_code", -1) if response else -1
+            reason = (
+                f"robot reset step {reset_step} rejected "
+                f"(code={error_code}, active_owner={active_owner!r}): {message}"
+            )
+            self.get_logger().error(reason)
+            if abort_on_reject:
+                self._lock_acquired = False
+                self._on_control_fatal(reason)
+            return False
         return True
+
+    def release_hardware_lock(self, timeout_sec: float = 0.5) -> None:
+        if not self._lock_acquired:
+            return
+        self._lock_acquired = False
+        if not self.context.ok() or not self.rest_srv.service_is_ready():
+            return
+        req = robot_reset_request(0, False, owner_id=self.owner_id)
+        done = Event()
+        try:
+            future = self.rest_srv.call_async(req)
+            future.add_done_callback(lambda _f: done.set())
+            done.wait(timeout=timeout_sec)
+        except Exception as exc:
+            self.get_logger().warning(f"failed to release hardware lock on exit: {exc}")
 
     def actuator_callback(self, msg):
         self._update_joint_state(msg.name, msg.position, msg.velocity)
@@ -653,8 +719,6 @@ class BxiExample(Node):
 
 
 def main(args=None):
-    time.sleep(5)
-
     rclpy.init(args=args)
     node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
 

@@ -13,20 +13,24 @@ trap '
 [[ $# -le 1 && "${1-0}" =~ ^[01]$ ]] || { echo 'usage: generate_robot_config.sh [0|1]' >&2; exit 1; }
 head_enabled=false
 [[ "${1-0}" == 0 ]] || head_enabled=true
-script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-source "$script_dir/generate_ros_config.sh"
-load_ros_identity
+
+host_name="$(hostname)"
+[[ "$host_name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "invalid hostname: $host_name" >&2; exit 1; }
+short_hostname="${host_name%%.*}"
+device_id="$short_hostname"
+if [[ "$short_hostname" =~ ([0-9]+)$ ]]; then
+    device_id="${BASH_REMATCH[1]}"
+fi
+
 generated_at="$(date --iso-8601=seconds)"
 output="${BXI_ROBOT_CONFIG_FILE:-/opt/bxi/robot_config.yaml}"
 output_dir="$(dirname -- "$output")"
 mkdir -p -- "$output_dir"
 temporary="$(mktemp "$output_dir/.robot-config.XXXXXX")"
 
-# ponytail: 外设固定使用 bxi_robot_config_tool main@1fbcfaf 的默认规格，需要选型号时再扩展。
 cat > "$temporary" <<EOF
 schema_version: 1
 robot_id: '$device_id'
-ros_domain_id: $domain
 hostname: $host_name
 generated_at: '$generated_at'
 modules:
@@ -72,4 +76,4 @@ modules:
 EOF
 chmod 0644 "$temporary"
 mv -fT -- "$temporary" "$output"
-echo "Wrote robot config: $output (head=$head_enabled, ROS_DOMAIN_ID=$domain)"
+echo "Wrote robot config: $output (head=$head_enabled, hostname=$host_name)"

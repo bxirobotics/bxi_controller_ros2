@@ -8,7 +8,7 @@ import communication.msg as bxiMsg
 import communication.srv as bxiSrv
 import nav_msgs.msg 
 import sensor_msgs.msg
-from threading import Lock
+from threading import Event, Lock
 import numpy as np
 # import torch
 import time
@@ -26,7 +26,7 @@ import ast
 
 from bxi_example_py_elf3.elf3.model import ELF3_BODY_JOINTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.ros_messages import (
-    motor_command, robot_reset_request, simulation_reset_request,
+    make_owner_id, motor_command, robot_reset_request, simulation_reset_request,
 )
 
 dof_num = ELF3_BODY_JOINTS.dof_num
@@ -156,6 +156,8 @@ class BxiExample(Node):
         self.vy = 0
         self.dyaw = 0
 
+        self.owner_id = make_owner_id(self.get_name())
+        self._lock_acquired = False
         self.step = 0
         self.loop_count = 0
         self.dt = 0.02  # loop @50Hz
@@ -208,13 +210,18 @@ class BxiExample(Node):
         
         # ptyhon 与 rclpy 多线程不太友好，这里使用定时间+简易状态机运行a
         if self.step == 0:
-            self.robot_reset(1, False) # first reset
-            print('robot reset 1!')
+            if not self.robot_reset(1, False, lease_timeout_ms=15000):
+                rclpy.try_shutdown()
+                return
+            self._lock_acquired = True
+            print(f'robot reset 1 ok (owner={self.owner_id})')
             self.step = 1
             return
         elif self.step == 1 and self.loop_count >= (10./self.dt): # 延迟10s
-            self.robot_reset(2, True) # first reset
-            print('robot reset 2!')
+            if not self.robot_reset(2, True):
+                rclpy.try_shutdown()
+                return
+            print(f'robot reset 2 ok (owner={self.owner_id})')
             self.loop_count = 0
             self.step = 2
             self.reset_inference_timeout_monitor()
@@ -229,7 +236,7 @@ class BxiExample(Node):
             soft_joint_kd = self.joint_damping #* 0.2
                 
             frame = MotorFrame(ELF3_BODY_JOINTS, self.default_joint_pos, soft_joint_kp, soft_joint_kd)
-            self.act_pub.publish(motor_command(frame, self.get_clock().now().to_msg()))
+            self.act_pub.publish(motor_command(frame, self.get_clock().now().to_msg(), owner_id=self.owner_id))
             
         elif self.step == 2:
             with self.lock_in:
@@ -271,17 +278,55 @@ class BxiExample(Node):
             kd = self.joint_damping #* 0.2
             
             frame = MotorFrame(ELF3_BODY_JOINTS, qpos, kp, kd)
-            self.act_pub.publish(motor_command(frame, self.get_clock().now().to_msg()))
+            self.act_pub.publish(motor_command(frame, self.get_clock().now().to_msg(), owner_id=self.owner_id))
 
         self.loop_count += 1
 
-    def robot_reset(self, reset_step, release):
-        req = robot_reset_request(reset_step, release)
+    def robot_reset(self, reset_step, release, *, lease_timeout_ms=0, timeout_sec=2.0):
+        req = robot_reset_request(
+            reset_step, release, owner_id=self.owner_id, lease_timeout_ms=lease_timeout_ms
+        )
 
         while not self.rest_srv.wait_for_service(timeout_sec=1.0):
+            if not rclpy.ok():
+                return False
             print('service not available, waiting again...')
-            
-        self.rest_srv.call_async(req)
+
+        done = Event()
+        future = self.rest_srv.call_async(req)
+        future.add_done_callback(lambda _f: done.set())
+        if not done.wait(timeout=timeout_sec):
+            self.get_logger().error(f'robot reset step {reset_step} timed out')
+            return False
+        try:
+            response = future.result()
+        except Exception as exc:
+            self.get_logger().error(f'robot reset step {reset_step} failed: {exc}')
+            return False
+        if response is None or not response.is_success:
+            active = getattr(response, 'active_owner_id', '') if response else ''
+            msg = getattr(response, 'message', '') if response else 'empty response'
+            self.get_logger().error(
+                f'robot reset step {reset_step} rejected (active_owner={active!r}): {msg}'
+            )
+            self._lock_acquired = False
+            return False
+        return True
+
+    def release_hardware_lock(self, timeout_sec=0.5):
+        if not self._lock_acquired:
+            return
+        self._lock_acquired = False
+        if not self.context.ok() or not self.rest_srv.service_is_ready():
+            return
+        req = robot_reset_request(0, False, owner_id=self.owner_id)
+        done = Event()
+        try:
+            future = self.rest_srv.call_async(req)
+            future.add_done_callback(lambda _f: done.set())
+            done.wait(timeout=timeout_sec)
+        except Exception:
+            pass
         
     def sim_robot_reset(self):        
         req = simulation_reset_request(ELF3_BODY_JOINTS)
@@ -367,9 +412,6 @@ class BxiExample(Node):
         )
 
 def main(args=None):
-   
-    time.sleep(5)
-    
     rclpy.init(args=args)
     node = BxiExample()
     
@@ -379,10 +421,12 @@ def main(args=None):
     try:
         executor.spin()
     finally:
+        node.release_hardware_lock()
         executor.shutdown()
         node.destroy_node()
         
-    rclpy.shutdown()
+    if rclpy.ok():
+        rclpy.shutdown()
         
 if __name__ == '__main__':
     main()

@@ -1,5 +1,6 @@
 [Unit]
 Description=ROS Launch Service
+After=local-fs.target network-online.target
 
 [Service]
 Type=simple
@@ -8,11 +9,8 @@ KillSignal=SIGINT
 TimeoutStopSec=15s
 SendSIGKILL=yes
 User=root
-Environment=ROS_DOMAIN_ID=XX
-Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
-Environment=ROS_LOCALHOST_ONLY=0
-Environment='CYCLONEDDS_URI=<CycloneDDS><Domain Id="any"><General><Interfaces><NetworkInterface name="lo" multicast="true"/></Interfaces><AllowMulticast>true</AllowMulticast></General></Domain></CycloneDDS>'
-ExecStart=/bin/bash -lc "source /home/bxi/bxi_ws/bxi_rl_controller_ros2_example/install/setup.bash && exec ros2 launch remote_controller remote_controller.launch.py"
+EnvironmentFile=-/etc/bxi/dds.env
+ExecStart=/bin/bash -lc "source /opt/ros/humble/setup.bash && source /opt/bxi/bxi_ros2_pkg/setup.bash && source /opt/bxi/bxi_rl_controller_ros2_example/setup.bash && exec ros2 launch remote_controller remote_controller.launch.py"
 Restart=on-failure
 RestartSec=3
 

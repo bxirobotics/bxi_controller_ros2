@@ -916,17 +916,11 @@ outputs:
 #自定义命令
 system:
   start:
-    - "mkdir -p /var/log/bxi_log/imu"
-    # Deterministic IMU ownership: hardware_elf3 disables its legacy reader and
-    # bxi_imu starts directly in its own process so stop_robot.sh can keep IMU
-    # alive until controller/hardware shutdown completes (TIOCEXCL guards the tty).
-    - "ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py enable_imu:=false launch_external_imu:=false > /var/log/bxi_log/$(date +%Y-%m-%d_%H-%M-%S)_elf.log 2>&1 &"
-    - "ros2 launch bxi_imu imu.launch.py > /var/log/bxi_log/imu/imu_$(date +%Y-%m-%d_%H-%M-%S).log 2>&1 &"
-    - "ros2 launch bxi_example_bms bms.launch.py > /var/log/bxi_log/bms_$(date +%Y-%m-%d_%H-%M-%S)_bms.log 2>&1 &"
-    - "su bxi -c \"cd /home/bxi/bxi_ws/bxi_voice && ./bin/bxi-voice\" 2>&1 &"
+    # hardware_elf3、bxi_imu、bxi_bms 与 bxi-voice 均已由 systemd 开机常驻，
+    # 此处仅拉起 RL 控制器（通过独占式 /hardware/robot_reset 申请硬件控制权）。
+    - "ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py > /var/log/bxi_log/$(date +%Y-%m-%d_%H-%M-%S)_elf.log 2>&1 &"
   stop:
-    # App/API shutdown must use the same ordered helper: stop controller and
-    # hardware first, and keep IMU data alive until those processes exit.
+    # 仅停止 RL 控制器，保持常驻硬件/IMU/BMS/语音服务运行。
     - 'bash "$(ros2 pkg prefix remote_controller)/share/remote_controller/scripts/stop_robot.sh"'
 
 #互斥定义，只能acquire一次，但是可以release多次

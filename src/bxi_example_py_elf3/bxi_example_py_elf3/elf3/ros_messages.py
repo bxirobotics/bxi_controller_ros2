@@ -1,5 +1,9 @@
 """Translate ELF3 controller data to the communication package's wire types."""
 
+import os
+import socket
+import uuid
+
 from communication.msg import ActuatorCmds
 from communication.srv import RobotReset, SimulationReset
 from numpy.typing import NDArray
@@ -10,6 +14,12 @@ from bxi_example_py_elf3.framework.mod_api import MotorFrame
 from .model import ROBOT_NAME
 
 
+def make_owner_id(node_name: str) -> str:
+    """Build a cross-host unique ownership identifier for exclusive hardware reset."""
+    host = socket.gethostname().strip() or "unknown"
+    return f"{host}:{node_name}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+
+
 def _field_bytes(values: NDArray[float32]) -> memoryview | bytes:
     # frombytes needs a contiguous, byte-sized buffer. Pack only strided inputs.
     if values.flags.c_contiguous:
@@ -17,7 +27,7 @@ def _field_bytes(values: NDArray[float32]) -> memoryview | bytes:
     return values.tobytes()
 
 
-def motor_command(frame: MotorFrame, stamp) -> ActuatorCmds:
+def motor_command(frame: MotorFrame, stamp, *, owner_id: str = "") -> ActuatorCmds:
     msg = ActuatorCmds(actuators_name=frame.layout.names)
     msg.header.frame_id = ROBOT_NAME
     msg.header.stamp = stamp
@@ -26,14 +36,29 @@ def motor_command(frame: MotorFrame, stamp) -> ActuatorCmds:
     msg.torque.frombytes(_field_bytes(frame.torque))
     msg.kp.frombytes(_field_bytes(frame.kp))
     msg.kd.frombytes(_field_bytes(frame.kd))
+    if owner_id and hasattr(msg, "owner_id"):
+        msg.owner_id = owner_id
     return msg
 
 
-def robot_reset_request(step: int, release: bool) -> RobotReset.Request:
+def robot_reset_request(
+    step: int,
+    release: bool,
+    *,
+    owner_id: str = "",
+    force: bool = False,
+    lease_timeout_ms: int = 0,
+) -> RobotReset.Request:
     req = RobotReset.Request()
     req.header.frame_id = ROBOT_NAME
     req.reset_step = step
     req.release = release
+    if hasattr(req, "owner_id"):
+        req.owner_id = owner_id
+    if hasattr(req, "force"):
+        req.force = force
+    if hasattr(req, "lease_timeout_ms"):
+        req.lease_timeout_ms = int(lease_timeout_ms)
     return req
 
 

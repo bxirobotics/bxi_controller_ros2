@@ -44,11 +44,6 @@ if(BUILD_TESTING)
   #set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 
-  add_test(
-    NAME ${PROJECT_NAME}_imu_startup_guard_test
-    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/test/imu_startup_guard_test.sh"
-  )
-
   add_executable(${PROJECT_NAME}_crsf_frame_parser_test
     test/crsf_frame_parser_test.cpp
   )
@@ -111,13 +106,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE include)
 ament_target_dependencies(${PROJECT_NAME} rclcpp communication)
 target_link_libraries(${PROJECT_NAME} ${PROJECT_NAME}_core)
 
-add_executable(imu_publisher_guard
-  src/imu_publisher_guard.cpp
-)
-target_include_directories(imu_publisher_guard PRIVATE include)
-ament_target_dependencies(imu_publisher_guard rclcpp sensor_msgs)
-
-install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME} imu_publisher_guard
+install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME}
         EXPORT ${PROJECT_NAME}_targets
         ARCHIVE DESTINATION lib
         LIBRARY DESTINATION lib
@@ -132,7 +121,7 @@ install(DIRECTORY launch
 install(DIRECTORY config
          DESTINATION share/${PROJECT_NAME})
 
-install(PROGRAMS scripts/start_imu_if_owned.sh scripts/stop_robot.sh
+install(PROGRAMS scripts/stop_robot.sh
         DESTINATION share/${PROJECT_NAME}/scripts)
 
 ament_export_include_directories(include)

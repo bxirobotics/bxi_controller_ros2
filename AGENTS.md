@@ -1,0 +1,21 @@
+# AGENTS.md
+
+## 分支与双机架构（`dev-dual-architecture`）
+
+- 本仓库在 `dev-dual-architecture` 分支承载双机极简架构改动；默认仅做本地 commit，严禁擅自 `git push` 或 `git reset --hard`。
+- **无 `ROS_DOMAIN_ID` 自由通信**：已移除 `script/generate_ros_config.sh` 等域号推导脚本；双机统一不设 `ROS_DOMAIN_ID`（默认 Domain 0），通过 `/etc/bxi/dds.env` 锁 `eth0`、屏蔽 `wlan0`。
+
+## 进程职责边界
+
+- 主控上的 `hardware_elf3`、`bxi-imu`、`bxi-bms` 已由 systemd 开机常驻托管。
+- 本仓库的 `launch/example_*_hw.launch.py`、`src/remote_controller/config/xbox_default.yaml` 与 `src/remote_controller/scripts/stop_robot.sh` **只负责启停 RL 控制器自身**，不得在 launch 中重复拉起 `hardware_elf3`/IMU/BMS，也不得在 `stop_robot.sh` 中误杀常驻硬件、IMU、BMS 或语音服务。
+
+## 独占式硬件 `robot_reset` 客户端约束
+
+- RL 控制器启动时必须生成进程级唯一 `owner_id`（如 `<hostname>:<node>:<pid>:<rand>`），在调用 `/hardware/robot_reset` 与发布每一帧 `/hardware/actuators_cmds` 时携带。
+- 必须同步检查 `RobotReset` 响应的 `is_success`：遇 `ERROR_LOCKED_BY_OTHER`（已有其他控制器持锁）时立即打印 `active_owner_id` 并安全退出，禁止绕过或强抢。
+- 控制器正常退出或收到 `SIGINT`/`SIGTERM` 时，应尽量发送 `reset_step=0`（附带自身 `owner_id`）显式释放硬件锁。
+
+## 验证命令
+
+- 停机脚本单测：`python3 -m pytest src/remote_controller/test/test_stop_robot.py`
