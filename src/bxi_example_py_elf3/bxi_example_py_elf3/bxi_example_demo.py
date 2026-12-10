@@ -540,15 +540,35 @@ class BxiExample(Node):
             active_owner = getattr(response, "active_owner_id", "") if response else ""
             message = getattr(response, "message", "") if response else "empty response"
             error_code = getattr(response, "error_code", -1) if response else -1
-            reason = (
-                f"robot reset step {reset_step} rejected "
-                f"(code={error_code}, active_owner={active_owner!r}): {message}"
-            )
-            self.get_logger().error(reason)
+            summary = message.splitlines()[0] if message else "empty response"
+            if "\n" in message:
+                self.get_logger().error(
+                    f"robot reset step {reset_step} rejected "
+                    f"(code={error_code}, active_owner={active_owner!r}):\n{message}"
+                )
+            else:
+                self.get_logger().error(
+                    f"robot reset step {reset_step} rejected "
+                    f"(code={error_code}, active_owner={active_owner!r}): {message}"
+                )
             if abort_on_reject:
                 self._lock_acquired = False
-                self._on_control_fatal(reason)
+                self._on_control_fatal(
+                    f"robot reset step {reset_step} rejected "
+                    f"(code={error_code}, active_owner={active_owner!r}): {summary}"
+                )
             return False
+
+        message = getattr(response, "message", "")
+        if message:
+            if "\n" in message:
+                self.get_logger().info(
+                    f"robot reset step {reset_step} response (owner={self.owner_id}):\n{message}"
+                )
+            else:
+                self.get_logger().info(
+                    f"robot reset step {reset_step} response (owner={self.owner_id}): {message}"
+                )
         return True
 
     def release_hardware_lock(self, timeout_sec: float = 3.0) -> None:
