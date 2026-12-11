@@ -32,8 +32,9 @@ control_runtime:
 
   # 部署相关优化默认关闭；按目标机器能力显式开启。
   python_switch_interval_sec: 0.001
-  cpu_affinity: control
-  realtime_priority: 50 #需要程序以root运行，或者sudo prlimit --pid "$$" --rtprio=99:99赋予当前终端权限
+  # 推理与主控循环仅在大核（Cortex-A76 CPU 4-7）间自由调度，并赋予全机最高实时优先级
+  cpu_affinity: [4, 5, 6, 7]
+  realtime_priority: 90 # 严格高于 hardware_elf3(75)、内核中断(50)及全部普通线程，仅可主动抢占他人
 
 graph:
   validate: false
