@@ -32,8 +32,8 @@ control_runtime:
 
   # 部署相关优化默认关闭；按目标机器能力显式开启。
   python_switch_interval_sec: 0.001
-  # 推理与主控循环独享干净大核（Cortex-A76 CPU 4, 7），避开硬件专核 CPU 5 (1kHz) 与 CPU 6 (PCIe RX)
-  cpu_affinity: [4, 7]
+  # 推理与主控循环独享大核 Cluster 1（Cortex-A76 CPU 4, 5 / htop 5, 6），与 Cluster 2 硬件专核完全物理隔离
+  cpu_affinity: [4, 5]
   realtime_priority: 90 # 严格高于 hardware_elf3(85)、bxi-imu(80)、内核中断(50)及全部普通线程
 
 graph:
