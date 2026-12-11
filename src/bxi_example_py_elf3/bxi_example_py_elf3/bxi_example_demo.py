@@ -301,7 +301,7 @@ class BxiExample(Node):
     # --------------------------- Runtime 平台适配接口 --------------------------- #
 
     def _sync_fast_io_startup(self) -> bool:
-        fast_io = self._fast_io
+        fast_io = getattr(self, "_fast_io", None)
         if fast_io is None:
             return False
         if not self._imu_received:
@@ -338,7 +338,7 @@ class BxiExample(Node):
         """Perform the ELF3-specific two-stage reset before control starts."""
         if self._shutting_down.is_set() or not self.context.ok():
             return False
-        if self._fast_io is not None:
+        if getattr(self, "_fast_io", None) is not None:
             self._sync_fast_io_startup()
         if self.imu_required and not self._imu_received:
             if self._imu_startup_started_at is None:
@@ -391,7 +391,7 @@ class BxiExample(Node):
 
     def snapshot_control_inputs(self):
         """Copy the latest ROS inputs into one coherent framework observation."""
-        fast_io = self._fast_io
+        fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             if self._joint_snapshot is None:
                 self._sync_fast_io_startup()
@@ -472,7 +472,7 @@ class BxiExample(Node):
             return
         if not self.imu_required:
             return
-        fast_io = self._fast_io
+        fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             imu_received, last_received_at = fast_io.snapshot_imu_status()
             if imu_received:
@@ -581,7 +581,7 @@ class BxiExample(Node):
             permitted=override_permitted,
         )
 
-        fast_io = self._fast_io
+        fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             if not self._shutting_down.is_set() and self.context.ok():
                 stamp = self.get_clock().now().to_msg()
@@ -608,7 +608,7 @@ class BxiExample(Node):
             return
         diag_payload = (
             self._fast_io.diagnostics_snapshot(reset_window=True)
-            if self._fast_io is not None
+            if getattr(self, "_fast_io", None) is not None
             else self._imu_diagnostics.snapshot(reset_window=True)
         )
         self.get_logger().info(
