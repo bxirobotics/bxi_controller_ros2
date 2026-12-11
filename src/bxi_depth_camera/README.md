@@ -221,18 +221,12 @@ ros2 run bxi_depth_camera cameras-inspect --watch \
 `/hardware/head_depth_camera/depth/image_rect_raw`。序列号只用于打开物理设备，不进入策略
 话题名称。
 
-未配置序列号映射且只发现一台相机时，默认自动使用逻辑名称
-`head_depth_camera`，因此单相机机器人不需要配置序列号：
+相机逻辑名称**完全以序列号绑定为准**：
 
-```text
-/hardware/head_depth_camera/color/image_raw
-/hardware/head_depth_camera/depth/image_rect_raw
-```
-
-该名称由 `single_camera_name` 参数控制。发现两台或更多未映射相机时，为避免连接
-顺序改变头部相机身份，自动回退为 `SN_<serial>`；此时应通过
-`cameras.<logical_name>.serial_no` 明确映射。显式序列号映射始终优先。运行中插拔使
-设备数量在一台和多台之间变化时，相机 worker 会重启并切换到对应话题名称。
+- 在参数中配置 `cameras.<logical_name>.serial_no`（例如 `head_depth_camera`、`waist_depth_camera`）后，
+  对应序列号的设备固定发布至 `/hardware/<logical_name>/*`；
+- 未配置序列号绑定的相机，**无论单台还是多台**，一律按硬件序列号发布为 `/hardware/SN_<serial>/*`，
+  不存在单台相机自动回退为 `head_depth_camera` 的行为，拔插任意相机都不会改变其他相机的话题名称。
 
 图像主话题贴近 `realsense2_camera`：彩色使用 `color/image_raw`，深度与红外使用
 `image_rect_raw`，每个流同时发布 `camera_info`。每个流只发布一个主图像话题，

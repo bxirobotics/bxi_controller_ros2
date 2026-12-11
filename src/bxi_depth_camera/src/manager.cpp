@@ -87,7 +87,6 @@ const std::map<std::string, rclcpp::ParameterValue> &manager_defaults()
 {
     static const std::map<std::string, rclcpp::ParameterValue> values = {
         { "serial_no", rclcpp::ParameterValue("") },
-        { "single_camera_name", rclcpp::ParameterValue("") },
         { "discovery_interval_sec", rclcpp::ParameterValue(1.0) },
         { "retry_interval_sec", rclcpp::ParameterValue(2.0) },
     };
@@ -672,9 +671,7 @@ void CameraManager::validate_parameter(const std::string &name,
     if (parameter.get_type() == rclcpp::ParameterType::PARAMETER_NOT_SET) {
         return;
     }
-    if (name == "single_camera_name") {
-        text(parameter);
-    } else if (name == "serial_no") {
+    if (name == "serial_no") {
         text(parameter);
     } else if (name == "discovery_interval_sec" ||
                name == "retry_interval_sec" || name == "device_timeout_sec" ||
@@ -716,7 +713,7 @@ CameraManager::on_parameters(const std::vector<rclcpp::Parameter> &parameters)
                                                 " cannot be unset");
                 }
                 proposed[name] = parameter;
-                if (name == "serial_no" || name == "single_camera_name") {
+                if (name == "serial_no") {
                     affected.insert("*");
                 }
             } else {

@@ -11,7 +11,6 @@ _USE_CONFIG = "__use_config__"
 ARGUMENTS = {
     "camera_namespace": str,
     "serial_no": str,
-    "single_camera_name": str,
     "discovery_interval_sec": float,
     "retry_interval_sec": float,
     "device_timeout_sec": float,
