@@ -86,7 +86,6 @@ const std::map<std::string, rclcpp::ParameterValue> &config_defaults()
 const std::map<std::string, rclcpp::ParameterValue> &manager_defaults()
 {
     static const std::map<std::string, rclcpp::ParameterValue> values = {
-        { "serial_no", rclcpp::ParameterValue("") },
         { "discovery_interval_sec", rclcpp::ParameterValue(1.0) },
         { "retry_interval_sec", rclcpp::ParameterValue(2.0) },
     };
@@ -144,12 +143,6 @@ std::string text(const rclcpp::Parameter &parameter)
         throw std::invalid_argument(parameter.get_name() + " must be a string");
     }
     return parameter.as_string();
-}
-
-std::string strip_leading_underscores(std::string value)
-{
-    value.erase(0, value.find_first_not_of('_'));
-    return value;
 }
 
 } // namespace
@@ -439,17 +432,6 @@ std::vector<DeviceDescriptor> CameraManager::discover(bool refresh_realsense,
     std::vector<DeviceDescriptor> descriptors = realsense_devices_;
     descriptors.insert(descriptors.end(), orbbec_devices_.begin(),
                        orbbec_devices_.end());
-    const std::string selected_serial =
-        strip_leading_underscores(get_parameter("serial_no").as_string());
-    if (!selected_serial.empty()) {
-        descriptors.erase(
-            std::remove_if(
-                descriptors.begin(), descriptors.end(),
-                [&selected_serial](const DeviceDescriptor &descriptor) {
-                    return descriptor.serial != selected_serial;
-                }),
-            descriptors.end());
-    }
     return descriptors;
 }
 
@@ -671,11 +653,9 @@ void CameraManager::validate_parameter(const std::string &name,
     if (parameter.get_type() == rclcpp::ParameterType::PARAMETER_NOT_SET) {
         return;
     }
-    if (name == "serial_no") {
-        text(parameter);
-    } else if (name == "discovery_interval_sec" ||
-               name == "retry_interval_sec" || name == "device_timeout_sec" ||
-               name == "pointcloud.max_fps") {
+    if (name == "discovery_interval_sec" ||
+        name == "retry_interval_sec" || name == "device_timeout_sec" ||
+        name == "pointcloud.max_fps") {
         positive(parameter);
     }
 }
@@ -713,9 +693,6 @@ CameraManager::on_parameters(const std::vector<rclcpp::Parameter> &parameters)
                                                 " cannot be unset");
                 }
                 proposed[name] = parameter;
-                if (name == "serial_no") {
-                    affected.insert("*");
-                }
             } else {
                 throw std::invalid_argument("unsupported parameter: " + name);
             }
