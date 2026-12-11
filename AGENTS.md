@@ -3,6 +3,7 @@
 ## 分支与双机架构（`dev-dual-architecture`）
 
 - 本仓库在 `dev-dual-architecture` 分支承载双机极简架构改动；默认仅做本地 commit，严禁擅自 `git push` 或 `git reset --hard`。
+- **中文提交规范**：所有 Git commit message（标题与正文）必须使用中文（可保留英文 Conventional Commits 类型前缀，如 `feat(elf3): 中文说明`）。
 - **无 `ROS_DOMAIN_ID` 自由通信**：已移除 `script/generate_ros_config.sh` 等域号推导脚本；双机统一不设 `ROS_DOMAIN_ID`（默认 Domain 0），通过 `/etc/bxi/dds.env` 锁 `eth0`、屏蔽 `wlan0`。
 
 ## 进程职责边界
