@@ -426,24 +426,39 @@ std::string CameraManager::logical_name_for(const std::string &serial) const
 void CameraManager::update_single_camera_fallback(
     const std::vector<DeviceDescriptor> &selected)
 {
-    single_unmapped_serial_.reset();
-    if (selected.size() != 1) {
-        return;
-    }
     const auto mappings = serial_mappings();
-    const auto &serial = selected.front().serial;
     const auto fallback =
         camera_name_token(get_parameter("single_camera_name").as_string());
-    if (mappings.count(serial) != 0) {
-        return;
-    }
     const bool reserved = std::any_of(mappings.begin(), mappings.end(),
                                       [&fallback](const auto &entry) {
                                           return entry.second == fallback;
                                       });
-    if (!reserved) {
-        single_unmapped_serial_ = serial;
+    if (reserved || selected.empty()) {
+        single_unmapped_serial_.reset();
+        return;
     }
+    // 即使接入多颗未映射相机，也保持已有 fallback 稳定（若仍在线），否则按序列号
+    // 字典序选第一颗未映射相机承担 single_camera_name，避免插第二颗相机时把主相机冲掉。
+    if (single_unmapped_serial_) {
+        const bool still_present = std::any_of(
+            selected.begin(), selected.end(), [&](const auto &d) {
+                return d.serial == *single_unmapped_serial_ &&
+                       mappings.count(d.serial) == 0;
+            });
+        if (still_present) {
+            return;
+        }
+    }
+    std::optional<std::string> candidate;
+    for (const auto &descriptor : selected) {
+        if (mappings.count(descriptor.serial) != 0) {
+            continue;
+        }
+        if (!candidate || descriptor.serial < *candidate) {
+            candidate = descriptor.serial;
+        }
+    }
+    single_unmapped_serial_ = std::move(candidate);
 }
 
 std::vector<DeviceDescriptor> CameraManager::discover(bool refresh_realsense,

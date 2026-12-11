@@ -9,11 +9,13 @@
 #include <deque>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace bxi_depth_camera
@@ -96,9 +98,21 @@ std::string video_profile_name(rs2_stream stream, int index, rs2_format format,
 
 std::optional<rs2::stream_profile> choose_video_profile(
     const std::vector<rs2::stream_profile> &profiles, rs2_stream stream,
-    int index, rs2_format format, const StreamProfile &wanted)
+    int index, rs2_format format, const StreamProfile &wanted,
+    bool *used_fallback = nullptr)
 {
+    if (used_fallback) {
+        *used_fallback = false;
+    }
     std::optional<rs2::stream_profile> fallback;
+    std::optional<rs2::stream_profile> best_fit;
+    auto best_rank = std::tuple<int, int, long long, int>{
+        2, 1, std::numeric_limits<long long>::max(),
+        std::numeric_limits<int>::max()
+    };
+    const long long target_area =
+        static_cast<long long>(wanted.width) * wanted.height;
+
     for (const auto &profile : profiles) {
         if (profile.stream_type() != stream || profile.format() != format) {
             continue;
@@ -116,6 +130,24 @@ std::optional<rs2::stream_profile> choose_video_profile(
                 profile.fps() == wanted.fps) {
                 return profile;
             }
+            // USB 2.0 / 带宽受限时回落到最接近的可用档位：
+            // 优先 >=15fps 且不超过目标尺寸，兼顾流畅度与分辨率。
+            const int low_fps_penalty = profile.fps() >= 15 ? 0 : 1;
+            const int oversize_penalty =
+                (video.width() <= wanted.width && video.height() <= wanted.height) ?
+                    0 :
+                    1;
+            const long long area =
+                static_cast<long long>(video.width()) * video.height();
+            const long long area_diff = std::llabs(target_area - area);
+            const int fps_diff = std::abs(wanted.fps - profile.fps());
+            const auto rank = std::tuple<int, int, long long, int>{
+                low_fps_penalty, oversize_penalty, area_diff, fps_diff
+            };
+            if (!best_fit || rank < best_rank) {
+                best_fit = profile;
+                best_rank = rank;
+            }
             continue;
         }
         if (profile.is_default()) {
@@ -124,6 +156,12 @@ std::optional<rs2::stream_profile> choose_video_profile(
         if (!fallback) {
             fallback = profile;
         }
+    }
+    if (!wanted.automatic() && best_fit) {
+        if (used_fallback) {
+            *used_fallback = true;
+        }
+        return best_fit;
     }
     return fallback;
 }
@@ -299,37 +337,41 @@ private:
         const auto available = sensor.get_stream_profiles();
         std::vector<rs2::stream_profile> wanted;
 
-        if (config_.enable_depth) {
-            if (auto profile = choose_video_profile(
-                    available, RS2_STREAM_DEPTH, -1, RS2_FORMAT_Z16,
-                    config_.depth_profile)) {
+        auto pick_video = [&](rs2_stream stream, int index, rs2_format format,
+                              const StreamProfile &req_profile, bool &found) {
+            bool fell_back = false;
+            if (auto profile = choose_video_profile(available, stream, index,
+                                                    format, req_profile,
+                                                    &fell_back)) {
+                if (fell_back) {
+                    const auto v = profile->as<rs2::video_stream_profile>();
+                    RCLCPP_WARN(
+                        node_.get_logger(),
+                        "RealSense %s does not provide requested %s; falling back to %dx%dx%d",
+                        descriptor_.serial.c_str(),
+                        video_profile_name(stream, index, format, req_profile).c_str(),
+                        v.width(), v.height(), profile->fps());
+                }
                 wanted.push_back(*profile);
-                found_depth = true;
+                found = true;
             }
+        };
+
+        if (config_.enable_depth) {
+            pick_video(RS2_STREAM_DEPTH, -1, RS2_FORMAT_Z16,
+                       config_.depth_profile, found_depth);
         }
         if (config_.enable_color) {
-            if (auto profile = choose_video_profile(
-                    available, RS2_STREAM_COLOR, -1, RS2_FORMAT_BGR8,
-                    config_.color_profile)) {
-                wanted.push_back(*profile);
-                found_color = true;
-            }
+            pick_video(RS2_STREAM_COLOR, -1, RS2_FORMAT_BGR8,
+                       config_.color_profile, found_color);
         }
         if (config_.enable_infra1) {
-            if (auto profile = choose_video_profile(
-                    available, RS2_STREAM_INFRARED, 1, RS2_FORMAT_Y8,
-                    config_.depth_profile)) {
-                wanted.push_back(*profile);
-                found_infra1 = true;
-            }
+            pick_video(RS2_STREAM_INFRARED, 1, RS2_FORMAT_Y8,
+                       config_.depth_profile, found_infra1);
         }
         if (config_.enable_infra2) {
-            if (auto profile = choose_video_profile(
-                    available, RS2_STREAM_INFRARED, 2, RS2_FORMAT_Y8,
-                    config_.depth_profile)) {
-                wanted.push_back(*profile);
-                found_infra2 = true;
-            }
+            pick_video(RS2_STREAM_INFRARED, 2, RS2_FORMAT_Y8,
+                       config_.depth_profile, found_infra2);
         }
         if (config_.enable_gyro) {
             if (auto profile = choose_motion_profile(available,
