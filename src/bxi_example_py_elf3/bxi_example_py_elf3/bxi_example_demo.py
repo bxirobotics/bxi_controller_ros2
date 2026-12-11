@@ -28,6 +28,7 @@ from ament_index_python.packages import get_package_share_directory
 
 from bxi_example_py_elf3.framework.runtime.state_machine import load_state_machine_config
 from bxi_example_py_elf3.framework.joints import (
+    JointLayout,
     JointStateBuffer,
     NamedJointCommandOverride,
 )
@@ -41,6 +42,7 @@ from bxi_example_py_elf3.framework.platform import (
     RobotObservation,
 )
 
+from bxi_example_py_elf3.elf3.fast_io import FastIoBridge
 from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.ros_messages import (
     make_owner_id, motor_command, robot_reset_request,
@@ -66,6 +68,10 @@ class BxiExample(Node):
         self._motor_override_last_names: tuple[str, ...] = ()
         self._motor_override_last_error = ""
         self._motor_override_waiting_for_joints_warned = False
+
+        self.owner_id = make_owner_id(self.get_name())
+        self._fast_io: FastIoBridge | None = None
+        self._fast_io_layout: JointLayout | None = None
 
         # 订阅发布ros主题
         self.init_pub_sub()
@@ -98,7 +104,6 @@ class BxiExample(Node):
         self._observation: RobotObservation | None = None
 
         # 控制循环初始化
-        self.owner_id = make_owner_id(self.get_name())
         self._lock_acquired = False
         self.step = 0
         self._second_reset_at = 0.0
@@ -195,6 +200,12 @@ class BxiExample(Node):
                 runtime.close()
             except Exception as exc:
                 self.get_logger().warning(f"control runtime cleanup failed: {exc}")
+        fast_io = getattr(self, "_fast_io", None)
+        if fast_io is not None:
+            try:
+                fast_io.close()
+            except Exception as exc:
+                self.get_logger().warning(f"fast I/O cleanup failed: {exc}")
         return super().destroy_node()
 
     # ---------------------------------------------------------------------------- #
@@ -213,9 +224,20 @@ class BxiExample(Node):
             reliability=qos_profile_sensor_data.reliability,
         )
 
-        self.act_pub = self.create_publisher(
-            bxiMsg.ActuatorCmds, self.topic_prefix + "actuators_cmds", qos
-        )  # CHANGE
+        self._fast_io = FastIoBridge.try_create(
+            node_name=f"{self.get_name()}_fast_io",
+            topic_prefix=self.topic_prefix,
+            frame_id=robot_name,
+            owner_id=self.owner_id,
+        )
+
+        self.act_pub = (
+            None
+            if self._fast_io is not None
+            else self.create_publisher(
+                bxiMsg.ActuatorCmds, self.topic_prefix + "actuators_cmds", qos
+            )
+        )
         state_machine_info_topic = self.state_machine_info_topic or (
             self.topic_prefix + "state_machine_info"
         )
@@ -223,20 +245,29 @@ class BxiExample(Node):
             String, state_machine_info_topic, 10
         )
 
-        self.actuator_sub = self.create_subscription(
-            bxiMsg.ActuatorStates,
-            self.topic_prefix + "actuator_states",
-            self._imu_diagnostics.wrap("joints", self.actuator_callback),
-            qos,
-            callback_group=self.io_callback_group,
-        )
-        self.imu_sub = self.create_subscription(
-            sensor_msgs.msg.Imu,
-            self.topic_prefix + "imu_data",
-            self._imu_diagnostics.wrap("imu", self.imu_callback),
-            qos,
-            callback_group=self.imu_callback_group,
-        )
+        if self._fast_io is not None:
+            self.actuator_sub = None
+            self.imu_sub = None
+            self.get_logger().info(
+                "C++ fast I/O bridge enabled (0-GIL): "
+                f"lib={self._fast_io.library_path}, "
+                f"topic_prefix={self.topic_prefix}, io_cpu={self._fast_io.io_cpu}"
+            )
+        else:
+            self.actuator_sub = self.create_subscription(
+                bxiMsg.ActuatorStates,
+                self.topic_prefix + "actuator_states",
+                self._imu_diagnostics.wrap("joints", self.actuator_callback),
+                qos,
+                callback_group=self.io_callback_group,
+            )
+            self.imu_sub = self.create_subscription(
+                sensor_msgs.msg.Imu,
+                self.topic_prefix + "imu_data",
+                self._imu_diagnostics.wrap("imu", self.imu_callback),
+                qos,
+                callback_group=self.imu_callback_group,
+            )
         self.joy_sub = self.create_subscription(
             bxiMsg.MotionCommands,
             "motion_commands",
@@ -269,10 +300,46 @@ class BxiExample(Node):
 
     # --------------------------- Runtime 平台适配接口 --------------------------- #
 
+    def _sync_fast_io_startup(self) -> bool:
+        fast_io = self._fast_io
+        if fast_io is None:
+            return False
+        if not self._imu_received:
+            received, last_rx = fast_io.snapshot_imu_status()
+            if received:
+                self._imu_received = True
+                self._imu_last_received_at = last_rx
+                self.get_logger().info(
+                    f"received first IMU frame via C++ fast I/O on {self.topic_prefix}imu_data"
+                )
+        if not self._joint_received and fast_io.joint_count() > 0:
+            names = fast_io.read_joint_names()
+            if names:
+                layout = JointLayout.create(names, label="incoming joint state")
+                self._fast_io_layout = layout
+                self._joint_snapshot = JointStateBuffer(layout, dtype=np.float32)
+                self._observation = RobotObservation(
+                    joints=self._joint_snapshot.view,
+                    quat_xyzw=self._quat_xyzw_snapshot,
+                    quat_wxyz=self._quat_wxyz_snapshot,
+                    omega=self._omega_snapshot,
+                    raw_cmd_vel=self._cmd_snapshot,
+                    linear_acceleration=self._linear_acceleration_snapshot,
+                )
+                with self.lock_in:
+                    self._joint_received = True
+                self.get_logger().info(
+                    "ELF3 state layout initialized via C++ fast I/O: "
+                    f"{layout.dof_num} joints"
+                )
+        return self._joint_received
+
     def startup_step(self, now: float) -> bool:
         """Perform the ELF3-specific two-stage reset before control starts."""
         if self._shutting_down.is_set() or not self.context.ok():
             return False
+        if self._fast_io is not None:
+            self._sync_fast_io_startup()
         if self.imu_required and not self._imu_received:
             if self._imu_startup_started_at is None:
                 self._imu_startup_started_at = now
@@ -324,6 +391,42 @@ class BxiExample(Node):
 
     def snapshot_control_inputs(self):
         """Copy the latest ROS inputs into one coherent framework observation."""
+        fast_io = self._fast_io
+        if fast_io is not None:
+            if self._joint_snapshot is None:
+                self._sync_fast_io_startup()
+            assert self._joint_snapshot is not None and self._observation is not None
+            ts_ns = fast_io.snapshot_joints_into(
+                self._joint_snapshot.position,
+                self._joint_snapshot.velocity,
+            )
+            if ts_ns is not None:
+                self._joint_snapshot.view.timestamp_ns = ts_ns
+            imu_received, last_rx = fast_io.snapshot_imu_into(
+                self._quat_xyzw_snapshot,
+                self._quat_wxyz_snapshot,
+                self._omega_snapshot,
+                self._linear_acceleration_snapshot,
+            )
+            if imu_received:
+                self._imu_received = True
+                self._imu_last_received_at = last_rx
+            with self.lock_in:
+                np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
+                events = (
+                    ()
+                    if self._imu_protection_latched
+                    else tuple(self.pending_remote_events)
+                )
+                self.pending_remote_events.clear()
+            if self.imu_required:
+                BxiExample._evaluate_imu_runtime_safety(
+                    self, self._imu_received, self._imu_last_received_at
+                )
+            if self._imu_protection_latched:
+                events = ()
+            return self._observation, events
+
         with self.lock_in:
             latest_joints = self._joint_source.view
             if self._joint_snapshot is None:
@@ -369,6 +472,16 @@ class BxiExample(Node):
             return
         if not self.imu_required:
             return
+        fast_io = self._fast_io
+        if fast_io is not None:
+            imu_received, last_received_at = fast_io.snapshot_imu_status()
+            if imu_received:
+                self._imu_received = True
+                self._imu_last_received_at = last_received_at
+            BxiExample._evaluate_imu_runtime_safety(
+                self, self._imu_received, self._imu_last_received_at
+            )
+            return
         with self.lock_in:
             last_received_at = self._imu_last_received_at
             imu_received = self._imu_received
@@ -387,7 +500,12 @@ class BxiExample(Node):
             if self._shutting_down.is_set() or not self.context.ok():
                 return
             self._imu_protection_latched = True
-            diagnosis = json.dumps(self._imu_diagnostics.snapshot(), separators=(",", ":"))
+            diag_payload = (
+                self._fast_io.diagnostics_snapshot()
+                if getattr(self, "_fast_io", None) is not None
+                else self._imu_diagnostics.snapshot()
+            )
+            diagnosis = json.dumps(diag_payload, separators=(",", ":"))
             self.get_logger().error(
                 f"IMU data timeout: no frame for {now - last_received_at:.3f}s; "
                 "entering locked IMU protection state; "
@@ -463,6 +581,21 @@ class BxiExample(Node):
             permitted=override_permitted,
         )
 
+        fast_io = self._fast_io
+        if fast_io is not None:
+            if not self._shutting_down.is_set() and self.context.ok():
+                stamp = self.get_clock().now().to_msg()
+                fast_io.publish_cmd(
+                    frame.qpos,
+                    frame.vel,
+                    frame.torque,
+                    frame.kp,
+                    frame.kd,
+                    stamp_sec=int(stamp.sec),
+                    stamp_nanosec=int(stamp.nanosec),
+                )
+            return
+
         msg = motor_command(
             frame, self.get_clock().now().to_msg(), owner_id=self.owner_id
         )
@@ -473,11 +606,14 @@ class BxiExample(Node):
         if (not self.imu_required or self._shutting_down.is_set()
                 or not self.context.ok()):
             return
+        diag_payload = (
+            self._fast_io.diagnostics_snapshot(reset_window=True)
+            if self._fast_io is not None
+            else self._imu_diagnostics.snapshot(reset_window=True)
+        )
         self.get_logger().info(
             "IMU receive diagnostic (header age combines transport/executor delay, "
-            "not device age): " + json.dumps(
-                self._imu_diagnostics.snapshot(reset_window=True), separators=(",", ":")
-            )
+            "not device age): " + json.dumps(diag_payload, separators=(",", ":"))
         )
 
     def publish_state_machine_info(self):
@@ -648,7 +784,11 @@ class BxiExample(Node):
                     )
                     self._motor_override_waiting_for_joints_warned = True
                 return
-            robot_layout = self._joint_source.view.layout
+            robot_layout = (
+                self._fast_io_layout
+                if self._fast_io is not None and self._fast_io_layout is not None
+                else self._joint_source.view.layout
+            )
 
         try:
             submitted_names = self._motor_override.submit(
@@ -742,7 +882,10 @@ def main(args=None):
     rclpy.init(args=args)
     node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
 
-    executor = MultiThreadedExecutor(num_threads=4)
+    # High-rate sensor I/O runs in C++ (0-GIL) when fast_io is active, so the
+    # Python executor only services low-rate remote/mod callbacks.
+    executor_threads = 2 if node._fast_io is not None else 4
+    executor = MultiThreadedExecutor(num_threads=executor_threads)
     try:
         executor.add_node(node)
         node.runtime.attach_executor(executor)
