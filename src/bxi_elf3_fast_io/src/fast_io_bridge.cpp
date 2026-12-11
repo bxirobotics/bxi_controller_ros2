@@ -134,7 +134,8 @@ BxiFastIoHandle* bxi_fast_io_create(
                 return;
               }
               const int64_t ts_ns = raw->node->get_clock()->now().nanoseconds();
-              raw->state.update_joints(msg->name, msg->position, msg->velocity, ts_ns);
+              raw->state.update_joints(
+                  msg->name, msg->position, msg->velocity, msg->effort, ts_ns);
             });
 
     handle->imu_sub = handle->node->create_subscription<sensor_msgs::msg::Imu>(
@@ -243,6 +244,21 @@ int32_t bxi_fast_io_snapshot_joints(
   }
   return handle->state.snapshot_joints(
       out_pos, out_vel, expected_dof, out_timestamp_ns);
+}
+
+int32_t bxi_fast_io_snapshot_joints_full(
+    const BxiFastIoHandle* handle,
+    float* out_pos,
+    float* out_vel,
+    float* out_effort,
+    int32_t expected_dof,
+    uint8_t* out_has_effort,
+    int64_t* out_timestamp_ns) {
+  if (handle == nullptr) {
+    return -1;
+  }
+  return handle->state.snapshot_joints_full(
+      out_pos, out_vel, out_effort, expected_dof, out_has_effort, out_timestamp_ns);
 }
 
 int32_t bxi_fast_io_snapshot_imu(

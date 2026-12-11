@@ -70,6 +70,20 @@ int32_t bxi_fast_io_snapshot_joints(
     int32_t expected_dof,
     int64_t* out_timestamp_ns);
 
+/* Copy latest joint positions, velocities, and measured efforts (float32[expected_dof]).
+ * Any of out_pos / out_vel / out_effort may be NULL if not needed.
+ * out_has_effort is set to 1 once at least one frame with matching effort length arrived.
+ * Returns 1 if ready and copied, 0 if not ready yet, -1 on size mismatch/error.
+ */
+int32_t bxi_fast_io_snapshot_joints_full(
+    const BxiFastIoHandle* handle,
+    float* out_pos,
+    float* out_vel,
+    float* out_effort,
+    int32_t expected_dof,
+    uint8_t* out_has_effort,
+    int64_t* out_timestamp_ns);
+
 /* Copy latest validated IMU sample into out_imu. Returns 1 if valid handle, 0 otherwise. */
 int32_t bxi_fast_io_snapshot_imu(
     const BxiFastIoHandle* handle,

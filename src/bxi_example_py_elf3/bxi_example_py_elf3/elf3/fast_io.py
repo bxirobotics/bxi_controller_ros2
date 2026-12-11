@@ -113,6 +113,18 @@ def _bind_library(lib: ctypes.CDLL) -> ctypes.CDLL:
     ]
     lib.bxi_fast_io_snapshot_joints.restype = c_int32
 
+    if hasattr(lib, "bxi_fast_io_snapshot_joints_full"):
+        lib.bxi_fast_io_snapshot_joints_full.argtypes = [
+            c_void_p,
+            c_float_p,
+            c_float_p,
+            c_float_p,
+            c_int32,
+            ctypes.POINTER(ctypes.c_uint8),
+            c_int64_p,
+        ]
+        lib.bxi_fast_io_snapshot_joints_full.restype = c_int32
+
     lib.bxi_fast_io_snapshot_imu.argtypes = [c_void_p, ctypes.POINTER(_CImuSnapshot)]
     lib.bxi_fast_io_snapshot_imu.restype = c_int32
 
@@ -162,6 +174,7 @@ class FastIoBridge:
         self._imu_buf = _CImuSnapshot()
         self._diag_buf = _CDiagnostics()
         self._ts_buf = ctypes.c_int64(0)
+        self._has_effort_buf = ctypes.c_uint8(0)
         self._diag_window_started_ns = time.monotonic_ns()
 
     @classmethod
@@ -250,6 +263,37 @@ class FastIoBridge:
         if rc != 1:
             return None
         return int(self._ts_buf.value)
+
+    def snapshot_joints_full_into(
+        self,
+        out_pos: NDArray[np.float32] | None,
+        out_vel: NDArray[np.float32] | None,
+        out_effort: NDArray[np.float32] | None,
+        expected_dof: int,
+    ) -> tuple[int | None, bool]:
+        if self._handle is None:
+            return None, False
+        c_float_p = ctypes.POINTER(ctypes.c_float)
+        if not hasattr(self._lib, "bxi_fast_io_snapshot_joints_full"):
+            if out_pos is None or out_vel is None:
+                return None, False
+            ts = self.snapshot_joints_into(out_pos, out_vel)
+            return ts, False
+        self._has_effort_buf.value = 0
+        rc = int(
+            self._lib.bxi_fast_io_snapshot_joints_full(
+                self._handle,
+                None if out_pos is None else out_pos.ctypes.data_as(c_float_p),
+                None if out_vel is None else out_vel.ctypes.data_as(c_float_p),
+                None if out_effort is None else out_effort.ctypes.data_as(c_float_p),
+                int(expected_dof),
+                ctypes.byref(self._has_effort_buf),
+                ctypes.byref(self._ts_buf),
+            )
+        )
+        if rc != 1:
+            return None, False
+        return int(self._ts_buf.value), bool(self._has_effort_buf.value)
 
     def snapshot_imu_status(self) -> tuple[bool, float | None]:
         if self._handle is None:

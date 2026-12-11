@@ -42,18 +42,28 @@ bool run_all_checks() {
     return false;
   }
 
-  // 4. Reordered incoming names remap cleanly into canonical order.
-  if (!state.update_joints({"j2", "j0", "j1"}, {30.0, 10.0, 20.0}, {3.0, 1.0, 2.0}, 2000)) {
+  // 4. Reordered incoming names remap cleanly into canonical order (including effort).
+  float eff[3] = {0, 0, 0};
+  uint8_t has_eff = 1;
+  if (state.snapshot_joints_full(pos, vel, eff, 3, &has_eff, &ts) != 1 || has_eff != 0) {
     return false;
   }
-  if (state.snapshot_joints(pos, vel, 3, &ts) != 1) return false;
+  if (!state.update_joints({"j2", "j0", "j1"}, {30.0, 10.0, 20.0}, {3.0, 1.0, 2.0}, {300.0, 100.0, 200.0}, 2000)) {
+    return false;
+  }
+  if (state.snapshot_joints_full(pos, vel, eff, 3, &has_eff, &ts) != 1 || has_eff != 1) {
+    return false;
+  }
   if (ts != 2000 ||
       std::fabs(pos[0] - 10.0f) > 1e-6f ||
       std::fabs(pos[1] - 20.0f) > 1e-6f ||
       std::fabs(pos[2] - 30.0f) > 1e-6f ||
       std::fabs(vel[0] - 1.0f) > 1e-6f ||
       std::fabs(vel[1] - 2.0f) > 1e-6f ||
-      std::fabs(vel[2] - 3.0f) > 1e-6f) {
+      std::fabs(vel[2] - 3.0f) > 1e-6f ||
+      std::fabs(eff[0] - 100.0f) > 1e-6f ||
+      std::fabs(eff[1] - 200.0f) > 1e-6f ||
+      std::fabs(eff[2] - 300.0f) > 1e-6f) {
     return false;
   }
 

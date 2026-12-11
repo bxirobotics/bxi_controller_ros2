@@ -21,6 +21,16 @@ class FastIoState {
       const std::vector<double>& position,
       const std::vector<double>& velocity,
       int64_t timestamp_ns) {
+    static const std::vector<double> kEmptyEffort;
+    return update_joints(names, position, velocity, kEmptyEffort, timestamp_ns);
+  }
+
+  bool update_joints(
+      const std::vector<std::string>& names,
+      const std::vector<double>& position,
+      const std::vector<double>& velocity,
+      const std::vector<double>& effort,
+      int64_t timestamp_ns) {
     const size_t n = names.size();
     if (n == 0 || position.size() != n || velocity.size() != n) {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -61,6 +71,7 @@ class FastIoState {
       }
       pos_.resize(n, 0.0f);
       vel_.resize(n, 0.0f);
+      effort_.resize(n, 0.0f);
       joint_ready_ = true;
     } else if (n != canonical_names_.size()) {
       ++joint_invalid_count_;
@@ -87,17 +98,27 @@ class FastIoState {
       incoming_is_identity_ = is_identity;
     }
 
+    const bool has_effort = (effort.size() == n);
     if (incoming_is_identity_) {
       for (size_t i = 0; i < n; ++i) {
         pos_[i] = static_cast<float>(position[i]);
         vel_[i] = static_cast<float>(velocity[i]);
+        if (has_effort) {
+          effort_[i] = static_cast<float>(effort[i]);
+        }
       }
     } else {
       for (size_t i = 0; i < n; ++i) {
         const size_t dst = incoming_remap_[i];
         pos_[dst] = static_cast<float>(position[i]);
         vel_[dst] = static_cast<float>(velocity[i]);
+        if (has_effort) {
+          effort_[dst] = static_cast<float>(effort[i]);
+        }
       }
+    }
+    if (has_effort) {
+      effort_ready_ = true;
     }
     joint_timestamp_ns_ = timestamp_ns;
     return true;
@@ -182,19 +203,46 @@ class FastIoState {
       float* out_vel,
       int32_t expected_dof,
       int64_t* out_timestamp_ns) const {
-    if (out_pos == nullptr || out_vel == nullptr || expected_dof <= 0) {
+    if (out_pos == nullptr || out_vel == nullptr) {
+      return -1;
+    }
+    return snapshot_joints_full(
+        out_pos, out_vel, nullptr, expected_dof, nullptr, out_timestamp_ns);
+  }
+
+  int32_t snapshot_joints_full(
+      float* out_pos,
+      float* out_vel,
+      float* out_effort,
+      int32_t expected_dof,
+      uint8_t* out_has_effort,
+      int64_t* out_timestamp_ns) const {
+    if (expected_dof <= 0) {
       return -1;
     }
     std::lock_guard<std::mutex> lock(mutex_);
     if (!joint_ready_) {
+      if (out_has_effort != nullptr) {
+        *out_has_effort = 0;
+      }
       return 0;
     }
     if (static_cast<int32_t>(pos_.size()) != expected_dof) {
       return -1;
     }
     const size_t bytes = static_cast<size_t>(expected_dof) * sizeof(float);
-    std::memcpy(out_pos, pos_.data(), bytes);
-    std::memcpy(out_vel, vel_.data(), bytes);
+    if (out_pos != nullptr) {
+      std::memcpy(out_pos, pos_.data(), bytes);
+    }
+    if (out_vel != nullptr) {
+      std::memcpy(out_vel, vel_.data(), bytes);
+    }
+    if (out_effort != nullptr) {
+      std::memcpy(out_effort, effort_.data(), bytes);
+    }
+    if (out_has_effort != nullptr) {
+      *out_has_effort = effort_ready_ ? 1 : 0;
+    }
     if (out_timestamp_ns != nullptr) {
       *out_timestamp_ns = joint_timestamp_ns_;
     }
@@ -241,6 +289,8 @@ class FastIoState {
   bool incoming_is_identity_ = true;
   std::vector<float> pos_;
   std::vector<float> vel_;
+  std::vector<float> effort_;
+  bool effort_ready_ = false;
   int64_t joint_timestamp_ns_ = 0;
 
   BxiFastIoImuSnapshot imu_{};
