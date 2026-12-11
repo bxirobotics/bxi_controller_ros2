@@ -50,8 +50,6 @@ private:
     std::map<std::string, std::string>
     serial_mappings(const Proposed *proposed = nullptr) const;
     std::string logical_name_for(const std::string &serial) const;
-    void update_single_camera_fallback(
-        const std::vector<DeviceDescriptor> &selected);
     rcl_interfaces::msg::SetParametersResult
     on_parameters(const std::vector<rclcpp::Parameter> &parameters);
 
@@ -69,7 +67,6 @@ private:
     std::set<std::string> pending_restarts_;
     std::vector<DeviceDescriptor> realsense_devices_;
     std::vector<DeviceDescriptor> orbbec_devices_;
-    std::optional<std::string> single_unmapped_serial_;
     std::chrono::steady_clock::time_point next_discovery_{};
     std::uint64_t last_realsense_generation_{ 0 };
     std::uint64_t last_orbbec_generation_{ 0 };

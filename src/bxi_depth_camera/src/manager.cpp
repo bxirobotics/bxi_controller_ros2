@@ -87,7 +87,7 @@ const std::map<std::string, rclcpp::ParameterValue> &manager_defaults()
 {
     static const std::map<std::string, rclcpp::ParameterValue> values = {
         { "serial_no", rclcpp::ParameterValue("") },
-        { "single_camera_name", rclcpp::ParameterValue("head_depth_camera") },
+        { "single_camera_name", rclcpp::ParameterValue("") },
         { "discovery_interval_sec", rclcpp::ParameterValue(1.0) },
         { "retry_interval_sec", rclcpp::ParameterValue(2.0) },
     };
@@ -163,7 +163,6 @@ CameraManager::CameraManager(const rclcpp::NodeOptions &options)
 {
     declare_defaults();
     read_config().validate();
-    camera_name_token(get_parameter("single_camera_name").as_string());
     serial_mappings();
     parameter_callback_ = add_on_set_parameters_callback(
         std::bind(&CameraManager::on_parameters, this, std::placeholders::_1));
@@ -416,49 +415,7 @@ std::string CameraManager::logical_name_for(const std::string &serial) const
     if (found != mappings.end()) {
         return found->second;
     }
-    if (single_unmapped_serial_ && *single_unmapped_serial_ == serial) {
-        return camera_name_token(
-            get_parameter("single_camera_name").as_string());
-    }
     return topic_token(serial);
-}
-
-void CameraManager::update_single_camera_fallback(
-    const std::vector<DeviceDescriptor> &selected)
-{
-    const auto mappings = serial_mappings();
-    const auto fallback =
-        camera_name_token(get_parameter("single_camera_name").as_string());
-    const bool reserved = std::any_of(mappings.begin(), mappings.end(),
-                                      [&fallback](const auto &entry) {
-                                          return entry.second == fallback;
-                                      });
-    if (reserved || selected.empty()) {
-        single_unmapped_serial_.reset();
-        return;
-    }
-    // 即使接入多颗未映射相机，也保持已有 fallback 稳定（若仍在线），否则按序列号
-    // 字典序选第一颗未映射相机承担 single_camera_name，避免插第二颗相机时把主相机冲掉。
-    if (single_unmapped_serial_) {
-        const bool still_present = std::any_of(
-            selected.begin(), selected.end(), [&](const auto &d) {
-                return d.serial == *single_unmapped_serial_ &&
-                       mappings.count(d.serial) == 0;
-            });
-        if (still_present) {
-            return;
-        }
-    }
-    std::optional<std::string> candidate;
-    for (const auto &descriptor : selected) {
-        if (mappings.count(descriptor.serial) != 0) {
-            continue;
-        }
-        if (!candidate || descriptor.serial < *candidate) {
-            candidate = descriptor.serial;
-        }
-    }
-    single_unmapped_serial_ = std::move(candidate);
 }
 
 std::vector<DeviceDescriptor> CameraManager::discover(bool refresh_realsense,
@@ -494,7 +451,6 @@ std::vector<DeviceDescriptor> CameraManager::discover(bool refresh_realsense,
                 }),
             descriptors.end());
     }
-    update_single_camera_fallback(descriptors);
     return descriptors;
 }
 
@@ -717,7 +673,7 @@ void CameraManager::validate_parameter(const std::string &name,
         return;
     }
     if (name == "single_camera_name") {
-        camera_name_token(text(parameter));
+        text(parameter);
     } else if (name == "serial_no") {
         text(parameter);
     } else if (name == "discovery_interval_sec" ||
@@ -773,19 +729,11 @@ CameraManager::on_parameters(const std::vector<rclcpp::Parameter> &parameters)
             read_config(logical, &proposed);
         }
         serial_mappings(&proposed);
-        for (const auto &parameter : parameters) {
-            if (parameter.get_name() == "single_camera_name") {
-                camera_name_token(parameter.as_string());
-            }
-        }
     } catch (const std::exception &error) {
         result.reason = error.what();
         return result;
     }
     pending_restarts_.insert(affected.begin(), affected.end());
-    if (affected.count("*") != 0) {
-        single_unmapped_serial_.reset();
-    }
     result.successful = true;
     return result;
 }

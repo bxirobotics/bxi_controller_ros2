@@ -5,9 +5,9 @@
   ros__parameters:
     camera_namespace: hardware
     serial_no: ""
-    # 一台未映射的连接摄像机使用此稳定的逻辑名称。与两个或
-    # 更多未映射的摄像机，每个摄像机都使用 SN_<serial> 直到明确映射为止。
-    single_camera_name: head_depth_camera
+    # 未在 cameras.<name>.serial_no 中显式映射的相机一律按 SN_<serial> 广播，
+    # 不再把单台未映射相机自动回退为 head_depth_camera。
+    single_camera_name: ""
     # 仅在没有健康相机流时用于发现兜底；在线热插拔由设备事件触发。
     discovery_interval_sec: 1.0
     retry_interval_sec: 2.0
