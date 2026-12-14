@@ -205,6 +205,10 @@ if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
     SUDO=(sudo)
 fi
 
+# The deployment entry points use sudo -S and replace the command's stdin.
+config_stage=$(mktemp -d)
+trap 'rm -rf -- "$config_stage"' EXIT
+
 printf '[Sys] 配置分架构实时绑核与全核高性能模式 arch=%s ncpu=%s\n' "$ARCH" "$NCPU"
 
 # 1. Clean up powersave & IRQ-drifting daemons
@@ -221,23 +225,23 @@ done
 
 # 2. Write /etc/bxi/rt_pinning.env & interactive shell profile hook
 "${SUDO[@]}" mkdir -p /etc/bxi
-generate_rt_pinning_env | "${SUDO[@]}" tee /etc/bxi/rt_pinning.env >/dev/null
-"${SUDO[@]}" chmod 0644 /etc/bxi/rt_pinning.env
+generate_rt_pinning_env > "$config_stage/rt_pinning.env"
+"${SUDO[@]}" install -m 0644 "$config_stage/rt_pinning.env" /etc/bxi/rt_pinning.env
 
-cat <<'PROF' | "${SUDO[@]}" tee /etc/profile.d/bxi_rt_pinning.sh >/dev/null
+cat > "$config_stage/bxi_rt_pinning.sh" <<'PROF'
 if [ -r /etc/bxi/rt_pinning.env ]; then
     set -a
     . /etc/bxi/rt_pinning.env
     set +a
 fi
 PROF
-"${SUDO[@]}" chmod 0644 /etc/profile.d/bxi_rt_pinning.sh
+"${SUDO[@]}" install -m 0644 "$config_stage/bxi_rt_pinning.sh" /etc/profile.d/bxi_rt_pinning.sh
 
 # 3. Install /usr/local/sbin/bxi-cpu-performance.sh & replace legacy partial cpu-performance.service
-generate_cpu_perf_script | "${SUDO[@]}" tee /usr/local/sbin/bxi-cpu-performance.sh >/dev/null
-"${SUDO[@]}" chmod 0755 /usr/local/sbin/bxi-cpu-performance.sh
+generate_cpu_perf_script > "$config_stage/bxi-cpu-performance.sh"
+"${SUDO[@]}" install -m 0755 "$config_stage/bxi-cpu-performance.sh" /usr/local/sbin/bxi-cpu-performance.sh
 
-cat <<'UNIT' | "${SUDO[@]}" tee /etc/systemd/system/cpu-performance.service >/dev/null
+cat > "$config_stage/cpu-performance.service" <<'UNIT'
 [Unit]
 Description=BXI All-Core CPU Performance Governor & RT IRQ Hygiene (no powersave)
 After=multi-user.target
@@ -250,10 +254,10 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 UNIT
-"${SUDO[@]}" chmod 0644 /etc/systemd/system/cpu-performance.service
+"${SUDO[@]}" install -m 0644 "$config_stage/cpu-performance.service" /etc/systemd/system/cpu-performance.service
 
 # 4. Install RT scheduling limits
-cat <<'LIMITS' | "${SUDO[@]}" tee /etc/security/limits.d/99-bxi-rt.conf >/dev/null
+cat > "$config_stage/99-bxi-rt.conf" <<'LIMITS'
 root soft rtprio 99
 root hard rtprio 99
 root soft memlock unlimited
@@ -263,7 +267,7 @@ bxi  hard rtprio 99
 bxi  soft memlock unlimited
 bxi  hard memlock unlimited
 LIMITS
-"${SUDO[@]}" chmod 0644 /etc/security/limits.d/99-bxi-rt.conf
+"${SUDO[@]}" install -m 0644 "$config_stage/99-bxi-rt.conf" /etc/security/limits.d/99-bxi-rt.conf
 
 "${SUDO[@]}" systemctl daemon-reload
 "${SUDO[@]}" systemctl enable cpu-performance.service
