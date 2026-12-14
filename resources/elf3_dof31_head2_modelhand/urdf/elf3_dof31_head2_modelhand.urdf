@@ -2,9 +2,9 @@
 <robot name="elf3">
   <link name="torso_link">
     <inertial>
-      <origin xyz="0.00248104 -0.00011985 -0.0213511" rpy="0 0 0"/>
-      <mass value="11.66386158"/>
-      <inertia ixx="0.16938518" ixy="-0.00016255" ixz="0.00108159" iyy="0.13849556" iyz="-8.304e-05" izz="0.07231662"/>
+      <origin xyz="0.00275103 -0.00018726 -0.02236247" rpy="0 0 0"/>
+      <mass value="11.94917159"/>
+      <inertia ixx="0.17833135" ixy="-0.00016121" ixz="0.00097392" iyy="0.14693910" iyz="0.00004570" izz="0.07402836"/>
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -941,9 +941,17 @@
 
   <link name="torso_front_bottom_d435i_link"/>
   <joint name="torso_front_bottom_d435i_joint" type="fixed">
-    <origin xyz="0.1152 0.0175 -0.1358" rpy="-2.7925 0 -1.5708"/>
+    <origin xyz="0.06989 0.01750 -0.20777" rpy="-2.7052603406 0 -1.5707963268"/>
     <parent link="torso_link"/>
     <child link="torso_front_bottom_d435i_link"/>
+    <axis xyz="0 0 0"/>
+  </joint>
+
+  <link name="torso_back_d435i_link"/>
+  <joint name="torso_back_d435i_joint" type="fixed">
+    <origin xyz="-0.06357 -0.01750 -0.20625" rpy="-2.7052603406 0 1.5707963268"/>
+    <parent link="torso_link"/>
+    <child link="torso_back_d435i_link"/>
     <axis xyz="0 0 0"/>
   </joint>
 
@@ -953,6 +961,13 @@
     <parent link="torso_link"/>
     <child link="imu_link"/>
     <axis xyz="0 0 0"/>
+  </joint>
+
+  <link name="bottom_imu_link"/>
+  <joint name="bottom_imu_joint" type="fixed">
+    <origin xyz="-0.043 -0.006 -0.1739" rpy="0 0 0"/>
+    <parent link="torso_link"/>
+    <child link="bottom_imu_link"/>
   </joint>
 
 </robot>
