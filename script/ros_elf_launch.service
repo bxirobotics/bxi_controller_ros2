@@ -8,6 +8,9 @@ KillSignal=SIGINT
 TimeoutStopSec=15s
 SendSIGKILL=yes
 User=root
+EnvironmentFile=-/etc/bxi/rt_pinning.env
+LimitRTPRIO=99
+LimitMEMLOCK=infinity
 Environment=ROS_DOMAIN_ID=XX
 Environment=RMW_IMPLEMENTATION=rmw_cyclonedds_cpp
 Environment=ROS_LOCALHOST_ONLY=0

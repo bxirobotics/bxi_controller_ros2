@@ -88,6 +88,9 @@ jobs:
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \
             "${PACKAGE_TARGET_PATH}/requirement.txt"
+          bash -n script/deploy_rt_performance.sh
+          install -Dm 0755 script/deploy_rt_performance.sh \
+            "${PACKAGE_TARGET_PATH}/script/deploy_rt_performance.sh"
           "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
           test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
@@ -101,6 +104,8 @@ jobs:
         run: |
           ARTIFACT="${PACKAGE_NAME}_${{ env.tag_name }}.tar.gz"
           tar -czvf "${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          tar -tzf "${ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/lib/libbxi_elf3_fast_io.so"
           tar -tzf "${ARTIFACT}" | grep -Fx \
             "${PACKAGE_NAME}/deploy_environment.sh"
           tar -tzf "${ARTIFACT}" | grep -Fx \

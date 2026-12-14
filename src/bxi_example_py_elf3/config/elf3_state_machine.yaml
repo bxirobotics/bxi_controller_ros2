@@ -33,7 +33,7 @@ control_runtime:
   # 部署相关优化默认关闭；按目标机器能力显式开启。
   python_switch_interval_sec: 0.001
   cpu_affinity: control
-  realtime_priority: 50 #需要程序以root运行，或者sudo prlimit --pid "$$" --rtprio=99:99赋予当前终端权限
+  realtime_priority: 90  # 最高 RT 优先级 (RL 90 > hardware_elf3 85 > bxi_imu 80)，需要 root 或 rtprio=99
 
 graph:
   validate: false

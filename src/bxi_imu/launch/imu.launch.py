@@ -82,6 +82,18 @@ def generate_launch_description():
     if not candidates:
         raise RuntimeError(f"No IMU module config found under {module_root}")
 
+    imu_prefix = []
+    imu_cpu = os.environ.get("BXI_IMU_CPU", "").strip()
+    imu_prio_raw = os.environ.get("BXI_IMU_RT_PRIO", "").strip()
+    try:
+        imu_prio = int(imu_prio_raw) if imu_prio_raw else 0
+    except ValueError:
+        imu_prio = 0
+    if imu_prio > 0 and os.geteuid() == 0:
+        imu_prefix.extend(["chrt", "-f", str(min(max(imu_prio, 1), 99))])
+    if imu_cpu:
+        imu_prefix.extend(["taskset", "-c", imu_cpu])
+
     return LaunchDescription(
         [
             DeclareLaunchArgument("driver", default_value="auto"),
@@ -99,6 +111,7 @@ def generate_launch_description():
                 package="bxi_imu",
                 executable="imu_node",
                 name="imu_node",
+                prefix=imu_prefix,
                 output="screen",
                 parameters=[
                     {
