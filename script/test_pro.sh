@@ -156,6 +156,9 @@ switched=1
 scripts="$project/script"
 
 bash "$scripts/deploy_device_links.sh"
+if [[ -f "$scripts/deploy_rt_performance.sh" ]]; then
+    bash "$scripts/deploy_rt_performance.sh"
+fi
 cd "$project"
 sudo rm -rf -- "$project/build" "$project/install" "$project/log"
 bash -c '
