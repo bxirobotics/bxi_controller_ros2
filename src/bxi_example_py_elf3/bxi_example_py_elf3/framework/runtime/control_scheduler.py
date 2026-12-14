@@ -158,22 +158,21 @@ class ControlScheduler:
         self._thread = thread
         thread.start()
         cpu_description = (
-            "未绑定"
+            "unbound"
             if self.cpu_affinity is None
             else format_cpu_set(self.cpu_affinity)
         )
         priority_description = (
-            "普通调度"
+            "SCHED_OTHER"
             if self.realtime_priority == 0
             else f"SCHED_FIFO/{self.realtime_priority}"
         )
         self._log(
             "info",
-            "控制调度器已启动："
-            f"每{self.period_ns / 1_000_000.0:.2f}毫秒执行一轮，"
-            f"目标计算预算{self.compute_budget_ns / 1_000_000.0:.2f}毫秒，"
-            f"允许时间误差{self.deadline_tolerance_ns / 1_000_000.0:.2f}毫秒，"
-            f"CPU={cpu_description}，调度策略={priority_description}",
+            f"[RL] 控制调度器已启动 period_ms={self.period_ns / 1_000_000.0:.2f} "
+            f"budget_ms={self.compute_budget_ns / 1_000_000.0:.2f} "
+            f"tol_ms={self.deadline_tolerance_ns / 1_000_000.0:.2f} "
+            f"cpu={cpu_description} policy={priority_description}",
         )
 
     def request_stop(self) -> None:
@@ -297,7 +296,7 @@ class ControlScheduler:
                     current_period_ns=cycle_period_ns,
                 )
             except BaseException as exc:
-                message = f"control scheduler stopped after cycle failure: {exc}"
+                message = f"[RL] 控制周期执行异常，调度器已停止 err={exc}"
                 with self._stats_lock:
                     self._fatal_error = message
                 self._log("error", message)
@@ -307,7 +306,7 @@ class ControlScheduler:
                     except Exception as callback_exc:
                         self._log(
                             "error",
-                            f"control fatal callback also failed: {callback_exc}",
+                            f"[RL] 严重异常回调执行失败 err={callback_exc}",
                         )
                 self._stop_event.set()
                 break
@@ -373,7 +372,7 @@ class ControlScheduler:
                 try:
                     self._deadline_miss_callback(miss_event)
                 except Exception as exc:
-                    self._log("error", f"deadline miss callback failed: {exc}")
+                    self._log("error", f"[RL] 超时回调执行失败 err={exc}")
             self._set_period(next_period_sec, next_period_ns, result.state)
             release_ns = next_release_ns
         self._next_wake_ns = None
@@ -411,9 +410,8 @@ class ControlScheduler:
         if period_ns != previous_ns:
             self._log(
                 "info",
-                "控制周期已切换："
-                f"状态={state}，频率={1.0 / period_sec:.3f} Hz，"
-                f"周期={period_ns / 1_000_000.0:.3f} ms",
+                f"[RL] 控制周期已切换 state={state} "
+                f"hz={1.0 / period_sec:.3f} period_ms={period_ns / 1_000_000.0:.3f}",
             )
 
     @staticmethod
@@ -503,8 +501,7 @@ class ControlScheduler:
             )
             self._log(
                 "warning",
-                "cannot configure control thread scheduling: "
-                f"CPU={cpu_description}, policy={policy}: {exc}",
+                f"[RL] 控制线程调度配置失败 cpu={cpu_description} policy={policy} err={exc}",
             )
 
     def _reset_window_locked(self) -> None:

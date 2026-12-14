@@ -1398,14 +1398,15 @@ class ModNodeManager:
         node_id: str | None = None,
     ) -> None:
         logger = self._logger if node_id is None else self._node_loggers[node_id]
+        formatted = message if message.startswith("[RL] ") else f"[RL] {message}"
         # rclpy identifies a Python log call by its source location and rejects
         # later calls from that location with a different severity.
         if level == "info":
-            logger.info(message)
+            logger.info(formatted)
         elif level == "warning":
-            logger.warning(message)
+            logger.warning(formatted)
         elif level == "error":
-            logger.error(message)
+            logger.error(formatted)
         else:
             raise ValueError(f"unsupported Mod node log level: {level}")
 

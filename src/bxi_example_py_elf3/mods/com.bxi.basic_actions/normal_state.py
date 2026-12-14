@@ -55,8 +55,8 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             self._cmd_vel_callback,
             QoSProfile(depth=1),
         )
-        self.logger.info(
-            f"normal state navigation input: {self._CMD_VEL_TOPIC}"
+        self.logger.debug(
+            f"[RL] 正常步态已订阅导航速度输入 topic={self._CMD_VEL_TOPIC}"
         )
 
     def on_unbind(self, ctx: RobotControlContext) -> None:
@@ -75,8 +75,7 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         if not all(math.isfinite(value) for value in command):
             if not self._invalid_cmd_vel_warned:
                 self.logger.warning(
-                    f"ignoring non-finite geometry_msgs/Twist from "
-                    f"{self._CMD_VEL_TOPIC}"
+                    f"[RL] 忽略非法非有限速度指令 topic={self._CMD_VEL_TOPIC}"
                 )
                 self._invalid_cmd_vel_warned = True
             return
@@ -118,7 +117,7 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         except Exception as exc:
             self._stand = None
             self.logger.warning(
-                f"standing policy preheat failed; keeping normal walk: {exc}"
+                f"[RL] 站立策略预热失败，保持正常行走策略 err={exc}"
             )
         ctx.preheat_model(self._walk, command=self.get_cmd_vel(ctx))
 
@@ -154,7 +153,7 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
                 self._stand = None
                 self._switch_policy(ctx, self._walk)
                 self.logger.warning(
-                    f"standing policy failed; resuming normal walk: {exc}"
+                    f"[RL] 站立策略推理失败，回退正常行走策略 err={exc}"
                 )
             output = self._walk.step(ctx.inference_frame, dt, advance=advance)
 
@@ -187,9 +186,9 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             return False
         self._navigation_control = not self._navigation_control
         control_source = (
-            f"navigation control: {self._CMD_VEL_TOPIC}"
+            f"navigation topic={self._CMD_VEL_TOPIC}"
             if self._navigation_control
-            else "manual control"
+            else "manual"
         )
-        self.logger.info(f"normal state switched to {control_source}")
+        self.logger.info(f"[RL] 正常步态控制源切换 source={control_source}")
         return True

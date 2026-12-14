@@ -18,10 +18,10 @@ InputDriverBase::InputDriverBase(
 {
 }
 
-void InputDriverBase::log(const std::string &message) const
+void InputDriverBase::log(LogLevel level, const std::string &message) const
 {
     if (log_handler_) {
-        log_handler_(message);
+        log_handler_(level, message);
     }
 }
 

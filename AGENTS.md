@@ -17,6 +17,12 @@
 - 必须同步检查 `RobotReset` 响应的 `is_success`：遇 `ERROR_LOCKED_BY_OTHER`（已有其他控制器持锁）时立即打印 `active_owner_id` 并安全退出，禁止绕过或强抢。
 - 控制器正常退出或收到 `SIGINT`/`SIGTERM` 时，应尽量发送 `reset_step=0`（附带自身 `owner_id`）显式释放硬件锁。
 
+## 统一日志规范
+
+- **域前缀与文案**：统一采用「简洁中文短句 + 英文 `key=val`」单行格式，严禁运行期裸 `print`、`====` 多行装饰 Banner 与 ANSI 颜色码落盘。一级域前缀固定为：`[RL]`（RL 控制器 / 状态机 / 推理 / Mod / 遥控器）、`[HW]`（`bxi_imu` / `bxi_example_bms`）、`[Sys]`（Shell 启动与停机脚本）。
+- **分级与节流**：`ERROR` 仅用于功能失效（急停强退用 `FATAL` 并先释放硬件锁），`WARN` 用于降级/重试/被拒，`INFO` 仅记关键状态变化与任务起止，稳态周期统计（30s IMU 诊断、60s 性能统计、BMS 稳态快照等）默认下沉 `DEBUG`。50 Hz 回调、服务等待与传感器抖动一律采用 5s 单调时钟（`STEADY_TIME`/`time.monotonic`）节流并附 `suppressed=N` 或边沿触发；串口自动探测未插设备不报 `ERROR`。
+- **契约保留**：保留 `ScopedLoggers` 名称映射（`fw.*`、`com.<mod>`、`com.<mod>.state.*`、`com.<mod>.node.*`）与 `SubprocessLogRouter` 协议前缀（`[<mod>/<node>:out|err] `、`dropped <N> excessive log lines`）。
+
 ## 验证命令
 
 - 停机脚本单测：`python3 -m pytest src/remote_controller/test/test_stop_robot.py`

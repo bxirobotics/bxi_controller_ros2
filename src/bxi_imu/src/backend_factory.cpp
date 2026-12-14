@@ -88,7 +88,8 @@ void load_modules(const rclcpp::Logger & logger)
       }
       void * handle = dlopen(entry.path().c_str(), RTLD_NOW | RTLD_LOCAL);
       if (handle == nullptr) {
-        RCLCPP_WARN(logger, "cannot load IMU module %s: %s", entry.path().c_str(), dlerror());
+        RCLCPP_WARN(logger, "[HW] 加载 IMU 驱动模块失败 path=%s err=%s",
+          entry.path().c_str(), dlerror());
         continue;
       }
       auto driver_name = reinterpret_cast<DriverNameFunction>(
@@ -96,12 +97,13 @@ void load_modules(const rclcpp::Logger & logger)
       auto create = reinterpret_cast<CreateFunction>(
         dlsym(handle, "bxi_imu_create_backend"));
       if (driver_name == nullptr || create == nullptr || driver_name() == nullptr) {
-        RCLCPP_WARN(logger, "ignoring invalid IMU module %s", entry.path().c_str());
+        RCLCPP_WARN(logger, "[HW] 忽略无效 IMU 驱动模块 path=%s", entry.path().c_str());
         dlclose(handle);
         continue;
       }
       loaded_modules().push_back({handle, driver_name(), create});
-      RCLCPP_INFO(logger, "loaded IMU module '%s' from %s", driver_name(), entry.path().c_str());
+      RCLCPP_DEBUG(logger, "[HW] 已加载 IMU 驱动模块 driver=%s path=%s",
+        driver_name(), entry.path().c_str());
     }
   }
 }
@@ -122,7 +124,7 @@ BackendPtr create_backend(
 
   RCLCPP_ERROR(
     logger,
-    "unsupported IMU driver '%s'. Add a plugin under src/bxi_imu/modules",
+    "[HW] 不支持的 IMU 驱动类型 driver=%s",
     driver.c_str());
   return nullptr;
 }

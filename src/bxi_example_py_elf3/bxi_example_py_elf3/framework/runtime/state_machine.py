@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import os
+import time
 from typing import TYPE_CHECKING, Protocol, cast
 
 import yaml
@@ -119,6 +120,7 @@ class ActiveTransition:
     session: TransitionSession
     trigger: str
     force: bool
+    started_at: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -422,8 +424,8 @@ class RobotStateMachine:
                 from_state=self.current.name,
             )
             self._logger.info(
-                "state transition queued for resource/node preparation: "
-                f"{self.current.name} ──────▶ {to_state.name} | trigger={trigger}"
+                f"[RL] 状态切换已排队等待资源与节点就绪 "
+                f"from={self.current.name} to={to_state.name} trigger={trigger}"
             )
             return True
         return self._commit_transition(rule, trigger, transition, to_state)
@@ -445,13 +447,6 @@ class RobotStateMachine:
             except Exception as exc:
                 self._report_node_start_failure(to_state.name, exc)
                 return False
-        message = (
-            "state transition started\n"
-            f"{self.current.name} ──────▶ {to_state.name}\n"
-            f"plan={transition.name}, trigger={trigger}"
-        )
-        separator = "=" * max(map(len, message.splitlines()))
-        self._logger.info(f"\n{separator}\n{message}\n{separator}")
         try:
             to_state.on_prepare(self._ctx, self.current)
         except Exception:
@@ -465,6 +460,12 @@ class RobotStateMachine:
             finally:
                 self._cancel_prepared_state_nodes(to_state.name)
             raise
+        started_at = time.monotonic()
+        if session.duration > 0.0:
+            self._logger.info(
+                f"[RL] 状态切换开始 from={self.current.name} to={to_state.name} "
+                f"plan={transition.name} trigger={trigger} duration_s={session.duration:.2f}"
+            )
         self._active = ActiveTransition(
             from_state=self.current,
             to_state=to_state,
@@ -472,6 +473,7 @@ class RobotStateMachine:
             session=session,
             trigger=trigger,
             force=rule.force,
+            started_at=started_at,
         )
         if session.duration <= 0.0:
             try:
@@ -509,9 +511,8 @@ class RobotStateMachine:
         if self.current.name != preparing.from_state:
             self._cancel_prepared_state_nodes(to_state.name)
             self._logger.info(
-                "discarded prepared state transition because source changed: "
-                f"{preparing.from_state} ──────▶ {to_state.name} | "
-                f"current={self.current.name}"
+                f"[RL] 丢弃已预备状态切换，源状态已变化 "
+                f"from={preparing.from_state} to={to_state.name} current={self.current.name}"
             )
             return
         if not self._can_enter_transition(preparing.rule, preparing.trigger):
@@ -581,6 +582,10 @@ class RobotStateMachine:
         if target_name is None:
             return True
         if target_name not in self._states:
+            self._logger.warning(
+                f"[RL] 拒绝状态切换，目标状态不存在 "
+                f"from={self.current.name} to={target_name} trigger={trigger} reason=unknown_state"
+            )
             raise ValueError(f"unknown transition target: {target_name}")
         if target_name == self.current.name:
             return True
@@ -646,17 +651,20 @@ class RobotStateMachine:
         self._active = None
         self._fired_after_rules.clear()
         self.current.on_enter(self._ctx)
-        message = (
-            "state transition complete\n"
-            f"{active.from_state.name} ──────▶ {self.current.name}\n"
-            f"plan={active.transition.name}, trigger={active.trigger}"
+        dur_ms = (
+            (time.monotonic() - active.started_at) * 1000.0
+            if active.started_at > 0.0
+            else 0.0
         )
-        separator = "=" * max(map(len, message.splitlines()))
-        self._logger.info(f"\n{separator}\n{message}\n{separator}")
+        self._logger.info(
+            f"[RL] 状态切换完成 from={active.from_state.name} to={self.current.name} "
+            f"plan={active.transition.name} trigger={active.trigger} dur_ms={dur_ms:.1f}"
+        )
 
     def _report_node_start_failure(self, state_name: str, exc: Exception) -> None:
-        message = f"cannot enter state '{state_name}': Mod node startup failed: {exc}"
-        self._logger.error(message)
+        self._logger.error(
+            f"[RL] 无法进入目标状态，Mod 节点启动失败 state={state_name} err={exc}"
+        )
 
     def _report_resource_failure(
         self,
@@ -670,16 +678,14 @@ class RobotStateMachine:
         ]
         detail = "; ".join(failures) or "unknown resource error"
         self._logger.error(
-            f"cannot enter state '{state.name}': resource preparation failed: "
-            f"{detail}"
+            f"[RL] 无法进入目标状态，资源准备失败 state={state.name} detail={detail}"
         )
 
     def _report_unavailable_state(self, state_name: str, trigger: str) -> None:
-        message = (
-            "state transition rejected because target is unavailable: "
-            f"{self.current.name} ──────▶ {state_name} | trigger={trigger}"
+        self._logger.warning(
+            f"[RL] 拒绝状态切换，目标状态不可用 "
+            f"from={self.current.name} to={state_name} trigger={trigger} reason=state_unavailable"
         )
-        self._logger.warning(message)
 
     def _run_action(self, action_name: str) -> None:
         handler = self._actions.get(action_name)
@@ -917,11 +923,11 @@ class RobotStateMachine:
 
     def _report_graph_diagnostic(self, diagnostic: GraphDiagnostic) -> None:
         if diagnostic.severity == "warning":
-            self._logger.warning(diagnostic.message)
+            self._logger.warning(f"[RL] 状态图告警 detail={diagnostic.message}")
         elif diagnostic.severity == "error":
-            self._logger.error(diagnostic.message)
+            self._logger.error(f"[RL] 状态图错误 detail={diagnostic.message}")
         else:
-            self._logger.info(diagnostic.message)
+            self._logger.info(f"[RL] 状态图提示 detail={diagnostic.message}")
 
     def _graph_edges(self) -> list[tuple[str, str | None, str, TransitionRule]]:
         edges: list[tuple[str, str | None, str, TransitionRule]] = []

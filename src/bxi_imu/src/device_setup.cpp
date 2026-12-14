@@ -259,7 +259,7 @@ void configure(Serial & serial, const std::string & driver, const rclcpp::Logger
     const bool baud_ok = yes_request(serial, 2) == Bytes{5};
     const bool rate_ok = yes_request(serial, 3) == Bytes{9};
     if (baud_ok && rate_ok) {return;}
-    RCLCPP_INFO(logger, "configuring Yesense: 921600 baud / 200 Hz (save changed parameters)");
+    RCLCPP_INFO(logger, "[HW] 写入 IMU 参数配置 driver=yesense baud=921600 freq=200Hz");
     if (!baud_ok) {
       // The baud-change ACK may be sent at either speed; verify by reading at the new speed.
       serial.clear();
@@ -280,7 +280,7 @@ void configure(Serial & serial, const std::string & driver, const rclcpp::Logger
       hip_request(serial, "LOG ENABLE");
       return;
     }
-    RCLCPP_INFO(logger, "configuring HiPNUC: 921600 baud / HI91 500 Hz (save and reboot)");
+    RCLCPP_INFO(logger, "[HW] 写入 IMU 参数配置并重启 driver=hipnuc baud=921600 freq=500Hz");
     try {
       hip_request(serial, "LOG DISABLE");
       if (field(config, "BAUD") != "921600") {
@@ -321,8 +321,8 @@ std::string prepare_imu_device(
   for (const int timeout_ms : {100, 500}) {
     for (const int baud : {921600, 115200, 460800}) {
       serial.set_baud(baud);
-      RCLCPP_INFO(
-        logger, "identifying IMU by parameter protocol: port=%s baud=%d timeout=%dms",
+      RCLCPP_DEBUG(
+        logger, "[HW] 尝试协议识别 IMU port=%s baud=%d timeout_ms=%d",
         port.c_str(), baud, timeout_ms);
       if (driver == "auto" || driver == "hipnuc") {
         try {
@@ -355,12 +355,12 @@ std::string prepare_imu_device(
     if (!detected.empty()) {break;}
   }
   require(!detected.empty(), "no valid HiPNUC/Yesense identity reply at 921600/115200/460800");
-  RCLCPP_INFO(
-    logger, "identified IMU: driver=%s model=%s port=%s connection_baud=%d",
+  RCLCPP_DEBUG(
+    logger, "[HW] 已识别 IMU 设备 driver=%s model=%s port=%s baud=%d",
     detected.c_str(), model.c_str(), port.c_str(), detected_baud);
   configure(serial, detected, logger);
-  RCLCPP_INFO(
-    logger, "IMU parameters verified: driver=%s baud=921600 frequency=%d Hz",
+  RCLCPP_DEBUG(
+    logger, "[HW] IMU 参数校验通过 driver=%s baud=921600 freq=%dHz",
     detected.c_str(), detected == "yesense" ? 200 : 500);
   return detected;
 }

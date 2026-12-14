@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import math
 from pathlib import Path
+import time
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -178,6 +179,8 @@ class RobotControlFramework:
                     self._warn_cleanup_failure("Mod runtime", cleanup_exc)
             raise
         self._closed = False
+        self._next_orientation_unsafe_log = 0.0
+        self._suppressed_orientation_unsafe = 0
 
     @property
     def ros_node(self) -> Node:
@@ -370,27 +373,26 @@ class RobotControlFramework:
         event_count = len(events) if isinstance(events, Mapping) else 0
         node_count = len(self.mod_runtime.node_specs)
         self._logger.info(
-            f"loaded {len(self.mod_runtime.mods)} Mods, "
-            f"{len(self.mod_runtime.unavailable_mods)} unavailable, "
-            f"{len(self.mod_runtime.disabled_mods)} disabled, "
-            f"{len(self.mod_runtime.state_factories)} states, "
-            f"{node_count} nodes, "
-            f"{event_count} remote events; input conflicts validated"
+            f"[RL] 框架启动摘要 mods={len(self.mod_runtime.mods)} "
+            f"unavailable={len(self.mod_runtime.unavailable_mods)} "
+            f"disabled={len(self.mod_runtime.disabled_mods)} "
+            f"states={len(self.mod_runtime.state_factories)} "
+            f"nodes={node_count} remote_events={event_count}"
         )
         for mod in self.mod_runtime.mods:
             dependencies = (
-                f"; requires={','.join(mod.requires)}" if mod.requires else ""
+                f" requires={','.join(mod.requires)}" if mod.requires else ""
             )
-            self._loggers.mod(mod.id).info(
-                f"loaded v{mod.version}: {mod.root}{dependencies}"
+            self._loggers.mod(mod.id).debug(
+                f"[RL] 已加载 Mod version={mod.version} root={mod.root}{dependencies}"
             )
         for mod in self.mod_runtime.disabled_mods:
-            self._loggers.mod(mod.id).info(
-                f"disabled v{mod.version}: {mod.root}"
+            self._loggers.mod(mod.id).debug(
+                f"[RL] Mod 已禁用 version={mod.version} root={mod.root}"
             )
         for mod in self.mod_runtime.unavailable_mods:
             self._loggers.mod(mod.id).warning(
-                f"unavailable v{mod.version}: {mod.error}; {mod.root}"
+                f"[RL] Mod 不可用 version={mod.version} err={mod.error} root={mod.root}"
             )
 
     def is_orientation_unsafe(self, quat_xyzw: object) -> bool:
@@ -403,7 +405,22 @@ class RobotControlFramework:
             sin_pitch = -1.0
         pitch = math.asin(sin_pitch)
         limit = math.pi / 3.0
-        return abs(roll) > limit or abs(pitch) > limit
+        unsafe = abs(roll) > limit or abs(pitch) > limit
+        if unsafe:
+            now = time.monotonic()
+            if now >= self._next_orientation_unsafe_log:
+                suppressed = self._suppressed_orientation_unsafe
+                self._suppressed_orientation_unsafe = 0
+                self._next_orientation_unsafe_log = now + 5.0
+                self._logger.error(
+                    f"[RL] 机身倾角超限，触发安全保护 "
+                    f"roll={math.degrees(roll):.1f} pitch={math.degrees(pitch):.1f} "
+                    f"limit={math.degrees(limit):.1f} state={self.current_state_name} "
+                    f"suppressed={suppressed}"
+                )
+            else:
+                self._suppressed_orientation_unsafe += 1
+        return unsafe
 
     def preheat_model(
         self,
@@ -457,7 +474,7 @@ class RobotControlFramework:
 
     def _warn_cleanup_failure(self, component: str, exc: Exception) -> None:
         try:
-            self._logger.warning(f"{component} cleanup also failed: {exc}")
+            self._logger.warning(f"[RL] 组件清理失败 component={component} err={exc}")
         except Exception:
             pass
 

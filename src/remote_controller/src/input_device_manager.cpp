@@ -43,10 +43,10 @@ InputDeviceManager::~InputDeviceManager()
     stop();
 }
 
-void InputDeviceManager::log(const std::string &message) const
+void InputDeviceManager::log(LogLevel level, const std::string &message) const
 {
     if (log_handler_) {
-        log_handler_(message);
+        log_handler_(level, message);
     }
 }
 
@@ -68,8 +68,9 @@ void InputDeviceManager::configure_locked(const RemoteConfig &config)
             continue;
         }
         if (!has_input_driver_factory(device.type)) {
-            log("input device '" + device.name + "' ignored: driver type '" +
-                device.type + "' is not compiled in");
+            log(
+                LogLevel::kWarn,
+                "忽略未编译的输入驱动 device=" + device.name + " type=" + device.type);
             continue;
         }
 
@@ -82,18 +83,20 @@ void InputDeviceManager::configure_locked(const RemoteConfig &config)
             [this, name = device.name](const std::vector<std::string> &outputs) {
                 handle_driver_outputs(name, outputs);
             },
-            [this, name = device.name](const std::string &message) {
-                log("input " + name + ": " + message);
+            [this](LogLevel level, const std::string &message) {
+                log(level, message);
             });
         if (!candidate->driver) {
-            log("input device '" + device.name + "' ignored: factory did not create a driver");
+            log(
+                LogLevel::kWarn,
+                "忽略输入设备，工厂未创建驱动 device=" + device.name + " type=" + device.type);
             continue;
         }
         candidates_.push_back(std::move(candidate));
     }
 
     if (candidates_.empty()) {
-        log("no supported input devices are configured; controller will remain safe-stopped");
+        log(LogLevel::kWarn, "未配置可用输入设备，遥控保持安全停机状态");
     }
 }
 
@@ -135,12 +138,12 @@ void InputDeviceManager::update_availability_locked(std::chrono::steady_clock::t
             candidate->available = true;
             candidate->available_since = now;
             candidate->unavailable_since = std::chrono::steady_clock::time_point{};
-            log("input candidate available: " + candidate->config.name);
+            log(LogLevel::kInfo, "输入设备上线 device=" + candidate->config.name);
         } else if (!available && candidate->available) {
             candidate->available = false;
             candidate->available_since = std::chrono::steady_clock::time_point{};
             candidate->unavailable_since = now;
-            log("input candidate unavailable: " + candidate->config.name);
+            log(LogLevel::kWarn, "输入设备离线 device=" + candidate->config.name);
         }
     }
 }
@@ -174,7 +177,7 @@ void InputDeviceManager::debug_drivers(std::chrono::steady_clock::time_point now
         control_messages = mapper_.take_debug_messages();
     }
     for (const auto &message : control_messages) {
-        log(message);
+        log(LogLevel::kDebug, message);
     }
 }
 
@@ -210,7 +213,7 @@ bool InputDeviceManager::require_safe_output(int desired_index)
     }
     safe_output_pending_ = true;
     safe_output_published_ = false;
-    log("input safety barrier: publishing one zero-motion command before switching");
+    log(LogLevel::kDebug, "触发安全屏障，切换输入前发送零速指令");
     return true;
 }
 
@@ -247,10 +250,12 @@ void InputDeviceManager::start_candidate(int index)
 
     try {
         driver->start();
-        log("starting input candidate: " + name);
+        log(LogLevel::kDebug, "启动输入设备 device=" + name);
     } catch (const std::exception &exception) {
-        log("input candidate " + name + " failed to start: " + exception.what());
-        stop_running("start failure", true);
+        log(
+            LogLevel::kError,
+            "输入设备启动失败 device=" + name + " reason=" + exception.what());
+        stop_running("start_failure", true);
     }
 }
 
@@ -283,7 +288,13 @@ void InputDeviceManager::stop_running(const std::string &reason, bool cooldown)
         mapper_.set_input_edges_enabled(false);
         mapper_.clear_signals(sources);
     }
-    log("input candidate stopped: " + name + " (" + reason + ")");
+    if (reason == "availability_lost" || reason == "start_failure") {
+        log(LogLevel::kError, "输入设备异常停止 device=" + name + " reason=" + reason);
+    } else if (reason == "ready_timeout") {
+        log(LogLevel::kWarn, "输入设备就绪超时已停止 device=" + name + " reason=" + reason);
+    } else {
+        log(LogLevel::kInfo, "输入设备已停止 device=" + name + " reason=" + reason);
+    }
 }
 
 bool InputDeviceManager::tick()
@@ -348,26 +359,35 @@ bool InputDeviceManager::tick()
 
     if (became_ready) {
         std::string ready_name;
+        std::string prev_name;
         {
             const std::lock_guard<std::mutex> guard(state_lock_);
             if (running_index_ >= 0) {
                 ready_name = candidates_[running_index_]->config.name;
+                prev_name = last_active_device_.empty() ? "none" : last_active_device_;
+                last_active_device_ = ready_name;
             }
         }
         const std::lock_guard<std::mutex> guard(mapper_lock_);
         mapper_.set_input_edges_enabled(true);
-        log("input candidate ready; accepting commands: " + ready_name);
+        const std::string action = (prev_name == ready_name) ? "重连并恢复" : "就绪并接管";
+        log(
+            LogLevel::kInfo,
+            "输入设备" + action + "控制权 device=" + ready_name + " prev=" + prev_name);
     }
 
     if (stop_for_loss || stop_for_timeout || promote) {
         stop_running(
-            promote ? "higher-priority candidate available" :
-            (stop_for_loss ? "availability lost" : "ready timeout"),
+            promote ? "preempted" :
+            (stop_for_loss ? "availability_lost" : "ready_timeout"),
             !promote);
         int fallback = desired;
         if (fallback < 0) {
             const std::lock_guard<std::mutex> guard(state_lock_);
             fallback = best_ready_candidate_locked(now);
+        }
+        if (fallback < 0) {
+            log(LogLevel::kWarn, "当前无可用遥控输入设备，已切回安全停机状态");
         }
         return require_safe_output(fallback);
     }

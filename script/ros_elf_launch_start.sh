@@ -13,11 +13,17 @@ else
     if mkdir -p "$LOG_DIR" "$ROS_DIR" 2>/dev/null && [ -w "$LOG_DIR" ]; then
         ln -sfn "$LOG_DATE" /var/log/bxi_log/current 2>/dev/null || true
         export ROS_LOG_DIR="$ROS_DIR"
+        if [ -z "${RCUTILS_CONSOLE_OUTPUT_FORMAT:-}" ]; then
+            export RCUTILS_CONSOLE_OUTPUT_FORMAT='[{severity}] [{time}] [{name}] {message}'
+        fi
+        export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
         LOG_FILE="${LOG_DIR}/remote_controller_${LOG_TIME}_remote.log"
         touch "$LOG_FILE" 2>/dev/null && chmod 0644 "$LOG_FILE" 2>/dev/null || true
         exec > >(tee -a "$LOG_FILE") 2>&1
     fi
 fi
+
+printf '%s [INFO] [Sys] 启动遥控控制器 launch=remote_controller.launch.py\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')"
 
 set +u
 source /opt/ros/humble/setup.bash

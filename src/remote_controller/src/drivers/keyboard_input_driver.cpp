@@ -54,8 +54,10 @@ public:
     void debug() const override
     {
         log(
-            "keyboard debug: available=" + std::string(available_ ? "true" : "false") +
-            ", ready=" + std::string(ready_ ? "true" : "false"));
+            LogLevel::kDebug,
+            "键盘调试状态 device=" + config_.name +
+            " available=" + std::string(available_ ? "true" : "false") +
+            " ready=" + std::string(ready_ ? "true" : "false"));
     }
 
     void start() override
@@ -87,13 +89,13 @@ private:
     {
         const int tty_fd = isatty(STDIN_FILENO) ? STDIN_FILENO : open("/dev/tty", O_RDONLY);
         if (tty_fd < 0) {
-            log("keyboard driver cannot open tty");
+            log(LogLevel::kError, "打开键盘终端失败 device=" + config_.name);
             return;
         }
 
         struct termios raw;
         if (tcgetattr(tty_fd, &orig_termios_) != 0) {
-            log("keyboard driver cannot read tty settings");
+            log(LogLevel::kError, "读取键盘终端属性失败 device=" + config_.name);
             if (tty_fd != STDIN_FILENO) {
                 close(tty_fd);
             }
@@ -104,7 +106,7 @@ private:
         raw.c_cc[VMIN] = 1;
         raw.c_cc[VTIME] = 0;
         if (tcsetattr(tty_fd, TCSAFLUSH, &raw) != 0) {
-            log("keyboard driver cannot set raw tty mode");
+            log(LogLevel::kError, "设置键盘原始模式失败 device=" + config_.name);
             if (tty_fd != STDIN_FILENO) {
                 close(tty_fd);
             }
@@ -113,7 +115,7 @@ private:
 
         available_ = true;
         ready_ = true;  // Keyboard declares an empty initial snapshot safe.
-        log("keyboard " + config_.name + " ready");
+        log(LogLevel::kDebug, "键盘输入已就绪 device=" + config_.name);
 
         using clock = std::chrono::steady_clock;
         std::map<std::string, clock::time_point> expiry;

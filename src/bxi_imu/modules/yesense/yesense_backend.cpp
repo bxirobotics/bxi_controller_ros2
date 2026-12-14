@@ -48,7 +48,8 @@ bool YesenseBackend::open()
     return false;
   }
   opened_ = true;
-  RCLCPP_INFO(logger_, "opened %s IMU on %s at %d baud", name().c_str(), port_.c_str(), baudrate_);
+  RCLCPP_DEBUG(logger_, "[HW] 已打开 IMU 串口 driver=%s port=%s baud=%d",
+    name().c_str(), port_.c_str(), baudrate_);
   return true;
 }
 
@@ -76,13 +77,14 @@ bool YesenseBackend::read(ImuSample & sample)
   }
   if (poll_result < 0) {
     if (errno != EINTR && opened_) {
-      RCLCPP_ERROR(logger_, "poll(%s) failed: %s", port_.c_str(), std::strerror(errno));
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口轮询失败 driver=yesense port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
       opened_ = false;
     }
     return false;
   }
   if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) {
-    RCLCPP_ERROR(logger_, "serial port %s is no longer readable", port_.c_str());
+    RCLCPP_ERROR(logger_, "[HW] IMU 串口不可读 driver=yesense port=%s", port_.c_str());
     opened_ = false;
     return false;
   }
@@ -99,12 +101,13 @@ bool YesenseBackend::read(ImuSample & sample)
       if (errno == EINTR) {
         continue;
       }
-      RCLCPP_ERROR(logger_, "read(%s) failed: %s", port_.c_str(), std::strerror(errno));
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口读取失败 driver=yesense port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
       opened_ = false;
       return false;
     }
     if (count == 0) {
-      RCLCPP_ERROR(logger_, "serial port %s returned EOF", port_.c_str());
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口断开(EOF) driver=yesense port=%s", port_.c_str());
       opened_ = false;
       return false;
     }
@@ -118,11 +121,12 @@ bool YesenseBackend::read(ImuSample & sample)
     if (drained_bytes >= kMaxDrainBytes) {
       int queued_bytes = 0;
       if (ioctl(fd_, FIONREAD, &queued_bytes) != 0 || queued_bytes > 0) {
-        RCLCPP_ERROR(logger_,
-          "Yesense serial backlog exceeded %zu bytes; discarding queued IMU data",
+        RCLCPP_WARN(logger_,
+          "[HW] IMU 串口积压超限，丢弃旧数据 driver=yesense limit_bytes=%zu",
           kMaxDrainBytes);
         if (ioctl(fd_, TCIFLUSH, 0) != 0) {
-          RCLCPP_ERROR(logger_, "cannot flush stale Yesense data: %s", std::strerror(errno));
+          RCLCPP_ERROR(logger_, "[HW] 清空 IMU 串口缓存失败 driver=yesense err=%s",
+            std::strerror(errno));
           opened_ = false;
         }
         decoder_.clear_buffer();
@@ -192,7 +196,7 @@ bool YesenseBackend::decode(const uint8_t * data, std::size_t length, ImuSample 
       static rclcpp::Clock steady_clock(RCL_STEADY_TIME);
       RCLCPP_WARN_THROTTLE(
         logger_, steady_clock, 5000,
-        "coalesced %zu Yesense IMU frames in one serial read; using the newest",
+        "[HW] 单次读取合并多帧 IMU 数据，采用最新帧 driver=yesense frames=%zu",
         complete_frames);
     }
   }
@@ -213,18 +217,25 @@ int YesenseBackend::open_serial_port()
 {
   const int serial = ::open(port_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
   if (serial < 0) {
-    RCLCPP_WARN(logger_, "cannot open %s: %s", port_.c_str(), std::strerror(errno));
+    if (errno == ENOENT) {
+      RCLCPP_DEBUG(logger_, "[HW] IMU 串口不存在 driver=yesense port=%s", port_.c_str());
+    } else {
+      RCLCPP_WARN(logger_, "[HW] 打开 IMU 串口失败 driver=yesense port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
+    }
     return -1;
   }
   if (ioctl(serial, TIOCEXCL) != 0) {
-    RCLCPP_WARN(logger_, "cannot exclusively claim %s: %s", port_.c_str(), std::strerror(errno));
+    RCLCPP_WARN(logger_, "[HW] 无法独占占用 IMU 串口 driver=yesense port=%s err=%s",
+      port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
   }
 
   struct termios2 settings{};
   if (ioctl(serial, TCGETS2, &settings) != 0) {
-    RCLCPP_ERROR(logger_, "TCGETS2(%s) failed: %s", port_.c_str(), std::strerror(errno));
+    RCLCPP_ERROR(logger_, "[HW] 读取 IMU 串口配置失败 driver=yesense port=%s err=%s",
+      port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
   }
@@ -239,7 +250,8 @@ int YesenseBackend::open_serial_port()
   settings.c_cc[VTIME] = 1;
   settings.c_cc[VMIN] = 0;
   if (ioctl(serial, TCSETS2, &settings) != 0) {
-    RCLCPP_ERROR(logger_, "TCSETS2(%s) failed: %s", port_.c_str(), std::strerror(errno));
+    RCLCPP_ERROR(logger_, "[HW] 设置 IMU 串口参数失败 driver=yesense port=%s err=%s",
+      port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
   }

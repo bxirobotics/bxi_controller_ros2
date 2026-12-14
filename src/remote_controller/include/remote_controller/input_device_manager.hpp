@@ -52,12 +52,13 @@ private:
     bool running_ready_ = false;
     bool accepting_outputs_ = false;
     int desired_index_ = -1;
+    std::string last_active_device_;
     bool safe_output_pending_ = false;
     bool safe_output_published_ = false;
     std::chrono::steady_clock::time_point next_scan_{};
     std::chrono::steady_clock::time_point next_debug_{};
 
-    void log(const std::string &message) const;
+    void log(LogLevel level, const std::string &message) const;
     void configure_locked(const RemoteConfig &config);
     void debug_drivers(std::chrono::steady_clock::time_point now);
     int best_ready_candidate_locked(std::chrono::steady_clock::time_point now) const;

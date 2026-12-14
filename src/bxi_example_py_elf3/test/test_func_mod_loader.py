@@ -147,6 +147,9 @@ class _FakeLogger:
     def __init__(self) -> None:
         self.records: list[tuple[str, str]] = []
 
+    def debug(self, msg: str) -> None:
+        self.records.append(("debug", msg))
+
     def info(self, msg: str) -> None:
         self.records.append(("info", msg))
 
@@ -178,11 +181,13 @@ def test_schema_as_mapping_and_as_string_list_and_log_at() -> None:
 
     assert _schema.log_at(None, "info", "ignored") is False
     logger = _FakeLogger()
+    assert _schema.log_at(logger, "debug", "dbg") is True
     assert _schema.log_at(logger, "info", "hello") is True
     assert _schema.log_at(logger, "warning", "warn") is True
     assert _schema.log_at(logger, "error", "err") is True
-    assert _schema.log_at(logger, "debug", "unknown") is False
+    assert _schema.log_at(logger, "trace", "unknown") is False
     assert logger.records == [
+        ("debug", "dbg"),
         ("info", "hello"),
         ("warning", "warn"),
         ("error", "err"),

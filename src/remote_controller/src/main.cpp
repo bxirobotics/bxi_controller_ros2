@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rcutils/logging.h"
 #include "remote_controller/config.hpp"
 #include "remote_controller/input_device_manager.hpp"
 #include "remote_controller/input_mapper.hpp"
@@ -29,6 +30,11 @@ public:
         : Node("remote_controller"),
           mapper_(remote_controller::load_remote_config(config_path))
     {
+        if (driver_debug_enabled) {
+            (void)rcutils_logging_set_logger_level(
+                this->get_logger().get_name(),
+                RCUTILS_LOG_SEVERITY_DEBUG);
+        }
         print_config_diagnostics(mapper_.config());
         com_pub_ = this->create_publisher<communication::msg::MotionCommands>(
             "motion_commands", 20);
@@ -39,14 +45,30 @@ public:
             mapper_,
             lock_,
             [this](const std::vector<std::string> &outputs) { dispatch_outputs(outputs); },
-            [this](const std::string &message) {
-                RCLCPP_INFO(this->get_logger(), "%s", message.c_str());
+            [this](remote_controller::LogLevel level, const std::string &message) {
+                switch (level) {
+                case remote_controller::LogLevel::kDebug:
+                    RCLCPP_DEBUG(this->get_logger(), "[RL] %s", message.c_str());
+                    break;
+                case remote_controller::LogLevel::kInfo:
+                    RCLCPP_INFO(this->get_logger(), "[RL] %s", message.c_str());
+                    break;
+                case remote_controller::LogLevel::kWarn:
+                    RCLCPP_WARN(this->get_logger(), "[RL] %s", message.c_str());
+                    break;
+                case remote_controller::LogLevel::kError:
+                    RCLCPP_ERROR(this->get_logger(), "[RL] %s", message.c_str());
+                    break;
+                }
             },
             driver_debug_enabled,
             driver_filter));
-        if (driver_debug_enabled) {
-            RCLCPP_INFO(this->get_logger(), "input driver debug is enabled");
-        }
+        RCLCPP_INFO(
+            this->get_logger(),
+            "[RL] 遥控控制器启动完成 config=%s filter=%s debug=%s",
+            config_path.c_str(),
+            driver_filter.empty() ? "all" : driver_filter.c_str(),
+            driver_debug_enabled ? "true" : "false");
         system_action_thread_ = std::thread(&COMPublisher::system_action_worker, this);
     }
 
@@ -92,9 +114,15 @@ private:
     {
         for (const auto &diagnostic : config.diagnostics) {
             if (diagnostic.severity == "warning") {
-                RCLCPP_WARN(this->get_logger(), "%s", diagnostic.message.c_str());
+                RCLCPP_WARN(
+                    this->get_logger(),
+                    "[RL] 遥控配置告警 detail=%s",
+                    diagnostic.message.c_str());
             } else {
-                RCLCPP_INFO(this->get_logger(), "%s", diagnostic.message.c_str());
+                RCLCPP_INFO(
+                    this->get_logger(),
+                    "[RL] 遥控配置提示 detail=%s",
+                    diagnostic.message.c_str());
             }
         }
     }
@@ -136,7 +164,10 @@ private:
             if (remote_controller::starts_with(output, "system.")) {
                 run_system_action(output.substr(std::string("system.").size()));
             } else if (!output.empty()) {
-                RCLCPP_WARN(this->get_logger(), "unknown binding output: %s", output.c_str());
+                RCLCPP_WARN(
+                    this->get_logger(),
+                    "[RL] 忽略未知绑定输出 output=%s",
+                    output.c_str());
             }
         }
     }
@@ -151,7 +182,7 @@ private:
             if (!blocked_by.empty()) {
                 RCLCPP_WARN(
                     this->get_logger(),
-                    "system.%s ignored because mutex '%s' is already acquired or pending",
+                    "[RL] 操作已在执行或目标已运行，忽略重复按键 action=system.%s group=%s",
                     action.c_str(),
                     blocked_by.c_str());
                 return;
@@ -160,7 +191,10 @@ private:
             const auto &system_commands = mapper_.config().system_commands;
             const auto command_it = system_commands.find(action);
             if (command_it == system_commands.end()) {
-                RCLCPP_WARN(this->get_logger(), "unknown system output: system.%s", action.c_str());
+                RCLCPP_WARN(
+                    this->get_logger(),
+                    "[RL] 忽略未知系统动作 action=system.%s",
+                    action.c_str());
                 return;
             }
             task.commands = command_it->second;
@@ -198,7 +232,10 @@ private:
                 system_action_queue_.pop_front();
             }
 
+            const auto action_started = std::chrono::steady_clock::now();
             const bool ok = run_commands(task.action, task.commands);
+            const auto dur_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - action_started).count();
 
             const std::lock_guard<std::mutex> guard(lock_);
             for (const auto &mutex : mapper_.config().system_mutexes) {
@@ -208,11 +245,17 @@ private:
             }
             if (ok) {
                 update_system_mutexes_locked(task.action);
+                RCLCPP_INFO(
+                    this->get_logger(),
+                    "[RL] 系统动作执行完成 action=system.%s dur_ms=%lld",
+                    task.action.c_str(),
+                    static_cast<long long>(dur_ms));
             } else {
                 RCLCPP_ERROR(
                     this->get_logger(),
-                    "system.%s failed; keeping existing mutex state",
-                    task.action.c_str());
+                    "[RL] 系统动作执行失败，保留原状态 action=system.%s dur_ms=%lld",
+                    task.action.c_str(),
+                    static_cast<long long>(dur_ms));
             }
             if (task.reset_motion_after) {
                 mapper_.reset_motion();
@@ -256,7 +299,7 @@ private:
             if (ret == -1 || !WIFEXITED(ret) || WEXITSTATUS(ret) != 0) {
                 RCLCPP_ERROR(
                     this->get_logger(),
-                    "system.%s command failed (status=%d): %s",
+                    "[RL] 系统命令执行失败 action=system.%s status=%d cmd=%s",
                     action.c_str(),
                     ret,
                     command.c_str());
@@ -276,7 +319,6 @@ int main(int argc, const char *argv[])
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--keyboard") {
-            printf("in keyboard input mode\n");
             driver_filter = "keyboard";
         } else if (arg == "--driver" && i + 1 < argc) {
             driver_filter = argv[++i];
@@ -288,7 +330,7 @@ int main(int argc, const char *argv[])
     }
 
     if (config_path.empty()) {
-        fprintf(stderr, "remote_controller requires --config <yaml_path>\n");
+        fprintf(stderr, "[ERROR] [RL] 启动失败，缺少必需参数 --config <yaml_path>\n");
         return 1;
     }
 

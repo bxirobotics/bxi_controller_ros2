@@ -1940,8 +1940,8 @@ def test_control_scheduler_period_switching_deadlines_and_maintenance_window(
     assert sched.period_sec == pytest.approx(0.01)
     assert sched.period_ns == 10_000_000
     assert len(misses) >= 2
-    assert any(level == "warning" and "cannot configure" in msg for level, msg in logger.records)
-    assert any(level == "error" and "deadline miss callback failed" in msg for level, msg in logger.records)
+    assert any(level == "warning" and "控制线程调度配置失败" in msg for level, msg in logger.records)
+    assert any(level == "error" and "超时回调执行失败" in msg for level, msg in logger.records)
 
     snap = sched.timing_snapshot(reset_window=False)
     assert snap["total_cycles"] == 4
@@ -2052,7 +2052,7 @@ def test_control_scheduler_fatal_on_bad_cycle_return_and_callback_error(
     assert sched.fatal_error is not None
     assert expected_fragment in sched.fatal_error
     assert len(fatal_messages) == 1
-    assert any("fatal callback also failed" in msg for _, msg in logger.records)
+    assert any("严重异常回调执行失败" in msg for _, msg in logger.records)
 
 
 def test_control_scheduler_stop_timeout_when_cycle_blocks(

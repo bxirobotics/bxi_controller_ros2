@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+import time
 from typing import Protocol
 import warnings
 
@@ -97,27 +98,27 @@ class InferenceRuntime:
         selected: InferenceBackend,
         artifact_path: Path,
         skipped: list[str],
+        dur_ms: float = 0.0,
     ) -> None:
         model_path = self._model_path(spec)
         prefix = (
-            "inference backend selected: "
-            f"model={model_path.name}, model_path={model_path}, "
-            f"requested={requested}, selected_backend={selected.backend_name}, "
-            f"artifact={artifact_path}"
+            "[RL] 推理模型加载完成 "
+            f"model={model_path.name} model_path={model_path} "
+            f"requested={requested} selected_backend={selected.backend_name} "
+            f"artifact={artifact_path} dur_ms={dur_ms:.1f}"
         )
         routes = getattr(selected, "output_routes", None)
         if routes:
             route_text = ", ".join(
                 f"{name}:{routes[name]}" for name in selected.output_names
             )
-            prefix += f"; output_routes={{{route_text}}}"
+            prefix += f" output_routes={{{route_text}}}"
         logger = self._logger
         if requested == "auto" and skipped and self.options.warn_on_fallback:
             message = (
                 prefix
-                + "; fallback_reasons="
+                + " fallback_reasons="
                 + " | ".join(skipped)
-                + f"; selected {selected.backend_name}"
             )
             warning_key = (str(model_path), tuple(skipped), selected.backend_name)
             if warning_key in self._warned_fallbacks:
@@ -221,6 +222,7 @@ class InferenceRuntime:
                 errors.append(detail)
                 skipped.append(detail)
                 continue
+            load_started = time.perf_counter()
             try:
                 selected = (
                     self._open_rknn_candidate(factory, artifact, spec)
@@ -240,6 +242,7 @@ class InferenceRuntime:
                 selected=selected,
                 artifact_path=artifact.resolved_path,
                 skipped=skipped,
+                dur_ms=(time.perf_counter() - load_started) * 1000.0,
             )
             return selected
 

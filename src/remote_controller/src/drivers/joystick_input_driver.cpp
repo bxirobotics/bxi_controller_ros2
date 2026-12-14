@@ -51,8 +51,10 @@ public:
     void debug() const override
     {
         log(
-            "joystick debug: available=" + std::string(available_ ? "true" : "false") +
-            ", ready=" + std::string(ready_ ? "true" : "false"));
+            LogLevel::kDebug,
+            "手柄调试状态 device=" + config_.name +
+            " available=" + std::string(available_ ? "true" : "false") +
+            " ready=" + std::string(ready_ ? "true" : "false"));
     }
 
     void start() override
@@ -92,17 +94,20 @@ private:
     void run()
     {
         if (config_.device.empty()) {
-            log("joystick " + config_.name + " has no device path");
+            log(LogLevel::kError, "手柄未配置设备路径 device=" + config_.name);
             return;
         }
 
         fd_ = open(config_.device.c_str(), O_RDONLY | O_NONBLOCK);
         if (fd_ < 0) {
-            log("open joystick " + config_.device + " failed");
+            log(
+                LogLevel::kError,
+                "打开手柄设备失败 device=" + config_.name +
+                " path=" + config_.device + " errno=" + std::to_string(errno));
             return;
         }
         available_ = true;
-        log("open joystick " + config_.device);
+        log(LogLevel::kDebug, "已打开手柄设备 device=" + config_.name + " path=" + config_.device);
 
         unsigned char axis_count = 0;
         unsigned char button_count = 0;
@@ -129,10 +134,15 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                log("joystick poll failed: " + config_.name);
+                log(
+                    LogLevel::kError,
+                    "手柄轮询失败 device=" + config_.name + " errno=" + std::to_string(errno));
                 break;
             }
             if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+                log(
+                    LogLevel::kError,
+                    "手柄连接断开 device=" + config_.name + " path=" + config_.device);
                 break;
             }
 
@@ -169,7 +179,7 @@ private:
                     // that case the driver explicitly declares the first
                     // valid event sufficient for its initial snapshot.
                     ready_ = true;
-                    log("joystick " + config_.name + " ready after first valid event");
+                    log(LogLevel::kDebug, "手柄收到首帧事件已就绪 device=" + config_.name);
                 }
                 continue;
             }
@@ -178,7 +188,9 @@ private:
                 touch_runtime_sources();
                 continue;
             }
-            log("joystick lost: " + config_.name);
+            log(
+                LogLevel::kError,
+                "手柄连接断开 device=" + config_.name + " path=" + config_.device);
             break;
         }
 
@@ -196,7 +208,7 @@ private:
             return;
         }
         ready_ = true;
-        log("joystick " + config_.name + " initial state ready");
+        log(LogLevel::kDebug, "手柄初始状态同步完成已就绪 device=" + config_.name);
     }
 
     void touch_runtime_sources()

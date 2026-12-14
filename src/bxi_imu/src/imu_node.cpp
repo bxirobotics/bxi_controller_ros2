@@ -72,11 +72,12 @@ public:
     imu_freshness_mode_ = declare_parameter<std::string>("imu_freshness_mode", "observe");
     imu_freshness_lag_limit_ms_ = declare_parameter<double>("imu_freshness_lag_limit_ms", 100.0);
     if (imu_freshness_mode_ != "observe" && imu_freshness_mode_ != "enforce") {
-      RCLCPP_WARN(get_logger(), "invalid imu_freshness_mode; using observe");
+      RCLCPP_WARN(get_logger(), "[HW] IMU 新鲜度模式非法，回退默认 mode=%s fallback=observe",
+        imu_freshness_mode_.c_str());
       imu_freshness_mode_ = "observe";
     }
     if (!std::isfinite(imu_freshness_lag_limit_ms_) || imu_freshness_lag_limit_ms_ <= 0.0) {
-      RCLCPP_WARN(get_logger(), "invalid imu_freshness_lag_limit_ms; using 100 ms");
+      RCLCPP_WARN(get_logger(), "[HW] IMU 延迟阈值非法，回退默认 fallback_ms=100");
       imu_freshness_lag_limit_ms_ = 100.0;
     }
     imu_record_enabled_ = declare_parameter<bool>("imu_record_enabled", false);
@@ -94,7 +95,8 @@ public:
         "yesense|/dev/ttyIMU|921600|-y,x,z|200.0|2.5"});
 
     if (probe_timeout_ms_ < 100 || probe_min_frames_ < 2) {
-      RCLCPP_ERROR(get_logger(), "invalid IMU probe settings: timeout_ms=%d min_frames=%d",
+      RCLCPP_ERROR(
+        get_logger(), "[HW] IMU 探测参数非法 timeout_ms=%d min_frames=%d",
         probe_timeout_ms_, probe_min_frames_);
       return;
     }
@@ -106,7 +108,7 @@ public:
         try {
           prepare_imu_device(port_, driver_, get_logger());
         } catch (const std::exception & error) {
-          RCLCPP_ERROR(get_logger(), "IMU setup failed: %s", error.what());
+          RCLCPP_ERROR(get_logger(), "[HW] IMU 设备初始化失败 err=%s", error.what());
           return;
         }
       }
@@ -126,7 +128,7 @@ public:
     }
     if (!backend_) {
       RCLCPP_ERROR(
-        get_logger(), "IMU node did not start: driver=%s port=%s",
+        get_logger(), "[HW] IMU 节点启动失败，未打开有效设备 driver=%s port=%s",
         driver_.c_str(), port_.c_str());
       return;
     }
@@ -136,7 +138,7 @@ public:
     {
       RCLCPP_WARN(
         get_logger(),
-        "invalid quaternion_norm_tolerance=%.6f; using 0.1",
+        "[HW] 四元数模长容差非法，回退默认 value=%.6f fallback=0.1",
         quaternion_norm_tolerance_);
       quaternion_norm_tolerance_ = 0.1;
     }
@@ -158,20 +160,11 @@ public:
 
     RCLCPP_INFO(
       get_logger(),
-      "\n========== ACTIVE IMU ==========\n"
-      "driver       : %s\n"
-      "port         : %s\n"
-      "baudrate     : %d\n"
-      "imu_topic    : %s\n"
-      "frame_id     : %s\n"
-      "axis_mapping : %s\n"
-      "frequency    : %.1f Hz (period %.3f ms, timeout %.2fx / %.3f ms)\n"
-      "quat check   : enabled, norm %.3f..%.3f\n"
-      "================================",
+      "[HW] IMU 启动完成 driver=%s port=%s baud=%d topic=%s frame_id=%s "
+      "axis=%s freq=%.1fHz timeout_ms=%.2f quat_norm=%.3f..%.3f",
       backend_->name().c_str(), port_.c_str(), baudrate_, imu_topic_.c_str(),
       frame_id_.c_str(), axis_mapping_.c_str(), imu_frequency_hz_,
-      expected_period_ms(), imu_timeout_multiplier_, timeout_period_ms(),
-      1.0 - quaternion_norm_tolerance_, 1.0 + quaternion_norm_tolerance_);
+      timeout_period_ms(), 1.0 - quaternion_norm_tolerance_, 1.0 + quaternion_norm_tolerance_);
     open_imu_recorder();
     running_ = true;
     startup_ok_ = true;
@@ -337,18 +330,18 @@ private:
       return;
     }
     RCLCPP_WARN(
-      get_logger(), "invalid imu_record_enabled_override='%s'; using module setting",
+      get_logger(), "[HW] IMU 录制覆写参数非法，沿用模块默认 value=%s",
       imu_record_enabled_override_.c_str());
   }
 
   void sanitize_timing_parameters()
   {
     if (!std::isfinite(imu_frequency_hz_) || imu_frequency_hz_ <= 0.0) {
-      RCLCPP_WARN(get_logger(), "invalid imu_frequency_hz; using 200 Hz");
+      RCLCPP_WARN(get_logger(), "[HW] IMU 频率参数非法，回退默认 fallback_hz=200");
       imu_frequency_hz_ = 200.0;
     }
     if (!std::isfinite(imu_timeout_multiplier_) || imu_timeout_multiplier_ < 1.0) {
-      RCLCPP_WARN(get_logger(), "invalid imu_timeout_multiplier; using 1.5");
+      RCLCPP_WARN(get_logger(), "[HW] IMU 超时倍率参数非法，回退默认 fallback=1.5");
       imu_timeout_multiplier_ = 1.5;
     }
   }
@@ -376,7 +369,7 @@ private:
     for (const auto & entry : imu_candidates_) {
       CandidateConfig candidate;
       if (!parse_candidate(entry, candidate)) {
-        RCLCPP_WARN(get_logger(), "ignoring malformed imu_candidates entry '%s'", entry.c_str());
+        RCLCPP_WARN(get_logger(), "[HW] 忽略格式非法的 IMU 候选条目 entry=%s", entry.c_str());
         continue;
       }
       candidates.push_back(std::move(candidate));
@@ -398,8 +391,8 @@ private:
       }
 
       ++attempted;
-      RCLCPP_INFO(get_logger(),
-        "probing IMU driver=%s port=%s priority=%d timeout=%dms required_frames=%d",
+      RCLCPP_DEBUG(get_logger(),
+        "[HW] 探测 IMU 候选设备 driver=%s port=%s priority=%d timeout_ms=%d min_frames=%d",
         candidate_config.driver.c_str(), candidate_config.port.c_str(),
         candidate_config.priority, probe_timeout_ms_, probe_min_frames_);
 
@@ -416,12 +409,14 @@ private:
         auto candidate = create_backend(
           candidate_config.driver, candidate_config.port, candidate_baud, get_logger());
         if (!candidate) {
-          RCLCPP_WARN(get_logger(), "IMU probe failed: driver=%s port=%s reason=module_unavailable",
+          RCLCPP_DEBUG(get_logger(),
+            "[HW] IMU 候选探测跳过 driver=%s port=%s reason=module_unavailable",
             candidate_config.driver.c_str(), candidate_config.port.c_str());
           continue;
         }
         if (!candidate->open()) {
-          RCLCPP_WARN(get_logger(), "IMU probe failed: driver=%s port=%s reason=open_failed",
+          RCLCPP_DEBUG(get_logger(),
+            "[HW] IMU 候选探测跳过 driver=%s port=%s reason=open_failed",
             candidate_config.driver.c_str(), candidate_config.port.c_str());
           continue;
         }
@@ -433,8 +428,8 @@ private:
         const auto result = probe_backend(
           *candidate, std::chrono::milliseconds(probe_timeout_ms_), probe_min_frames_, tolerance);
         if (!result.matched) {
-          RCLCPP_WARN(get_logger(),
-            "IMU probe failed: driver=%s port=%s reason=%s valid_frames=%d invalid_frames=%d",
+          RCLCPP_INFO(get_logger(),
+            "[HW] IMU 候选未匹配 driver=%s port=%s reason=%s valid=%d invalid=%d",
             candidate_config.driver.c_str(), candidate_config.port.c_str(),
             result.device_lost ? "device_lost" :
             result.valid_frames == 0 ? "no_valid_protocol_frames_or_no_data" :
@@ -448,18 +443,19 @@ private:
         baudrate_ = candidate_baud;
         apply_candidate_config(candidate_config);
         backend_ = std::move(candidate);
-        RCLCPP_INFO(get_logger(),
-          "selected IMU driver=%s port=%s baudrate=%d after %d valid probe frames",
+        RCLCPP_DEBUG(get_logger(),
+          "[HW] 已选中 IMU 设备 driver=%s port=%s baud=%d probe_frames=%d",
           driver_.c_str(), port_.c_str(), baudrate_, result.valid_frames);
         return;
       } catch (const std::exception & error) {
-        RCLCPP_WARN(get_logger(), "IMU probe failed: driver=%s port=%s reason=exception: %s",
+        RCLCPP_DEBUG(get_logger(),
+          "[HW] IMU 候选探测异常跳过 driver=%s port=%s err=%s",
           candidate_config.driver.c_str(), candidate_config.port.c_str(), error.what());
       }
     }
     RCLCPP_ERROR(get_logger(),
-      "IMU startup stopped: no candidate produced %d consecutive valid frames "
-      "(attempted=%d); see each probe failure above", probe_min_frames_, attempted);
+      "[HW] IMU 自动探测失败，未找到可用设备 required_frames=%d attempted=%d",
+      probe_min_frames_, attempted);
   }
 
   void read_loop()
@@ -477,7 +473,7 @@ private:
           runtime_failed_ = true;
           running_ = false;
           RCLCPP_ERROR(
-            get_logger(), "IMU backend '%s' lost access to %s; stopping IMU node",
+            get_logger(), "[HW] IMU 设备连接断开，节点退出 driver=%s port=%s",
             backend_->name().c_str(), port_.c_str());
           rclcpp::shutdown();
           return;
@@ -502,9 +498,8 @@ private:
         ++suspicious_frame_count_;
         RCLCPP_WARN_THROTTLE(
           get_logger(), diagnostic_clock_, 5000,
-          "IMU device freshness: tick_status=%s frame_status=%s tick=%llu kind=%u "
-          "relative_lag=%.1f ms "
-          "(not absolute sample age), count=%llu mode=%s",
+          "[HW] IMU 帧新鲜度异常 tick_status=%s frame_status=%s tick=%llu kind=%u "
+          "lag_ms=%.1f count=%llu mode=%s",
           freshness_status_name(freshness.status), freshness_status_name(frame_freshness.status),
           static_cast<unsigned long long>(sample.device_tick.value_or(0)),
           static_cast<unsigned>(sample.device_tick_kind), freshness.relative_lag_ms,
@@ -530,11 +525,7 @@ private:
         const std::string dropped_count = std::to_string(invalid_quaternion_count_);
         RCLCPP_WARN_THROTTLE(
           get_logger(), diagnostic_clock_, 5000,
-          "dropping IMU frame with invalid quaternion: "
-          "w=%.6f x=%.6f y=%.6f z=%.6f norm=%.6f "
-          "(accepted range %.3f..%.3f), dropped=%s",
-          sample.imu.orientation.w, sample.imu.orientation.x,
-          sample.imu.orientation.y, sample.imu.orientation.z,
+          "[HW] 丢弃非法四元数 IMU 帧 norm=%.6f range=%.3f..%.3f dropped=%s",
           quaternion_norm(sample.imu.orientation),
           1.0 - quaternion_norm_tolerance_, 1.0 + quaternion_norm_tolerance_,
           dropped_count.c_str());
@@ -558,9 +549,11 @@ private:
       }
       if (!first_sample_logged_) {
         first_sample_logged_ = true;
+        const auto startup_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+          received_at - started_at_).count();
         RCLCPP_INFO(
-          get_logger(), "received first valid IMU frame from %s",
-          port_.c_str());
+          get_logger(), "[HW] 收到首帧有效 IMU 数据 port=%s startup_ms=%lld",
+          port_.c_str(), static_cast<long long>(startup_ms));
       }
     }
   }
@@ -586,7 +579,8 @@ private:
       return;
     }
     if (imu_record_max_files_ < 1) {
-      RCLCPP_WARN(get_logger(), "invalid imu_record_max_files; recording disabled");
+      RCLCPP_WARN(get_logger(), "[HW] IMU 录制文件上限非法，禁用录制 max_files=%d",
+        imu_record_max_files_);
       return;
     }
 
@@ -594,7 +588,7 @@ private:
     std::filesystem::create_directories(imu_record_dir_, error);
     if (error) {
       RCLCPP_WARN(
-        get_logger(), "cannot create IMU record directory %s: %s; recording disabled",
+        get_logger(), "[HW] 创建 IMU 录制目录失败，禁用录制 dir=%s err=%s",
         imu_record_dir_.c_str(), error.message().c_str());
       return;
     }
@@ -602,8 +596,8 @@ private:
     rotate_imu_record_file();
     if (record_file_.is_open()) {
       RCLCPP_INFO(
-      get_logger(),
-        "IMU CSV recording enabled: dir=%s one_file_per_start keep=%d files",
+        get_logger(),
+        "[HW] 已开启 IMU CSV 录制 dir=%s keep_files=%d",
         imu_record_dir_.c_str(), imu_record_max_files_);
     }
   }
@@ -634,7 +628,7 @@ private:
     record_file_.open(current_record_path_, std::ios::out | std::ios::trunc);
     if (!record_file_.is_open()) {
       RCLCPP_WARN(
-        get_logger(), "cannot open IMU record file %s; recording disabled",
+        get_logger(), "[HW] 打开 IMU 录制文件失败，禁用录制 path=%s",
         current_record_path_.c_str());
       imu_record_enabled_ = false;
       return;
@@ -653,7 +647,7 @@ private:
                  << "device_frame_id,freshness_status,frame_status,relative_lag_ms\n";
     record_file_.flush();
     if (record_file_.fail()) {
-      RCLCPP_WARN(get_logger(), "cannot write IMU record header; recording disabled");
+      RCLCPP_WARN(get_logger(), "[HW] 写入 IMU 录制表头失败，禁用录制");
       record_file_.close();
       imu_record_enabled_ = false;
       return;
@@ -747,15 +741,15 @@ private:
       write_recorded_sample(recorded_sample);
       const auto now = std::chrono::steady_clock::now();
       if (now >= next_record_stats_at_) {
-        RCLCPP_INFO(get_logger(),
-          "IMU CSV queue: depth=%zu/%zu peak=%zu dropped_rows=%llu",
+        RCLCPP_DEBUG(get_logger(),
+          "[HW] IMU CSV 队列统计 depth=%zu/%zu peak=%zu dropped=%llu",
           queue_depth, record_queue_capacity_, peak_depth,
           static_cast<unsigned long long>(dropped_rows));
         next_record_stats_at_ = now + std::chrono::seconds(30);
       }
       if (queue_depth >= record_queue_capacity_ * 3 / 4 && now >= next_record_warning_at_) {
         RCLCPP_WARN(get_logger(),
-          "IMU CSV queue backlog: depth=%zu/%zu dropped_rows=%llu; IMU publishing continues",
+          "[HW] IMU CSV 录制队列积压，主发布不受影响 depth=%zu/%zu dropped=%llu",
           queue_depth, record_queue_capacity_, static_cast<unsigned long long>(dropped_rows));
         next_record_warning_at_ = now + std::chrono::seconds(5);
       }
@@ -798,14 +792,14 @@ private:
     const std::string content = row.str();
     record_file_ << content;
     if (record_file_.fail()) {
-      RCLCPP_WARN(get_logger(), "IMU CSV write failed; disabling data recording");
+      RCLCPP_WARN(get_logger(), "[HW] IMU CSV 写入失败，禁用录制");
       recording_running_ = false;
       return;
     }
     if (++recorded_rows_since_flush_ >= 20) {
       record_file_.flush();
       if (record_file_.fail()) {
-        RCLCPP_WARN(get_logger(), "IMU CSV flush failed; disabling data recording");
+        RCLCPP_WARN(get_logger(), "[HW] IMU CSV 落盘失败，禁用录制");
         recording_running_ = false;
         return;
       }
@@ -825,7 +819,8 @@ private:
       record_writer_thread_.join();
     }
     if (writer_started) {
-      RCLCPP_INFO(get_logger(), "IMU CSV recording stopped: peak_queue_depth=%zu dropped_rows=%llu",
+      RCLCPP_INFO(get_logger(),
+        "[HW] IMU CSV 录制已停止 peak_depth=%zu dropped=%llu",
         max_record_queue_depth_, static_cast<unsigned long long>(dropped_record_count_));
     }
     if (record_file_.is_open()) {
@@ -850,7 +845,7 @@ private:
       if (axis_mapping_ != "identity") {
         RCLCPP_WARN(
           get_logger(),
-          "unsupported axis_mapping='%s'; using identity mapping",
+          "[HW] 轴映射配置非法，回退默认 axis_mapping=%s fallback=identity",
           axis_mapping_.c_str());
       }
       return;
@@ -1056,20 +1051,35 @@ private:
         const double gap_ms = std::chrono::duration<double, std::milli>(
           now - *last_sample_time_).count();
         if (gap_ms > timeout_period_ms()) {
-          if (!timeout_reported_) {
+          ++frame_timeout_count_;
+          if (!timeout_reported_ || now >= next_frame_timeout_warn_at_) {
+            const auto suppressed = frame_timeout_suppressed_;
+            frame_timeout_suppressed_ = 0;
+            next_frame_timeout_warn_at_ = now + std::chrono::seconds(5);
             RCLCPP_WARN(
               get_logger(),
-              "IMU frame timeout: gap=%.3f ms, expected=%.3f ms, threshold=%.3f ms",
-              gap_ms, expected_period_ms(), timeout_period_ms());
+              "[HW] IMU 帧间隔超时 gap_ms=%.2f expected_ms=%.2f threshold_ms=%.2f "
+              "count=%llu suppressed=%llu",
+              gap_ms, expected_period_ms(), timeout_period_ms(),
+              static_cast<unsigned long long>(frame_timeout_count_),
+              static_cast<unsigned long long>(suppressed));
+          } else {
+            ++frame_timeout_suppressed_;
           }
           timeout_reported_ = true;
         } else if (timeout_reported_) {
+          const auto suppressed = frame_timeout_suppressed_;
+          frame_timeout_suppressed_ = 0;
+          timeout_reported_ = false;
           RCLCPP_INFO(
-            get_logger(), "IMU data recovered: gap=%.3f ms", gap_ms);
+            get_logger(),
+            "[HW] IMU 帧间隔已恢复正常 gap_ms=%.2f total_timeouts=%llu suppressed=%llu",
+            gap_ms,
+            static_cast<unsigned long long>(frame_timeout_count_),
+            static_cast<unsigned long long>(suppressed));
         }
       }
       last_sample_time_ = now;
-      timeout_reported_ = false;
       return;
     }
 
@@ -1077,10 +1087,14 @@ private:
       const double gap_ms = std::chrono::duration<double, std::milli>(
         now - *last_sample_time_).count();
       if (gap_ms > timeout_period_ms()) {
+        ++frame_timeout_count_;
+        frame_timeout_suppressed_ = 0;
+        next_frame_timeout_warn_at_ = now + std::chrono::seconds(5);
         RCLCPP_WARN(
           get_logger(),
-          "IMU data timeout: no valid frame for %.3f ms, expected period=%.3f ms",
-          gap_ms, expected_period_ms());
+          "[HW] IMU 数据中断，持续未收到有效帧 gap_ms=%.2f expected_ms=%.2f count=%llu",
+          gap_ms, expected_period_ms(),
+          static_cast<unsigned long long>(frame_timeout_count_));
         timeout_reported_ = true;
       }
     }
@@ -1141,9 +1155,13 @@ private:
   std::uint64_t invalid_quaternion_count_{0};
   bool startup_ok_{false};
   bool first_sample_logged_{false};
+  std::chrono::steady_clock::time_point started_at_{std::chrono::steady_clock::now()};
   std::atomic<bool> runtime_failed_{false};
   std::optional<std::chrono::steady_clock::time_point> last_sample_time_;
   bool timeout_reported_{false};
+  std::uint64_t frame_timeout_count_{0};
+  std::uint64_t frame_timeout_suppressed_{0};
+  std::chrono::steady_clock::time_point next_frame_timeout_warn_at_{};
   std::ofstream record_file_;
   std::string record_file_prefix_;
   std::filesystem::path current_record_path_;

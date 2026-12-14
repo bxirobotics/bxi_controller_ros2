@@ -13,8 +13,15 @@
 
 namespace remote_controller {
 
+enum class LogLevel {
+    kDebug,
+    kInfo,
+    kWarn,
+    kError,
+};
+
 using DriverOutputHandler = std::function<void(const std::vector<std::string> &)>;
-using DriverLogHandler = std::function<void(const std::string &)>;
+using DriverLogHandler = std::function<void(LogLevel, const std::string &)>;
 
 class InputDriver {
 public:
@@ -64,7 +71,7 @@ protected:
     DriverLogHandler log_handler_;
     std::atomic<bool> stop_flag_{false};
 
-    void log(const std::string &message) const;
+    void log(LogLevel level, const std::string &message) const;
     void dispatch(const std::vector<std::string> &outputs) const;
     void set_signal(const std::string &source, double value);
     void set_signals(const std::vector<std::pair<std::string, double>> &signals);

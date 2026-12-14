@@ -95,12 +95,12 @@ class BxiExample(Node):
         
         self.declare_parameter('/topic_prefix', 'default_value')
         self.topic_prefix = self.get_parameter('/topic_prefix').get_parameter_value().string_value
-        print('topic_prefix:', self.topic_prefix)
 
-        
         self.declare_parameter('/onnx_file', 'default_value')
-        self.onnx_file = self.get_parameter('/onnx_file').get_parameter_value().string_value        
-        print("onnx_file:", self.onnx_file)
+        self.onnx_file = self.get_parameter('/onnx_file').get_parameter_value().string_value
+        self.get_logger().info(
+            f"[RL] 启动 mjlab 控制器 topic_prefix={self.topic_prefix} onnx_file={self.onnx_file}"
+        )
 
         qos = QoSProfile(depth=1, durability=qos_profile_sensor_data.durability, reliability=qos_profile_sensor_data.reliability)
         
@@ -127,7 +127,9 @@ class BxiExample(Node):
         self.num_action = dof_num
         self.num_obs = 96
         
-        print(metadata)
+        self.get_logger().debug(
+            f"[RL] 已加载 ONNX 模型元数据 keys={','.join(sorted(metadata.keys()))}"
+        )
         self.joint_names = metadata["joint_names"]
         self.joint_stiffness = np.array(ast.literal_eval(metadata["joint_stiffness"]), dtype=np.float32)
         self.joint_damping = np.array(ast.literal_eval(metadata["joint_damping"]), dtype=np.float32)
@@ -147,7 +149,7 @@ class BxiExample(Node):
         self.action = np.zeros(self.num_action, dtype=np.double)
 
         policy_input = np.zeros([1, self.num_obs], dtype=np.float32)
-        print("policy test")
+        self.get_logger().debug("[RL] 开始执行策略预热推理")
 
         self.initialize_onnx(self.onnx_file)
         self.action[:] = self.inference_step(policy_input)
@@ -165,10 +167,13 @@ class BxiExample(Node):
         self.inference_timeout_tolerance = 0.001
         self.last_inference_frame_time = None
         self.inference_timeout_count = 0
+        self._next_inference_timeout_log = 0.0
+        self._suppressed_inference_timeouts = 0
         self.timer = self.create_timer(self.dt, self.timer_callback, callback_group=self.timer_callback_group_1)
 
     # 初始化部分（完整版）
     def initialize_onnx(self, model_path):
+        started = time.perf_counter()
         # 配置执行提供者（根据硬件选择最优后端）
         providers = [
             'CUDAExecutionProvider',  # 优先使用GPU
@@ -179,11 +184,17 @@ class BxiExample(Node):
         options = periodic_session_options()
         
         # 创建推理会话
-        self.session = ort.InferenceSession(
-            model_path,
-            providers=providers,
-            sess_options=options
-        )
+        try:
+            self.session = ort.InferenceSession(
+                model_path,
+                providers=providers,
+                sess_options=options
+            )
+        except Exception as exc:
+            self.get_logger().error(
+                f"[RL] 推理模型加载失败 path={model_path} backend=onnxruntime err={exc}"
+            )
+            raise
         
         # 预存输入输出信息
         self.input_info = self.session.get_inputs()[0]
@@ -193,6 +204,12 @@ class BxiExample(Node):
         self.input_buffer = np.zeros(
             self.input_info.shape,
             dtype=np.float32
+        )
+        dur_ms = (time.perf_counter() - started) * 1000.0
+        active_providers = ",".join(self.session.get_providers())
+        self.get_logger().info(
+            f"[RL] 推理模型加载完成 path={model_path} backend=onnxruntime "
+            f"providers={active_providers} dur_ms={dur_ms:.1f}"
         )
 
     # 循环推理部分（极速版）
@@ -214,14 +231,14 @@ class BxiExample(Node):
                 rclpy.try_shutdown()
                 return
             self._lock_acquired = True
-            print(f'robot reset 1 ok (owner={self.owner_id})')
+            self.get_logger().info(f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}")
             self.step = 1
             return
         elif self.step == 1 and self.loop_count >= (10./self.dt): # 延迟10s
             if not self.robot_reset(2, True):
                 rclpy.try_shutdown()
                 return
-            print(f'robot reset 2 ok (owner={self.owner_id})')
+            self.get_logger().info(f"[RL] 硬件复位完成，进入控制态 step=2 owner={self.owner_id}")
             self.loop_count = 0
             self.step = 2
             self.reset_inference_timeout_monitor()
@@ -255,9 +272,22 @@ class BxiExample(Node):
             projected_gravity = projected_gravity_from_quat(quat)
             
             #check safe
-            if (np.abs(eu_ang[0]) > (math.pi/3.0)) or (np.abs(eu_ang[1]) > (math.pi/3.0)):
-                print("check safe error, exit!")
-                os._exit(1)
+            limit_rad = math.pi / 3.0
+            if (np.abs(eu_ang[0]) > limit_rad) or (np.abs(eu_ang[1]) > limit_rad):
+                roll_deg = math.degrees(float(eu_ang[0]))
+                pitch_deg = math.degrees(float(eu_ang[1]))
+                limit_deg = math.degrees(limit_rad)
+                self.get_logger().fatal(
+                    f"[RL] 机身倾角超限，触发急停并释放硬件锁 "
+                    f"roll={roll_deg:.1f} pitch={pitch_deg:.1f} limit={limit_deg:.1f}"
+                )
+                try:
+                    self.timer.cancel()
+                except Exception:
+                    pass
+                self.release_hardware_lock(timeout_sec=1.5)
+                rclpy.try_shutdown()
+                return
 
             obs[0, :3] = omega
             obs[0, 3:6] = projected_gravity
@@ -287,21 +317,44 @@ class BxiExample(Node):
             reset_step, release, owner_id=self.owner_id, lease_timeout_ms=lease_timeout_ms
         )
 
-        while not self.rest_srv.wait_for_service(timeout_sec=1.0):
+        wait_started = time.monotonic()
+        next_wait_log = 0.0
+        while not self.rest_srv.wait_for_service(timeout_sec=0.5):
             if not rclpy.ok():
                 return False
-            print('service not available, waiting again...')
+            now = time.monotonic()
+            if now >= next_wait_log:
+                elapsed = now - wait_started
+                if elapsed >= 10.0:
+                    self.get_logger().warning(
+                        f"[RL] 硬件复位服务长时间不可用，继续等待 "
+                        f"service={self.topic_prefix}robot_reset elapsed={elapsed:.1f}s"
+                    )
+                else:
+                    self.get_logger().info(
+                        f"[RL] 等待硬件复位服务就绪 service={self.topic_prefix}robot_reset"
+                    )
+                next_wait_log = now + 5.0
 
+        call_started = time.monotonic()
         done = Event()
         future = self.rest_srv.call_async(req)
         future.add_done_callback(lambda _f: done.set())
         if not done.wait(timeout=timeout_sec):
-            self.get_logger().error(f'robot reset step {reset_step} timed out')
+            dur_ms = (time.monotonic() - call_started) * 1000.0
+            self.get_logger().error(
+                f"[RL] 硬件复位请求超时 step={reset_step} owner={self.owner_id} "
+                f"timeout={timeout_sec:.1f}s dur_ms={dur_ms:.0f}"
+            )
             return False
+        dur_ms = (time.monotonic() - call_started) * 1000.0
         try:
             response = future.result()
         except Exception as exc:
-            self.get_logger().error(f'robot reset step {reset_step} failed: {exc}')
+            self.get_logger().error(
+                f"[RL] 硬件复位调用失败 step={reset_step} owner={self.owner_id} "
+                f"dur_ms={dur_ms:.0f} err={exc}"
+            )
             return False
         if response is None or not response.is_success:
             active = getattr(response, 'active_owner_id', '') if response else ''
@@ -309,13 +362,13 @@ class BxiExample(Node):
             error_code = getattr(response, 'error_code', -1) if response else -1
             if '\n' in msg:
                 self.get_logger().error(
-                    f'robot reset step {reset_step} rejected '
-                    f'(code={error_code}, active_owner={active!r}):\n{msg}'
+                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
+                    f"owner={self.owner_id} active_owner={active!r} dur_ms={dur_ms:.0f}\n{msg}"
                 )
             else:
                 self.get_logger().error(
-                    f'robot reset step {reset_step} rejected '
-                    f'(code={error_code}, active_owner={active!r}): {msg}'
+                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
+                    f"owner={self.owner_id} active_owner={active!r} dur_ms={dur_ms:.0f} detail={msg}"
                 )
             self._lock_acquired = False
             return False
@@ -324,11 +377,11 @@ class BxiExample(Node):
         if msg:
             if '\n' in msg:
                 self.get_logger().info(
-                    f'robot reset step {reset_step} response (owner={self.owner_id}):\n{msg}'
+                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f}\n{msg}"
                 )
             else:
                 self.get_logger().info(
-                    f'robot reset step {reset_step} response (owner={self.owner_id}): {msg}'
+                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f} detail={msg}"
                 )
         return True
 
@@ -337,21 +390,56 @@ class BxiExample(Node):
             return
         self._lock_acquired = False
         if not self.context.ok() or not self.rest_srv.service_is_ready():
+            self.get_logger().warning(
+                f"[RL] 退出时跳过释放硬件锁，复位服务不可用 owner={self.owner_id}"
+            )
             return
         req = robot_reset_request(0, False, owner_id=self.owner_id)
+        started = time.monotonic()
         done = Event()
         try:
             future = self.rest_srv.call_async(req)
             future.add_done_callback(lambda _f: done.set())
-            done.wait(timeout=timeout_sec)
-        except Exception:
-            pass
+            if not done.wait(timeout=timeout_sec):
+                self.get_logger().warning(
+                    f"[RL] 退出释放硬件锁超时 owner={self.owner_id} timeout={timeout_sec:.1f}s"
+                )
+                return
+            response = future.result()
+            dur_ms = (time.monotonic() - started) * 1000.0
+            if response is not None and not response.is_success:
+                self.get_logger().warning(
+                    f"[RL] 退出释放硬件锁被拒绝 owner={self.owner_id} "
+                    f"code={getattr(response, 'error_code', -1)} dur_ms={dur_ms:.0f}"
+                )
+                return
+            self.get_logger().info(
+                f"[RL] 退出已释放硬件锁 owner={self.owner_id} dur_ms={dur_ms:.0f}"
+            )
+        except Exception as exc:
+            self.get_logger().warning(f"[RL] 退出时释放硬件锁失败 owner={self.owner_id} err={exc}")
         
     def sim_robot_reset(self):        
         req = simulation_reset_request(ELF3_BODY_JOINTS)
 
-        while not self.sim_rest_srv.wait_for_service(timeout_sec=1.0):
-            print('service not available, waiting again...')
+        wait_started = time.monotonic()
+        next_wait_log = 0.0
+        while not self.sim_rest_srv.wait_for_service(timeout_sec=0.5):
+            if not rclpy.ok():
+                return
+            now = time.monotonic()
+            if now >= next_wait_log:
+                elapsed = now - wait_started
+                if elapsed >= 10.0:
+                    self.get_logger().warning(
+                        f"[RL] 仿真复位服务长时间不可用，继续等待 "
+                        f"service={self.topic_prefix}sim_reset elapsed={elapsed:.1f}s"
+                    )
+                else:
+                    self.get_logger().info(
+                        f"[RL] 等待仿真复位服务就绪 service={self.topic_prefix}sim_reset"
+                    )
+                next_wait_log = now + 5.0
             
         self.sim_rest_srv.call_async(req)
     
@@ -406,6 +494,8 @@ class BxiExample(Node):
     def reset_inference_timeout_monitor(self):
         self.last_inference_frame_time = None
         self.inference_timeout_count = 0
+        self._next_inference_timeout_log = 0.0
+        self._suppressed_inference_timeouts = 0
 
     def check_inference_frame_timeout(self):
         now = time.perf_counter()
@@ -420,14 +510,17 @@ class BxiExample(Node):
             return
 
         self.inference_timeout_count += 1
-        print(
-            "[INFERENCE TIMEOUT] "
-            f"delay={frame_delay * 1000.0:.2f}ms, "
-            f"limit={self.inference_period * 1000.0:.2f}ms "
-            f"({1.0 / self.inference_period:.1f}Hz), "
-            f"tolerance={self.inference_timeout_tolerance * 1000.0:.2f}ms, "
-            f"over={(frame_delay - self.inference_period) * 1000.0:.2f}ms, "
-            f"count={self.inference_timeout_count}"
+        if now < self._next_inference_timeout_log:
+            self._suppressed_inference_timeouts += 1
+            return
+        suppressed = self._suppressed_inference_timeouts
+        self._suppressed_inference_timeouts = 0
+        self._next_inference_timeout_log = now + 5.0
+        self.get_logger().warning(
+            f"[RL] 推理周期超时 delay_ms={frame_delay * 1000.0:.2f} "
+            f"limit_ms={self.inference_period * 1000.0:.2f} "
+            f"over_ms={(frame_delay - self.inference_period) * 1000.0:.2f} "
+            f"count={self.inference_timeout_count} suppressed={suppressed}"
         )
 
 def main(args=None):

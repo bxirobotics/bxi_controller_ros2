@@ -82,6 +82,8 @@ class BxiExample(Node):
         self._imu_received = False
         self._imu_last_received_at = None
         self._imu_protection_latched = False
+        self._next_imu_protection_err_log = 0.0
+        self._suppressed_imu_protection_errs = 0
         self._imu_invalid_frame_count = 0
         self._next_imu_invalid_warning = 0.0
         self._imu_stamp_observer = ImuStampObserver()
@@ -199,13 +201,13 @@ class BxiExample(Node):
             try:
                 runtime.close()
             except Exception as exc:
-                self.get_logger().warning(f"control runtime cleanup failed: {exc}")
+                self.get_logger().warning(f"[RL] 清理控制运行时失败 err={exc}")
         fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             try:
                 fast_io.close()
             except Exception as exc:
-                self.get_logger().warning(f"fast I/O cleanup failed: {exc}")
+                self.get_logger().warning(f"[RL] 清理 C++ 快速 I/O 失败 err={exc}")
         return super().destroy_node()
 
     # ---------------------------------------------------------------------------- #
@@ -249,9 +251,8 @@ class BxiExample(Node):
             self.actuator_sub = None
             self.imu_sub = None
             self.get_logger().info(
-                "C++ fast I/O bridge enabled (0-GIL): "
-                f"lib={self._fast_io.library_path}, "
-                f"topic_prefix={self.topic_prefix}, io_cpu={self._fast_io.io_cpu}"
+                f"[RL] 已启用 C++ 快速 I/O 桥接 lib={self._fast_io.library_path} "
+                f"topic_prefix={self.topic_prefix} io_cpu={self._fast_io.io_cpu}"
             )
         else:
             self.actuator_sub = self.create_subscription(
@@ -289,13 +290,11 @@ class BxiExample(Node):
 
         self.lock_in = Lock()
 
-        self.get_logger().info(
-            "motor override input: "
-            f"topic={self.motor_override_topic}, "
-            f"timeout={self.motor_override_timeout_sec:.3f}s, "
-            f"release_blend={self.motor_override_release_blend_sec:.3f}s, "
-            "allow_in_zero_torque="
-            f"{self.motor_override_allow_in_zero_torque}"
+        self.get_logger().debug(
+            f"[RL] 电机覆写输入已就绪 topic={self.motor_override_topic} "
+            f"timeout={self.motor_override_timeout_sec:.3f}s "
+            f"release_blend={self.motor_override_release_blend_sec:.3f}s "
+            f"allow_in_zero_torque={self.motor_override_allow_in_zero_torque}"
         )
 
     # --------------------------- Runtime 平台适配接口 --------------------------- #
@@ -309,8 +308,14 @@ class BxiExample(Node):
             if received:
                 self._imu_received = True
                 self._imu_last_received_at = last_rx
+                wait_suffix = (
+                    f" wait_ms={(time.monotonic() - self._imu_startup_started_at) * 1000.0:.0f}"
+                    if self._imu_startup_started_at is not None
+                    else ""
+                )
                 self.get_logger().info(
-                    f"received first IMU frame via C++ fast I/O on {self.topic_prefix}imu_data"
+                    f"[RL] 通过 C++ 快速 I/O 收到首帧 IMU 数据 "
+                    f"topic={self.topic_prefix}imu_data{wait_suffix}"
                 )
         if not self._joint_received and fast_io.joint_count() > 0:
             names = fast_io.read_joint_names()
@@ -329,8 +334,7 @@ class BxiExample(Node):
                 with self.lock_in:
                     self._joint_received = True
                 self.get_logger().info(
-                    "ELF3 state layout initialized via C++ fast I/O: "
-                    f"{layout.dof_num} joints"
+                    f"[RL] 已通过 C++ 快速 I/O 初始化关节布局 joints={layout.dof_num}"
                 )
         return self._joint_received
 
@@ -348,23 +352,21 @@ class BxiExample(Node):
                 and now - self._imu_startup_started_at >= self.imu_startup_timeout_sec
             ):
                 self.get_logger().error(
-                    f"IMU startup timeout: no data received on "
-                    f"{self.topic_prefix + 'imu_data'} after "
-                    f"{self.imu_startup_timeout_sec:.1f}s"
+                    f"[RL] 启动等待 IMU 超时，未收到数据 "
+                    f"topic={self.topic_prefix}imu_data timeout={self.imu_startup_timeout_sec:.1f}s"
                 )
                 self._imu_startup_timeout_logged = True
             if now >= self._next_imu_startup_warning:
                 self.get_logger().warning(
-                    f"waiting for IMU data on {self.topic_prefix + 'imu_data'} "
-                    "before control startup"
+                    f"[RL] 启动前等待 IMU 数据 topic={self.topic_prefix}imu_data"
                 )
-                self._next_imu_startup_warning = now + 2.0
+                self._next_imu_startup_warning = now + 5.0
             return False
         if self.step == 0:
             if self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
                 self._lock_acquired = True
                 self.get_logger().info(
-                    f"robot reset step 1 acquired lock (owner={self.owner_id})"
+                    f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}"
                 )
                 self._second_reset_at = now + 1.0
                 self.step = 1
@@ -375,7 +377,7 @@ class BxiExample(Node):
             if not self.robot_reset(2, True):
                 return False
             self.get_logger().info(
-                f"robot reset step 2 succeeded (owner={self.owner_id})"
+                f"[RL] 硬件复位完成 step=2 owner={self.owner_id}"
             )
             self.step = 2
             if self.topic_prefix.find("simulation") != -1:
@@ -507,9 +509,8 @@ class BxiExample(Node):
             )
             diagnosis = json.dumps(diag_payload, separators=(",", ":"))
             self.get_logger().error(
-                f"IMU data timeout: no frame for {now - last_received_at:.3f}s; "
-                "entering locked IMU protection state; "
-                f"imu_receive_diag={diagnosis}"
+                f"[RL] IMU 数据超时，进入锁定保护态 gap={now - last_received_at:.3f}s "
+                f"limit={self.imu_runtime_timeout_sec:.3f}s imu_receive_diag={diagnosis}"
             )
         if (
             not self._imu_protection_latched
@@ -525,9 +526,19 @@ class BxiExample(Node):
                 force=True,
             )
             if not accepted:
-                self.get_logger().error(
-                    "failed to request locked IMU protection state"
-                )
+                next_err = getattr(self, "_next_imu_protection_err_log", 0.0)
+                if now < next_err:
+                    self._suppressed_imu_protection_errs = (
+                        getattr(self, "_suppressed_imu_protection_errs", 0) + 1
+                    )
+                else:
+                    suppressed = getattr(self, "_suppressed_imu_protection_errs", 0)
+                    self._suppressed_imu_protection_errs = 0
+                    self._next_imu_protection_err_log = now + 5.0
+                    self.get_logger().error(
+                        f"[RL] 请求进入锁定 IMU 保护态失败 state={protection_state} "
+                        f"suppressed={suppressed}"
+                    )
 
     def release_imu_protection(
         self, target_state: str = "com.bxi.basic_actions/zero_torque"
@@ -535,7 +546,7 @@ class BxiExample(Node):
         """Reserved recovery interface; disabled until explicitly enabled."""
         if not self.imu_protection_allow_release:
             self.get_logger().warning(
-                "IMU protection release requested but the recovery interface is disabled"
+                "[RL] 拒绝解除 IMU 保护态，恢复接口未启用 allow_release=false"
             )
             return False
         with self.lock_in:
@@ -546,15 +557,24 @@ class BxiExample(Node):
             )
         if not fresh:
             self.get_logger().warning(
-                "IMU protection release rejected because IMU data is still stale"
+                "[RL] 拒绝解除 IMU 保护态，IMU 数据仍过期 reason=stale_imu"
             )
             return False
         self._imu_protection_latched = False
-        return self.runtime.request_state(
+        self._next_imu_protection_err_log = 0.0
+        self._suppressed_imu_protection_errs = 0
+        accepted = self.runtime.request_state(
             target_state,
             trigger="imu_recovery",
             force=True,
         )
+        if accepted:
+            self.get_logger().info(f"[RL] 已解除 IMU 保护态 target={target_state}")
+        else:
+            self.get_logger().warning(
+                f"[RL] 解除 IMU 保护态请求被拒绝 target={target_state}"
+            )
+        return accepted
 
     def publish_motor_frame(
         self,
@@ -611,9 +631,9 @@ class BxiExample(Node):
             if getattr(self, "_fast_io", None) is not None
             else self._imu_diagnostics.snapshot(reset_window=True)
         )
-        self.get_logger().info(
-            "IMU receive diagnostic (header age combines transport/executor delay, "
-            "not device age): " + json.dumps(diag_payload, separators=(",", ":"))
+        self.get_logger().debug(
+            "[RL] IMU 接收周期诊断 imu_receive_diag="
+            + json.dumps(diag_payload, separators=(",", ":"))
         )
 
     def publish_state_machine_info(self):
@@ -652,24 +672,45 @@ class BxiExample(Node):
             lease_timeout_ms=lease_timeout_ms,
         )
 
+        wait_started = time.monotonic()
+        next_wait_log = 0.0
         while not self.rest_srv.wait_for_service(timeout_sec=0.2):
             if self._shutting_down.is_set() or not rclpy.ok():
                 return False
-            self.get_logger().info("robot reset service not available; waiting")
+            now = time.monotonic()
+            if now >= next_wait_log:
+                elapsed = now - wait_started
+                if elapsed >= 10.0:
+                    self.get_logger().warning(
+                        f"[RL] 硬件复位服务长时间不可用，继续等待 "
+                        f"service={self.topic_prefix}robot_reset elapsed={elapsed:.1f}s"
+                    )
+                else:
+                    self.get_logger().info(
+                        f"[RL] 等待硬件复位服务就绪 service={self.topic_prefix}robot_reset"
+                    )
+                next_wait_log = now + 5.0
 
+        call_started = time.monotonic()
         done = Event()
         future = self.rest_srv.call_async(req)
         future.add_done_callback(lambda _f: done.set())
         if not done.wait(timeout=timeout_sec):
+            dur_ms = (time.monotonic() - call_started) * 1000.0
             self.get_logger().error(
-                f"robot reset step {reset_step} timed out after {timeout_sec:.1f}s"
+                f"[RL] 硬件复位请求超时 step={reset_step} owner={self.owner_id} "
+                f"timeout={timeout_sec:.1f}s dur_ms={dur_ms:.0f}"
             )
             return False
 
+        dur_ms = (time.monotonic() - call_started) * 1000.0
         try:
             response = future.result()
         except Exception as exc:
-            self.get_logger().error(f"robot reset step {reset_step} failed: {exc}")
+            self.get_logger().error(
+                f"[RL] 硬件复位调用失败 step={reset_step} owner={self.owner_id} "
+                f"dur_ms={dur_ms:.0f} err={exc}"
+            )
             return False
 
         if response is None or not response.is_success:
@@ -679,13 +720,13 @@ class BxiExample(Node):
             summary = message.splitlines()[0] if message else "empty response"
             if "\n" in message:
                 self.get_logger().error(
-                    f"robot reset step {reset_step} rejected "
-                    f"(code={error_code}, active_owner={active_owner!r}):\n{message}"
+                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
+                    f"owner={self.owner_id} active_owner={active_owner!r} dur_ms={dur_ms:.0f}\n{message}"
                 )
             else:
                 self.get_logger().error(
-                    f"robot reset step {reset_step} rejected "
-                    f"(code={error_code}, active_owner={active_owner!r}): {message}"
+                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
+                    f"owner={self.owner_id} active_owner={active_owner!r} dur_ms={dur_ms:.0f} detail={message}"
                 )
             if abort_on_reject:
                 self._lock_acquired = False
@@ -699,11 +740,11 @@ class BxiExample(Node):
         if message:
             if "\n" in message:
                 self.get_logger().info(
-                    f"robot reset step {reset_step} response (owner={self.owner_id}):\n{message}"
+                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f}\n{message}"
                 )
             else:
                 self.get_logger().info(
-                    f"robot reset step {reset_step} response (owner={self.owner_id}): {message}"
+                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f} detail={message}"
                 )
         return True
 
@@ -712,15 +753,34 @@ class BxiExample(Node):
             return
         self._lock_acquired = False
         if not self.context.ok() or not self.rest_srv.service_is_ready():
+            self.get_logger().warning(
+                f"[RL] 退出时跳过释放硬件锁，复位服务不可用 owner={self.owner_id}"
+            )
             return
         req = robot_reset_request(0, False, owner_id=self.owner_id)
+        started = time.monotonic()
         done = Event()
         try:
             future = self.rest_srv.call_async(req)
             future.add_done_callback(lambda _f: done.set())
-            done.wait(timeout=timeout_sec)
+            if not done.wait(timeout=timeout_sec):
+                self.get_logger().warning(
+                    f"[RL] 退出释放硬件锁超时 owner={self.owner_id} timeout={timeout_sec:.1f}s"
+                )
+                return
+            response = future.result()
+            dur_ms = (time.monotonic() - started) * 1000.0
+            if response is not None and not response.is_success:
+                self.get_logger().warning(
+                    f"[RL] 退出释放硬件锁被拒绝 owner={self.owner_id} "
+                    f"code={getattr(response, 'error_code', -1)} dur_ms={dur_ms:.0f}"
+                )
+                return
+            self.get_logger().info(
+                f"[RL] 退出已释放硬件锁 owner={self.owner_id} dur_ms={dur_ms:.0f}"
+            )
         except Exception as exc:
-            self.get_logger().warning(f"failed to release hardware lock on exit: {exc}")
+            self.get_logger().warning(f"[RL] 退出时释放硬件锁失败 owner={self.owner_id} err={exc}")
 
     def actuator_callback(self, msg):
         self._update_joint_state(msg.name, msg.position, msg.velocity)
@@ -736,14 +796,13 @@ class BxiExample(Node):
                 )
             except (TypeError, ValueError) as exc:
                 if not self._bad_joint_state_warned:
-                    self.get_logger().error(f"invalid named joint state: {exc}")
+                    self.get_logger().error(f"[RL] 关节状态消息非法 err={exc}")
                     self._bad_joint_state_warned = True
                 return
 
             if not self._joint_received:
                 self.get_logger().info(
-                    "ELF3 state layout initialized from message names: "
-                    f"{latest.layout.dof_num} joints"
+                    f"[RL] 已从消息初始化关节布局 joints={latest.layout.dof_num}"
                 )
             self._joint_received = True
             self._bad_joint_state_warned = False
@@ -770,7 +829,7 @@ class BxiExample(Node):
                 return
             self._motor_override.clear()
             if self._motor_override_last_names:
-                self.get_logger().info("motor override release requested")
+                self.get_logger().info("[RL] 收到电机覆写释放请求")
             self._motor_override_last_names = ()
             self._motor_override_last_error = ""
             return
@@ -779,8 +838,7 @@ class BxiExample(Node):
             if not self._joint_received:
                 if not self._motor_override_waiting_for_joints_warned:
                     self.get_logger().warning(
-                        "motor override ignored before the robot joint layout "
-                        "is initialized"
+                        "[RL] 关节布局未初始化，忽略电机覆写指令"
                     )
                     self._motor_override_waiting_for_joints_warned = True
                 return
@@ -809,8 +867,7 @@ class BxiExample(Node):
         self._motor_override_waiting_for_joints_warned = False
         if submitted_names != self._motor_override_last_names:
             self.get_logger().info(
-                "motor override active for joints: "
-                f"{submitted_names}"
+                f"[RL] 电机覆写已生效 joints={submitted_names}"
             )
             self._motor_override_last_names = submitted_names
 
@@ -818,7 +875,7 @@ class BxiExample(Node):
         if message == self._motor_override_last_error:
             return
         self._motor_override_last_error = message
-        self.get_logger().warning(f"invalid motor override: {message}")
+        self.get_logger().warning(f"[RL] 忽略非法电机覆写指令 detail={message}")
 
     def imu_callback(self, msg):
         if self.imu_required:
@@ -828,14 +885,10 @@ class BxiExample(Node):
                 now = time.monotonic()
                 if now >= self._next_imu_stamp_warning:
                     self._next_imu_stamp_warning = now + 5.0
+                    age_str = "n/a" if stamp_age_ms is None else f"{stamp_age_ms:.1f}"
                     self.get_logger().warning(
-                        "IMU ROS stamp diagnostic: status=%s transport_age=%s ms "
-                        "count=%d (observe only; device sample age unknown)"
-                        % (
-                            stamp_status,
-                            "n/a" if stamp_age_ms is None else f"{stamp_age_ms:.1f}",
-                            self._imu_stamp_warning_count,
-                        )
+                        f"[RL] IMU 时间戳异常 status={stamp_status} "
+                        f"transport_age_ms={age_str} count={self._imu_stamp_warning_count}"
                     )
         quat = msg.orientation
         avel = msg.angular_velocity
@@ -859,9 +912,7 @@ class BxiExample(Node):
                     self._next_imu_invalid_warning = now + 5.0
             if should_log:
                 self.get_logger().warning(
-                    "dropping invalid IMU frame: "
-                    f"quaternion_norm={quaternion_norm:.6f}, "
-                    f"count={invalid_count}"
+                    f"[RL] 丢弃异常 IMU 帧 quat_norm={quaternion_norm:.6f} count={invalid_count}"
                 )
             return
 
@@ -875,7 +926,15 @@ class BxiExample(Node):
             self._imu_last_received_at = time.monotonic()
         self._imu_diagnostics.accepted(lock_wait_ns)
         if first_frame:
-            self.get_logger().info(f"received first IMU frame on {self.topic_prefix}imu_data")
+            started_at = getattr(self, "_imu_startup_started_at", None)
+            wait_suffix = (
+                f" wait_ms={(time.monotonic() - started_at) * 1000.0:.0f}"
+                if started_at is not None
+                else ""
+            )
+            self.get_logger().info(
+                f"[RL] 收到首帧 IMU 数据 topic={self.topic_prefix}imu_data{wait_suffix}"
+            )
 
 
 def main(args=None):

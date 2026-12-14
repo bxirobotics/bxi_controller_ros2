@@ -925,22 +925,22 @@ def test_platform_runtime_public_lifecycle_cycles_snapshot_and_telemetry(
         assert rt.request_state("com.test.rt/fast", trigger="api") is True
 
         # Wait until scheduler completes a fast cycle (updating period_sec to 0.01)
-        # and maintenance emits at least one periodic statistics record after startup.
+        # and maintenance emits at least one periodic statistics record (DEBUG) after startup.
         rt_logger = root_logger.children["fw.runtime"]
-        initial_info_count = sum(1 for lvl, _ in rt_logger.records if lvl == "info")
+        initial_debug_count = sum(1 for lvl, _ in rt_logger.records if lvl == "debug")
         for _ in range(250):
-            info_count = sum(1 for lvl, _ in rt_logger.records if lvl == "info")
+            debug_count = sum(1 for lvl, _ in rt_logger.records if lvl == "debug")
             if (
                 rt.current_state_name == "com.test.rt/fast"
                 and abs(rt.period_sec - 0.01) < 1e-6
-                and info_count > initial_info_count
+                and debug_count > initial_debug_count
             ):
                 break
             Event().wait(0.01)
 
         assert rt.current_state_name == "com.test.rt/fast"
         assert rt.period_sec == pytest.approx(0.01)
-        assert sum(1 for lvl, _ in rt_logger.records if lvl == "info") > initial_info_count
+        assert sum(1 for lvl, _ in rt_logger.records if lvl == "debug") > initial_debug_count
 
         # Take a live public snapshot.
         snap = None
@@ -1077,26 +1077,26 @@ def test_platform_runtime_error_recovery_and_cleanup(
     rt.start()
     try:
         rt_logger = root_logger.children["fw.runtime"]
-        initial_info_count = sum(1 for lvl, _ in rt_logger.records if lvl == "info")
+        initial_debug_count = sum(1 for lvl, _ in rt_logger.records if lvl == "debug")
         for _ in range(150):
             has_maint_warn = any(
-                lvl == "warning" and "control maintenance failed" in msg
+                lvl == "warning" and "后台维护任务执行失败" in msg
                 for lvl, msg in rt_logger.records
             )
             has_stats_report = (
-                sum(1 for lvl, _ in rt_logger.records if lvl == "info")
-                > initial_info_count
+                sum(1 for lvl, _ in rt_logger.records if lvl == "debug")
+                > initial_debug_count
             )
             if has_maint_warn and has_stats_report:
                 break
             Event().wait(0.01)
         assert any(
-            lvl == "warning" and "control maintenance failed" in msg
+            lvl == "warning" and "后台维护任务执行失败" in msg
             for lvl, msg in rt_logger.records
         )
         assert (
-            sum(1 for lvl, _ in rt_logger.records if lvl == "info")
-            > initial_info_count
+            sum(1 for lvl, _ in rt_logger.records if lvl == "debug")
+            > initial_debug_count
         )
 
         # When maintenance window is always unavailable, snapshot() returns None.

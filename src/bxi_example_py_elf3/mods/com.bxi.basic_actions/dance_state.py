@@ -94,7 +94,7 @@ class DanceState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             return False
         self.playing = not self.playing
         self.logger.info(
-            "舞蹈参考已%s；策略传感器与动作历史继续更新"
-            % ("继续播放" if self.playing else "暂停，RGMT继续保持支撑")
+            f"[RL] 舞蹈参考状态切换 action={'resume' if self.playing else 'pause'} "
+            f"playing={str(self.playing).lower()}"
         )
         return True

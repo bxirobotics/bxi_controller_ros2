@@ -7,12 +7,14 @@ from dataclasses import dataclass
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 from pathlib import Path
 import tempfile
-import warnings
 
 from ..model import RknnArtifact
+
+_LOGGER = logging.getLogger("bxi.rknn_builder")
 
 
 RKNN_CONVERT_ENV = "BXI_RKNN_CONVERT_ON_LOAD"
@@ -610,11 +612,11 @@ def prepare_rknn_artifact(artifact: RknnArtifact) -> RknnPreparation:
                         target=settings.target,
                     )
 
-            warnings.warn(
-                f"converting ONNX to RKNN for {settings.target}; this can make "
-                f"startup significantly slower: {source} -> {destination}",
-                RuntimeWarning,
-                stacklevel=2,
+            _LOGGER.info(
+                "[RL] 开始将 ONNX 转换为 RKNN 模型 target=%s src=%s dst=%s",
+                settings.target,
+                source,
+                destination,
             )
             _convert(
                 source,
@@ -625,10 +627,10 @@ def prepare_rknn_artifact(artifact: RknnArtifact) -> RknnPreparation:
                 previous,
                 installed_version,
             )
-            warnings.warn(
-                f"RKNN conversion completed and cached: {destination}",
-                RuntimeWarning,
-                stacklevel=2,
+            _LOGGER.info(
+                "[RL] RKNN 模型转换完成并已缓存 target=%s dst=%s",
+                settings.target,
+                destination,
             )
             return RknnPreparation(
                 True,

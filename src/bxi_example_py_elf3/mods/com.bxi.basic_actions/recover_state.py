@@ -64,6 +64,11 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def on_enter(self, ctx: RobotControlContext) -> None:
         self.playing = True
         if not self.motion_selected:
+            pitch_deg = math.degrees(self._pitch_rad(ctx.current_quat_xyzw))
+            self.logger.warning(
+                f"[RL] 起身恢复姿态不满足条件，退回零力矩 "
+                f"pitch={pitch_deg:.1f} min_abs_pitch=45.0"
+            )
             ctx.request_state(
                 "com.bxi.basic_actions/zero_torque",
                 trigger="recover_pose_rejected",

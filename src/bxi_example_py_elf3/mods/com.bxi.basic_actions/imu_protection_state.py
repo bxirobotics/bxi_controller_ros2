@@ -35,8 +35,8 @@ class ImuProtectionState(
         frame.kd.fill(self._kd_value)
         self._frame = frame
         self.logger.error(
-            f"IMU protection active: holding current joint pose with "
-            f"kp={self._kp_value:.3f}, kd={self._kd_value:.3f}"
+            f"[RL] 已进入 IMU 保护态，保持当前关节位姿 "
+            f"kp={self._kp_value:.3f} kd={self._kd_value:.3f}"
         )
 
     def _current_frame(self, ctx: RobotControlContext) -> MotorFrame:

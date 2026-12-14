@@ -89,7 +89,7 @@ def test_runtime_outage_latches_but_expected_shutdown_does_not(demo_class):
         "com.bxi.basic_actions/imu_protection", trigger="imu_timeout", force=True
     )
     text = node.get_logger().error.call_args.args[0]
-    assert "no frame for 1.100s" in text and "imu_receive_diag=" in text
+    assert "gap=1.100s" in text and "imu_receive_diag=" in text
 
 
 def test_nan_frame_rejected_and_snapshot_keeps_coherent_frame(demo_class):

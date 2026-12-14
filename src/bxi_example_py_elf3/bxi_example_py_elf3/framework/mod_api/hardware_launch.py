@@ -1,5 +1,15 @@
+import logging
 import os
 from typing import Any
+
+
+def _get_launch_logger():
+    try:
+        from launch.logging import get_logger
+
+        return get_logger("bxi_hardware_config")
+    except Exception:
+        return logging.getLogger("bxi_hardware_config")
 
 
 DEFAULT_ROBOT_CONFIG_FILE = "/opt/bxi/robot_config.yaml"
@@ -77,17 +87,14 @@ def hardware_nodes_from_context(
     executable_path = os.path.join(package_prefix, "lib", package_name, package_name)
 
     imu_desc = (
-        "imu=enabled, imu_port=/dev/ttyIMU"
+        "imu=enabled imu_port=/dev/ttyIMU"
         if enable_imu
-        else f"imu=disabled, launch_external_imu={str(launch_external_imu).lower()}"
+        else f"imu=disabled launch_external_imu={str(launch_external_imu).lower()}"
     )
-    print(
-        "[bxi hardware config] "
-        f"package={package_name}, "
-        f"package_prefix={package_prefix}, "
-        f"executable={executable_path}, "
-        f"{imu_desc}, "
-        f"motor_disable=0x{hardware_config['hardware_config/motor_disable']:08X}, "
+    _get_launch_logger().info(
+        f"[RL] 硬件启动配置 package={package_name} prefix={package_prefix} "
+        f"executable={executable_path} {imu_desc} "
+        f"motor_disable=0x{hardware_config['hardware_config/motor_disable']:08X} "
         f"config_file={config_file or '<none>'}"
     )
 
@@ -122,8 +129,8 @@ def _load_robot_config(config_file: str) -> dict[str, Any]:
 
     path = os.path.expandvars(os.path.expanduser(config_file))
     if not os.path.exists(path):
-        print(
-            f"[bxi hardware config] {path} not found, using built-in defaults."
+        _get_launch_logger().warning(
+            f"[RL] 硬件配置文件不存在，回退内置默认配置 path={path}"
         )
         return {}
 
@@ -133,15 +140,14 @@ def _load_robot_config(config_file: str) -> dict[str, Any]:
         with open(path, "r", encoding="utf-8") as config:
             data = yaml.safe_load(config) or {}
     except Exception as exc:
-        print(
-            f"[bxi hardware config] cannot read {path}: {exc}; "
-            "using built-in defaults."
+        _get_launch_logger().warning(
+            f"[RL] 读取硬件配置文件失败，回退内置默认配置 path={path} err={exc}"
         )
         return {}
 
     if not isinstance(data, dict):
-        print(
-            f"[bxi hardware config] {path} root is not a map, using built-in defaults."
+        _get_launch_logger().warning(
+            f"[RL] 硬件配置文件根节点非映射，回退内置默认配置 path={path}"
         )
         return {}
     return data
@@ -154,9 +160,8 @@ def _resolve_enable_head(enable_head_arg: str, robot_config: dict[str, Any]) -> 
         return bool(configured) if configured is not None else False
     parsed = _parse_bool(mode)
     if parsed is None:
-        print(
-            f"[bxi hardware config] invalid enable_head={enable_head_arg!r}, "
-            "using auto."
+        _get_launch_logger().warning(
+            f"[RL] 启动参数非法，回退默认策略 param=enable_head value={enable_head_arg!r} fallback=auto"
         )
         configured = _head_enabled_from_config(robot_config)
         return bool(configured) if configured is not None else False
@@ -207,9 +212,9 @@ def _resolve_launch_external_imu(
         return True
     parsed = _parse_bool(mode)
     if parsed is None:
-        print(
-            f"[bxi hardware config] invalid launch_external_imu={launch_external_imu_arg!r}, "
-            "using true."
+        _get_launch_logger().warning(
+            f"[RL] 启动参数非法，回退默认值 param=launch_external_imu "
+            f"value={launch_external_imu_arg!r} fallback=true"
         )
         return True
     return parsed
@@ -223,9 +228,8 @@ def _resolve_enable_imu(enable_imu_arg: str, robot_config: dict[str, Any]) -> bo
 
     parsed = _parse_bool(mode)
     if parsed is None:
-        print(
-            f"[bxi hardware config] invalid enable_imu={enable_imu_arg!r}, "
-            "using true."
+        _get_launch_logger().warning(
+            f"[RL] 启动参数非法，回退默认值 param=enable_imu value={enable_imu_arg!r} fallback=true"
         )
         return True
     return parsed
@@ -280,8 +284,7 @@ def _parse_int(value: Any, default: int) -> int:
             return int(value.strip(), 0)
         return int(value)
     except (TypeError, ValueError):
-        print(
-            f"[bxi hardware config] invalid motor_disable={value!r}, "
-            f"using 0x{default:08X}."
+        _get_launch_logger().warning(
+            f"[RL] 硬件参数非法，回退默认值 param=motor_disable value={value!r} fallback=0x{default:08X}"
         )
         return default

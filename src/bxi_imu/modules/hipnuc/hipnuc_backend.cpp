@@ -61,7 +61,8 @@ bool HipnucBackend::open()
   }
   raw_ = hipnuc_raw_t{};
   opened_ = true;
-  RCLCPP_INFO(logger_, "opened %s IMU on %s at %d baud", name().c_str(), port_.c_str(), baudrate_);
+  RCLCPP_DEBUG(logger_, "[HW] 已打开 IMU 串口 driver=%s port=%s baud=%d",
+    name().c_str(), port_.c_str(), baudrate_);
   return true;
 }
 
@@ -89,14 +90,15 @@ bool HipnucBackend::read(ImuSample & sample)
   }
   if (poll_result < 0) {
     if (errno != EINTR && opened_) {
-      RCLCPP_ERROR(logger_, "poll(%s) failed: %s", port_.c_str(), std::strerror(errno));
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口轮询失败 driver=hipnuc port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
       opened_ = false;
     }
     return false;
   }
   if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) {
     if (opened_) {
-      RCLCPP_ERROR(logger_, "serial port %s is no longer readable", port_.c_str());
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口不可读 driver=hipnuc port=%s", port_.c_str());
     }
     opened_ = false;
     return false;
@@ -117,7 +119,7 @@ bool HipnucBackend::read(ImuSample & sample)
           static rclcpp::Clock steady_clock(RCL_STEADY_TIME);
           RCLCPP_WARN_THROTTLE(
             logger_, steady_clock, 5000,
-            "coalesced %zu HiPNUC IMU frames in one serial read cycle; using the newest",
+            "[HW] 单次读取合并多帧 IMU 数据，采用最新帧 driver=hipnuc frames=%zu",
             complete_frames);
         }
         return found;
@@ -125,12 +127,13 @@ bool HipnucBackend::read(ImuSample & sample)
       if (errno == EINTR) {
         continue;
       }
-      RCLCPP_ERROR(logger_, "read(%s) failed: %s", port_.c_str(), std::strerror(errno));
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口读取失败 driver=hipnuc port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
       opened_ = false;
       return false;
     }
     if (count == 0) {
-      RCLCPP_ERROR(logger_, "serial port %s returned EOF", port_.c_str());
+      RCLCPP_ERROR(logger_, "[HW] IMU 串口断开(EOF) driver=hipnuc port=%s", port_.c_str());
       opened_ = false;
       return false;
     }
@@ -146,11 +149,12 @@ bool HipnucBackend::read(ImuSample & sample)
     if (drained_bytes >= kMaxDrainBytes) {
       int queued_bytes = 0;
       if (ioctl(fd_, FIONREAD, &queued_bytes) != 0 || queued_bytes > 0) {
-        RCLCPP_ERROR(logger_,
-          "HiPNUC serial backlog exceeded %zu bytes; discarding queued IMU data",
+        RCLCPP_WARN(logger_,
+          "[HW] IMU 串口积压超限，丢弃旧数据 driver=hipnuc limit_bytes=%zu",
           kMaxDrainBytes);
         if (ioctl(fd_, TCIFLUSH, 0) != 0) {
-          RCLCPP_ERROR(logger_, "cannot flush stale HiPNUC data: %s", std::strerror(errno));
+          RCLCPP_ERROR(logger_, "[HW] 清空 IMU 串口缓存失败 driver=hipnuc err=%s",
+            std::strerror(errno));
           opened_ = false;
         }
         raw_ = hipnuc_raw_t{};
@@ -265,7 +269,12 @@ int HipnucBackend::open_serial_port()
 {
   const int serial = ::open(port_.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
   if (serial < 0) {
-    RCLCPP_ERROR(logger_, "cannot open %s: %s", port_.c_str(), std::strerror(errno));
+    if (errno == ENOENT) {
+      RCLCPP_DEBUG(logger_, "[HW] IMU 串口不存在 driver=hipnuc port=%s", port_.c_str());
+    } else {
+      RCLCPP_WARN(logger_, "[HW] 打开 IMU 串口失败 driver=hipnuc port=%s err=%s",
+        port_.c_str(), std::strerror(errno));
+    }
     return -1;
   }
 
@@ -273,8 +282,8 @@ int HipnucBackend::open_serial_port()
   // The launch owner selection disables hardware_elf3 before this process
   // starts; TIOCEXCL also protects against a second bxi_imu instance.
   if (ioctl(serial, TIOCEXCL) != 0) {
-    RCLCPP_ERROR(
-      logger_, "cannot exclusively claim %s: %s (another process may be using the IMU)",
+    RCLCPP_WARN(
+      logger_, "[HW] 无法独占占用 IMU 串口，可能被其他进程占用 driver=hipnuc port=%s err=%s",
       port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
@@ -282,7 +291,8 @@ int HipnucBackend::open_serial_port()
 
   struct termios2 settings {};
   if (ioctl(serial, TCGETS2, &settings) != 0) {
-    RCLCPP_ERROR(logger_, "TCGETS2(%s) failed: %s", port_.c_str(), std::strerror(errno));
+    RCLCPP_ERROR(logger_, "[HW] 读取 IMU 串口配置失败 driver=hipnuc port=%s err=%s",
+      port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
   }
@@ -299,7 +309,8 @@ int HipnucBackend::open_serial_port()
   settings.c_cc[VMIN] = 0;
 
   if (ioctl(serial, TCSETS2, &settings) != 0) {
-    RCLCPP_ERROR(logger_, "TCSETS2(%s) failed: %s", port_.c_str(), std::strerror(errno));
+    RCLCPP_ERROR(logger_, "[HW] 设置 IMU 串口参数失败 driver=hipnuc port=%s err=%s",
+      port_.c_str(), std::strerror(errno));
     ::close(serial);
     return -1;
   }

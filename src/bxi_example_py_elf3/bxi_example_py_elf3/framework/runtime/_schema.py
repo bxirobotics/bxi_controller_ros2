@@ -38,6 +38,11 @@ def log_at(logger: object | None, level: str, message: str) -> bool:
         return False
     # rclpy binds severity to the Python source line of the log call; keep each
     # severity on its own line rather than dispatching via one dynamic call.
+    if level == "debug":
+        if not hasattr(logger, "debug"):
+            return False
+        logger.debug(message)  # type: ignore[attr-defined]
+        return True
     if level == "info":
         logger.info(message)  # type: ignore[attr-defined]
         return True

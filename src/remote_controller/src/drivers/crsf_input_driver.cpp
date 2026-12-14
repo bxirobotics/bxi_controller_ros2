@@ -270,24 +270,24 @@ public:
         }
 
         if (!has_channels) {
-            log("CRSF debug: no CRC-correct RC channel frame received yet");
+            log(LogLevel::kDebug, "CRSF 调试状态，尚未收到有效帧 device=" + config_.name);
             return;
         }
 
         std::ostringstream stream;
-        stream << std::fixed << std::setprecision(3) << "CRSF channels:";
+        stream << std::fixed << std::setprecision(3)
+               << "CRSF 调试通道 device=" << config_.name;
         for (std::size_t index = 0; index < channels.size(); ++index) {
             stream << " ch" << (index + 1) << '=' << channels[index];
         }
-        stream << " | xbox_elrs:"
-               << " lx=" << normalize_quantized_axis(xbox_state.left_x, 31)
+        stream << " lx=" << normalize_quantized_axis(xbox_state.left_x, 31)
                << " ly=" << normalize_quantized_axis(xbox_state.left_y, 31)
                << " rx=" << normalize_quantized_axis(xbox_state.right_x, 31)
                << " ry=" << normalize_quantized_axis(xbox_state.right_y, 31)
                << " buttons=0x" << std::hex << std::setw(4) << std::setfill('0')
                << xbox_state.buttons << std::dec << std::setfill(' ')
                << " hat=" << static_cast<unsigned int>(xbox_state.hat);
-        log(stream.str());
+        log(LogLevel::kDebug, stream.str());
     }
 
     void start() override
@@ -564,7 +564,10 @@ private:
                     std::this_thread::sleep_for(kRetryInterval);
                     continue;
                 }
-                log("CRSF serial opened: " + config_.device);
+                log(
+                    LogLevel::kDebug,
+                    "已打开 CRSF 串口 device=" + config_.name +
+                    " path=" + config_.device + " baud=" + std::to_string(baud_rate_));
             }
 
             struct pollfd pfd {};
@@ -581,7 +584,10 @@ private:
                 if (errno == EINTR) {
                     continue;
                 }
-                log("CRSF serial poll failed: " + config_.name);
+                log(
+                    LogLevel::kError,
+                    "CRSF 串口轮询失败 device=" + config_.name +
+                    " path=" + config_.device + " errno=" + std::to_string(errno));
                 close_fd(active_fd_);
                 reader_open_ = false;
                 ready_ = false;
@@ -589,7 +595,9 @@ private:
             }
             if ((pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 ||
                 !read_available(active_fd_, active_parser_)) {
-                log("CRSF serial lost: " + config_.name);
+                log(
+                    LogLevel::kError,
+                    "CRSF 串口连接断开 device=" + config_.name + " path=" + config_.device);
                 close_fd(active_fd_);
                 reader_open_ = false;
                 ready_ = false;

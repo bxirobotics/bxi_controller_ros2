@@ -106,7 +106,7 @@ class RobotControlRuntime:
             fatal_callback=self._on_control_fatal,
             deadline_miss_callback=self._enqueue_deadline_miss,
         )
-        self._log("info", self.cpu_affinity_plan.describe())
+        self._log("debug", f"[RL] CPU 亲和性规划完成 detail={self.cpu_affinity_plan.describe()}")
         self.framework.log_startup()
 
     @property
@@ -188,7 +188,7 @@ class RobotControlRuntime:
             if first_error is None:
                 first_error = exc
             else:
-                self._log("warning", f"control framework cleanup also failed: {exc}")
+                self._log("warning", f"[RL] 清理控制框架失败 err={exc}")
         if first_error is not None:
             raise first_error
 
@@ -295,7 +295,7 @@ class RobotControlRuntime:
                     try:
                         self.framework.maintenance_update()
                     except Exception as exc:
-                        self._log("warning", f"control maintenance failed: {exc}")
+                        self._log("warning", f"[RL] 后台维护任务执行失败 err={exc}")
                     finally:
                         self._framework_lock.release()
 
@@ -335,35 +335,15 @@ class RobotControlRuntime:
         period_ms = float(summary["period_ms"])
         wake_events = int(summary["wake_events"])
         finish_events = int(summary["finish_events"])
-        finish_detail = (
-            f"，最大截止超限{summary['max_finish_late_ms']:.2f} ms"
-            if finish_events > 0
-            else ""
-        )
-        if wake_events == 0:
-            conclusion = (
-                "初步判定：周期执行超过截止时间，"
-                "调度唤醒延迟未超限；"
-            )
-        else:
-            conclusion = (
-                "初步判定：同时存在调度唤醒延迟和"
-                "周期完成截止超限；"
-            )
+        cause = "cycle_overrun" if wake_events == 0 else "wake_and_cycle_overrun"
         logged = self._log(
             "warning",
-            "控制周期时序异常："
-            f"当前状态={summary['state']}；"
-            f"本次汇总异常周期{summary['events']}次，其中"
-            f"调度唤醒延迟超限{wake_events}次，"
-            f"周期完成截止超限{finish_events}次；"
-            f"最大唤醒延迟{summary['max_wake_late_ms']:.2f} ms"
-            f"（允许偏差{tolerance_ms:.2f} ms），"
-            f"最大周期执行耗时{summary['max_cycle_ms']:.2f} ms"
-            f"（预算{budget_ms:.2f} ms，目标周期{period_ms:.2f} ms）"
-            f"{finish_detail}。"
-            f"{conclusion}"
-            f"启动以来累计异常{summary['latest_count']}次。",
+            f"[RL] 控制周期时序超限 state={summary['state']} events={summary['events']} "
+            f"wake_over={wake_events} finish_over={finish_events} "
+            f"max_wake_ms={summary['max_wake_late_ms']:.2f} tol_ms={tolerance_ms:.2f} "
+            f"max_cycle_ms={summary['max_cycle_ms']:.2f} budget_ms={budget_ms:.2f} "
+            f"period_ms={period_ms:.2f} max_finish_late_ms={summary['max_finish_late_ms']:.2f} "
+            f"cause={cause} total={summary['latest_count']}",
         )
         if logged:
             self._pending_deadline_summary = None
@@ -475,32 +455,21 @@ class RobotControlRuntime:
         cpu = self._cpu_usage.snapshot()
         if cpu.samples:
             cpu_detail = (
-                f"整机CPU占用率：最低{cpu.minimum:.2f}%，"
-                f"最高{cpu.maximum:.2f}%，平均{cpu.average:.2f}%"
-                f"（有效采样{cpu.samples}次，无效采样{cpu.unavailable_samples}次）。"
+                f"cpu_min={cpu.minimum:.1f}% cpu_max={cpu.maximum:.1f}% "
+                f"cpu_avg={cpu.average:.1f}% cpu_samples={cpu.samples}"
             )
         else:
-            cpu_detail = (
-                "整机CPU占用率：不可用"
-                f"（有效采样0次，无效采样{cpu.unavailable_samples}次）。"
-            )
+            cpu_detail = f"cpu=unavailable cpu_invalid={cpu.unavailable_samples}"
         message = (
-            "控制周期性能统计："
-            f"统计窗口内执行{cycles_since_report}个周期，"
-            f"当前状态={timing['state']}；"
-            f"时序异常{misses_since_report}次（占{miss_rate:.2f}%），"
-            f"计算预算超限{budget_overruns_since_report}次，"
-            f"跳过{skipped_since_report}个周期。"
-            f"P99唤醒延迟{wake['p99']:.2f} ms，"
-            f"P99周期执行耗时{cycle['p99']:.2f} ms，"
-            f"P99周期间隔{interval['p99']:.2f} ms；"
-            f"最大周期执行耗时{cycle['max']:.2f} ms，"
-            f"最大周期间隔{interval['max']:.2f} ms。"
-            f"目标周期{period_ms:.2f} ms，计算预算{budget_ms:.2f} ms；"
-            f"启动以来累计异常{total_misses}次。"
-            f"{cpu_detail}"
+            f"[RL] 控制周期性能统计 state={timing['state']} cycles={cycles_since_report} "
+            f"misses={misses_since_report} miss_rate={miss_rate:.2f}% "
+            f"budget_over={budget_overruns_since_report} skipped={skipped_since_report} "
+            f"p99_wake_ms={wake['p99']:.2f} p99_cycle_ms={cycle['p99']:.2f} "
+            f"max_cycle_ms={cycle['max']:.2f} p99_interval_ms={interval['p99']:.2f} "
+            f"max_interval_ms={interval['max']:.2f} period_ms={period_ms:.2f} "
+            f"budget_ms={budget_ms:.2f} total_misses={total_misses} {cpu_detail}"
         )
-        logged = self._log("info", message)
+        logged = self._log("debug", message)
         if logged:
             self._cpu_usage.snapshot(reset_window=True)
             self._last_reported_total_cycles = total_cycles
