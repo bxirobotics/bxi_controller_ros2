@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <sstream>
 #include <set>
@@ -99,6 +98,7 @@ void InputMapper::set_debug_enabled(bool enabled)
 {
     debug_enabled_ = enabled;
     debug_messages_.clear();
+    std::fill(last_logged_output_slots_, last_logged_output_slots_ + kButtonSlotCount + 1, 0);
     if (!debug_enabled_) {
         return;
     }
@@ -295,6 +295,10 @@ std::vector<std::string> InputMapper::refresh_bindings(bool emit_edges)
 
 void InputMapper::log_button_output_changes()
 {
+    if (!debug_enabled_) {
+        return;
+    }
+
     bool changed = false;
     for (int slot = 1; slot <= kButtonSlotCount; ++slot) {
         const int value = edge_pulse_slots_[slot] != 0 ? edge_pulse_slots_[slot] : output_slots_[slot];
@@ -307,19 +311,18 @@ void InputMapper::log_button_output_changes()
         return;
     }
 
-    std::string line = "remote btn changed:";
+    std::string line = "遥控按键输出变更";
     for (int slot = 1; slot <= kButtonSlotCount; ++slot) {
         const int value = edge_pulse_slots_[slot] != 0 ? edge_pulse_slots_[slot] : output_slots_[slot];
         if (value == last_logged_output_slots_[slot]) {
             continue;
         }
         line += " btn_" + std::to_string(slot) +
-                ": " + std::to_string(last_logged_output_slots_[slot]) +
+                "=" + std::to_string(last_logged_output_slots_[slot]) +
                 "->" + std::to_string(value);
         last_logged_output_slots_[slot] = value;
     }
-    std::cout << line << '\n';
-    std::cout.flush();
+    debug_messages_.push_back(std::move(line));
 }
 
 void InputMapper::compile_control_order()
@@ -616,7 +619,7 @@ void InputMapper::record_debug_trace(const std::string &control, ControlValue &v
 {
     const auto previous = controls_.find(control);
     if (previous == controls_.end() || previous->second.debug_trace != value.debug_trace) {
-        debug_messages_.push_back("control debug: " + value.debug_trace);
+        debug_messages_.push_back("控制规则调试 " + value.debug_trace);
     }
 }
 

@@ -118,7 +118,11 @@ class RobotControlFramework:
             for mod in (*runtime.mods, *runtime.unavailable_mods):
                 mod_logger = loggers.mod(mod.id)
                 for warning in mod.warnings:
-                    mod_logger.warning(warning)
+                    mod_logger.warning(
+                        warning
+                        if warning.startswith("[RL] ")
+                        else f"[RL] Mod 依赖告警 mod={mod.id} detail={warning}"
+                    )
 
             states = build_robot_states(self.config, runtime.state_factories)
             self.robot_states = states

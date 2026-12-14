@@ -548,7 +548,7 @@ sys.exit(7)
         assert "stopped because dependency 'acme.test/upstream' faulted" in str(
             snaps["acme.test/downstream"]["error"]
         )
-        assert any("restarted Mod node" in msg for _, lvl, msg in logs if lvl == "info")
+        assert any("Mod 节点已重启" in msg for _, lvl, msg in logs if lvl == "info")
     finally:
         mgr.close()
 
@@ -721,7 +721,7 @@ def test_in_process_nodes_executor_and_sync_async_state_lifecycle(
             timeout=2.0,
             on_tick=mgr.poll,
         )
-        assert any("failed to destroy Mod node" in msg for _, lvl, msg in logs if lvl == "warning")
+        assert any("销毁 Mod 节点失败" in msg for _, lvl, msg in logs if lvl == "warning")
 
         # Async state preparation: s3 (unavailable -> failed), s_none (no nodes -> ready), s2 (loading -> ready)
         assert mgr.request_prepare_state("acme.test/s3") == "failed"
@@ -825,7 +825,7 @@ def test_in_process_errors_executor_rollback_and_factory_failures(
         exec_bad_rm = _DummyExecutor(fail_remove=True)
         mgr3.attach_executor(exec_bad_rm)
         mgr3.detach_executor()
-        assert any("failed to detach Mod node" in msg for _, lvl, msg in logs if lvl == "warning")
+        assert any("从执行器分离 Mod 节点失败" in msg for _, lvl, msg in logs if lvl == "warning")
     finally:
         mgr3.close()
 
@@ -1271,7 +1271,7 @@ def test_executor_start_rollback_remove_warning_and_restarting_dependency(
         mgr.attach_executor(rm_fail_exec)
         mgr.prepare_state("acme.test/s1")
         mgr.cancel_prepared_state("acme.test/s1")
-        assert any("failed to remove Mod node" in msg for _, lvl, msg in logs if lvl == "warning")
+        assert any("从执行器移除 Mod 节点失败" in msg for _, lvl, msg in logs if lvl == "warning")
 
         # 3) state_preparation_status when state nodes are not running reports failed
         status_s1, err_s1 = mgr.state_preparation_status("acme.test/s1")

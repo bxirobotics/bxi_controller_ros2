@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import gc
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sys
@@ -131,6 +132,11 @@ class RobotControlRuntime:
 
         self._stop_event.clear()
         self._cpu_usage = SystemCpuUsage()  # Exclude stopped time on restart.
+        # Freeze long-lived startup objects (ROS2/numpy/models/mods) out of
+        # Gen-2 GC traversal to eliminate ~20ms periodic stop-the-world pauses.
+        gc.collect()
+        if hasattr(gc, "freeze"):
+            gc.freeze()
         original_interval = sys.getswitchinterval()
         self._original_python_switch_interval = original_interval
         sys.setswitchinterval(self.config.python_switch_interval_sec)
@@ -189,6 +195,9 @@ class RobotControlRuntime:
                 first_error = exc
             else:
                 self._log("warning", f"[RL] 清理控制框架失败 err={exc}")
+        finally:
+            if hasattr(gc, "unfreeze"):
+                gc.unfreeze()
         if first_error is not None:
             raise first_error
 

@@ -166,8 +166,8 @@ class RobotControlState(StateBehavior[RobotControlContext], ABC):
         if not isinstance(profile, Mapping):
             if not self._missing_speed_profile_warned:
                 message = (
-                    f"state '{self.name}' references unknown speed_profile "
-                    f"'{profile_name}'"
+                    f"[RL] 状态引用了未知速度配置 state={self.name} "
+                    f"speed_profile={profile_name}"
                 )
                 self.logger.warning(message)
                 self._missing_speed_profile_warned = True

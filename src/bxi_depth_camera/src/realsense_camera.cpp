@@ -216,6 +216,21 @@ public:
         stop();
     }
 
+    std::string stream_summary() const override
+    {
+        std::string summary;
+        if (!depth_stream_spec_.empty()) {
+            summary += "depth=" + depth_stream_spec_;
+        }
+        if (!color_stream_spec_.empty()) {
+            if (!summary.empty()) {
+                summary += " ";
+            }
+            summary += "color=" + color_stream_spec_;
+        }
+        return summary;
+    }
+
     void stop() noexcept override
     {
         if (local_stopped_.exchange(true)) {
@@ -343,14 +358,22 @@ private:
             if (auto profile = choose_video_profile(available, stream, index,
                                                     format, req_profile,
                                                     &fell_back)) {
+                const auto v = profile->as<rs2::video_stream_profile>();
+                const std::string actual = std::to_string(v.width()) + "x" +
+                                           std::to_string(v.height()) + "@" +
+                                           std::to_string(profile->fps());
+                if (stream == RS2_STREAM_DEPTH) {
+                    depth_stream_spec_ = actual;
+                } else if (stream == RS2_STREAM_COLOR) {
+                    color_stream_spec_ = actual;
+                }
                 if (fell_back) {
-                    const auto v = profile->as<rs2::video_stream_profile>();
                     RCLCPP_WARN(
                         node_.get_logger(),
-                        "RealSense %s does not provide requested %s; falling back to %dx%dx%d",
+                        "[RL] RealSense 不支持请求流规格，已回退最接近档位 serial=%s req=%s actual=%s",
                         descriptor_.serial.c_str(),
                         video_profile_name(stream, index, format, req_profile).c_str(),
-                        v.width(), v.height(), profile->fps());
+                        actual.c_str());
                 }
                 wanted.push_back(*profile);
                 found = true;
@@ -451,9 +474,6 @@ private:
             stop_sensors();
             throw;
         }
-
-        RCLCPP_INFO(node_.get_logger(), "started RealSense %s serial=%s",
-                    descriptor_.name.c_str(), descriptor_.serial.c_str());
     }
 
     void stop_sensors() noexcept
@@ -465,8 +485,10 @@ private:
                     it->sensor.stop();
                 } catch (const std::exception &error) {
                     warn_throttled("realsense-stop-" + it->name,
-                                   "cannot stop " + it->name + ": " +
-                                       error.what());
+                                   "停止 RealSense 传感器失败 serial=" +
+                                       descriptor_.serial +
+                                       " sensor=" + it->name +
+                                       " err=" + error.what());
                 }
                 it->started = false;
             }
@@ -475,8 +497,10 @@ private:
                     it->sensor.close();
                 } catch (const std::exception &error) {
                     warn_throttled("realsense-close-" + it->name,
-                                   "cannot close " + it->name + ": " +
-                                       error.what());
+                                   "关闭 RealSense 传感器失败 serial=" +
+                                       descriptor_.serial +
+                                       " sensor=" + it->name +
+                                       " err=" + error.what());
                 }
                 it->opened = false;
             }
@@ -501,8 +525,9 @@ private:
             warn_throttled(
                 "realsense-option-unsupported-" + scope + "-" +
                     std::to_string(static_cast<int>(option)),
-                "RealSense " + descriptor_.serial + " " + scope +
-                    " does not support option " + rs2_option_to_string(option));
+                "RealSense 传感器不支持选项 serial=" + descriptor_.serial +
+                    " scope=" + scope +
+                    " option=" + rs2_option_to_string(option));
             return;
         }
         const auto range = sensor.get_option_range(option);
@@ -512,8 +537,9 @@ private:
             warn_throttled(
                 "realsense-option-clamped-" + scope + "-" +
                     std::to_string(static_cast<int>(option)),
-                "RealSense " + descriptor_.serial + " " + scope + " option " +
-                    rs2_option_to_string(option) + " clamped to supported range");
+                "RealSense 选项值越界已限幅 serial=" + descriptor_.serial +
+                    " scope=" + scope +
+                    " option=" + rs2_option_to_string(option));
         }
     }
 
@@ -548,30 +574,13 @@ private:
         rs2::roi_sensor roi_sensor(sensor);
         if (!roi_sensor) {
             warn_throttled("realsense-roi-unsupported-" + scope,
-                           "RealSense " + descriptor_.serial + " " + scope +
-                               " does not support auto-exposure ROI");
+                           "RealSense 传感器不支持自动曝光 ROI serial=" +
+                               descriptor_.serial + " scope=" + scope);
             return;
         }
         roi_sensor.set_region_of_interest(rs2::region_of_interest{
             config_.auto_exposure_roi_left, config_.auto_exposure_roi_top,
             config_.auto_exposure_roi_right, config_.auto_exposure_roi_bottom });
-    }
-
-    void log_supported_options(rs2::sensor sensor, const std::string &scope) const
-    {
-        std::ostringstream out;
-        bool first = true;
-        for (const auto option : sensor.get_supported_options()) {
-            if (!first) {
-                out << ", ";
-            }
-            first = false;
-            out << rs2_option_to_string(option);
-        }
-        RCLCPP_DEBUG(node_.get_logger(),
-                     "RealSense %s %s supported SDK options: %s",
-                     descriptor_.serial.c_str(), scope.c_str(),
-                     out.str().c_str());
     }
 
     void configure_device(const rs2::device &device)
@@ -580,9 +589,6 @@ private:
             try {
                 const bool is_color = sensor_has_stream(sensor, RS2_STREAM_COLOR);
                 const bool is_depth = sensor_has_stream(sensor, RS2_STREAM_DEPTH);
-                const std::string scope =
-                    is_color ? "color" : (is_depth ? "depth" : "sensor");
-                log_supported_options(sensor, scope);
                 if (sensor.supports(RS2_OPTION_EMITTER_ENABLED)) {
                     sensor.set_option(RS2_OPTION_EMITTER_ENABLED, 1.0F);
                 }
@@ -612,8 +618,8 @@ private:
                 }
             } catch (const std::exception &error) {
                 warn_throttled("realsense-options",
-                               "cannot configure RealSense " +
-                                   descriptor_.serial + ": " + error.what());
+                               "配置 RealSense 相机参数失败 serial=" +
+                                   descriptor_.serial + " err=" + error.what());
             }
         }
     }
@@ -685,8 +691,8 @@ private:
             }
         } catch (const std::exception &error) {
             error_throttled("realsense-callback",
-                            "RealSense " + descriptor_.serial +
-                                " callback failed: " + error.what());
+                            "RealSense 帧回调处理失败 serial=" +
+                                descriptor_.serial + " err=" + error.what());
         }
     }
 
@@ -861,8 +867,8 @@ private:
                               color_frame_id(), CV_8UC3);
             } catch (const std::exception &error) {
                 error_throttled("realsense-color",
-                                "RealSense " + descriptor_.serial +
-                                    " color frame failed: " + error.what());
+                                "RealSense 彩色帧发布失败 serial=" +
+                                    descriptor_.serial + " err=" + error.what());
             }
         }
     }
@@ -899,8 +905,8 @@ private:
                 publish_frameset(pending->frameset, pending->stamp);
             } catch (const std::exception &error) {
                 error_throttled("realsense-frameset",
-                                "RealSense " + descriptor_.serial +
-                                    " frame failed: " + error.what());
+                                "RealSense 帧集合处理发布失败 serial=" +
+                                    descriptor_.serial + " err=" + error.what());
             }
         }
     }
@@ -1155,6 +1161,8 @@ private:
 
     rs2::context context_;
     rs2::device device_;
+    std::string depth_stream_spec_;
+    std::string color_stream_spec_;
     std::vector<ActiveSensor> active_sensors_;
     rs2::syncer syncer_{ 1 };
     rs2::align align_to_color_;

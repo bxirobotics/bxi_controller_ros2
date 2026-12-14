@@ -13,9 +13,18 @@
 
 ## 独占式硬件 `robot_reset` 客户端约束
 
-- RL 控制器启动时必须生成进程级唯一 `owner_id`（如 `<hostname>:<node>:<pid>:<rand>`），在调用 `/hardware/robot_reset` 与发布每一帧 `/hardware/actuators_cmds` 时携带；`reset_step=1` 客户端等待超时须 ≥ `10.0s`（兼容常驻 `hardware_elf3` 拉起 `hardware_elf3_worker` 子进程与原版 3s 上电探活）。
+- RL 控制器启动时必须生成进程级唯一 `owner_id`（如 `<hostname>:<node>:<pid>:<rand>`），在调用 `/hardware/robot_reset` 与发布每一帧 `/hardware/actuators_cmds` 时携带；`reset_step=1` 客户端等待超时须 ≥ `10.0s`（兼容常驻 `hardware_elf3` 原版 3s 上电探活）。
 - 必须同步检查 `RobotReset` 响应的 `is_success`：遇 `ERROR_LOCKED_BY_OTHER`（已有其他控制器持锁）时立即打印 `active_owner_id` 并安全退出，禁止绕过或强抢。
 - 控制器正常退出或收到 `SIGINT`/`SIGTERM` 时，应尽量发送 `reset_step=0`（附带自身 `owner_id`）显式释放硬件锁。
+
+## 实时核绑定与 C++ 零 GIL 加速规范
+
+- **C++ 零 GIL 胶水层 `bxi_elf3_fast_io`**：通过 `/etc/bxi/rt_pinning.env` 启用 `BXI_FAST_IO=1`、`BXI_FAST_IO_CPU=3`；由独立 C++ 线程承接 1 kHz `/hardware/actuator_states`（含实测力矩 `effort` 全量快照）与 500 Hz `/hardware/imu_data`，彻底消除 Python 高频 GIL 争抢；`com.bxi.offline_tracking` 等录制模块必须复用共享 `ros_node._fast_io`，禁止在 Python 中重复订阅 1 kHz/500 Hz 话题。
+- **确定性核绑定与防 GIL 优先级反转**：
+  - `ros_elf_launch.service` 默认配置 `CPUAffinity=0 1`，防止手柄与非实时杂活漂移到 `CPU 2`（`bxi-pci-io`）；
+  - `elf3_state_machine.yaml` 将 50 Hz RL 主循环 `bxi-control` 固定于大核 Cluster 1 **`cpu_affinity: [4, 5]`、`realtime_priority: 90`**（配合 `BXI_ONNX_INTRA_OP_THREADS=1` 或 RKNN NPU）；
+  - `framework/platform/cpu_affinity.py` 按 `/sys/devices/system/cpu/online` 校验显式实时核以兼容父服务 `CPUAffinity=0 1`，并通过 **`BXI_EXAMPLE_BG_CPU=6`** 将 `bxi_example` 自身的非实时 Python/DDS 后台基线迁至大核 `CPU 6`（远离 `CPU 0–1` 的 `bxi-voice` 与网关突发，彻底消除 GIL 优先级反转）。
+- **视觉行走按需压缩深度**：`com.bxi.normal_depth` 硬件默认按需订阅 `/hardware/waist_depth_camera/depth/image_rect_raw/compressedDepth`（C++ `_rvl_decode.so` 释放 GIL 解码），仅切入视觉行走时建订、切出立即退订。
 
 ## 统一日志规范
 

@@ -802,8 +802,9 @@ void CameraWorker::run_pointcloud_worker()
             task();
         } catch (const std::exception &error) {
             error_throttled("pointcloud",
-                            descriptor_.backend + " " + descriptor_.serial +
-                                " point cloud failed: " + error.what());
+                            "深度相机点云生成失败 backend=" + descriptor_.backend +
+                                " serial=" + descriptor_.serial +
+                                " err=" + error.what());
         }
     }
 }
@@ -825,28 +826,42 @@ void CameraWorker::warn_throttled(const std::string &key,
                                   const std::string &message) const
 {
     const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(log_mutex_);
-    const auto found = log_times_.find(key);
-    if (found != log_times_.end() &&
-        now - found->second < std::chrono::seconds(5)) {
-        return;
+    std::uint64_t suppressed = 0;
+    {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        auto &state = log_times_[key];
+        if (state.last_time != std::chrono::steady_clock::time_point{} &&
+            now - state.last_time < std::chrono::seconds(5)) {
+            ++state.suppressed;
+            return;
+        }
+        suppressed = state.suppressed;
+        state.suppressed = 0;
+        state.last_time = now;
     }
-    log_times_[key] = now;
-    RCLCPP_WARN(node_.get_logger(), "%s", message.c_str());
+    RCLCPP_WARN(node_.get_logger(), "[RL] %s suppressed=%llu",
+                message.c_str(), static_cast<unsigned long long>(suppressed));
 }
 
 void CameraWorker::error_throttled(const std::string &key,
                                    const std::string &message) const
 {
     const auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(log_mutex_);
-    const auto found = log_times_.find(key);
-    if (found != log_times_.end() &&
-        now - found->second < std::chrono::seconds(5)) {
-        return;
+    std::uint64_t suppressed = 0;
+    {
+        std::lock_guard<std::mutex> lock(log_mutex_);
+        auto &state = log_times_[key];
+        if (state.last_time != std::chrono::steady_clock::time_point{} &&
+            now - state.last_time < std::chrono::seconds(5)) {
+            ++state.suppressed;
+            return;
+        }
+        suppressed = state.suppressed;
+        state.suppressed = 0;
+        state.last_time = now;
     }
-    log_times_[key] = now;
-    RCLCPP_ERROR(node_.get_logger(), "%s", message.c_str());
+    RCLCPP_ERROR(node_.get_logger(), "[RL] %s suppressed=%llu",
+                 message.c_str(), static_cast<unsigned long long>(suppressed));
 }
 
 } // namespace bxi_depth_camera

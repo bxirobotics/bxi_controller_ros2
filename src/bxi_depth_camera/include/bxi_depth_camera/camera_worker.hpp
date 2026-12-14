@@ -151,9 +151,13 @@ private:
     std::chrono::steady_clock::time_point last_pointcloud_{};
     std::atomic<bool> stopped_{ false };
 
+    struct ThrottledLogState {
+        std::chrono::steady_clock::time_point last_time{};
+        std::uint64_t suppressed{ 0 };
+    };
+
     mutable std::mutex log_mutex_;
-    mutable std::map<std::string, std::chrono::steady_clock::time_point>
-        log_times_;
+    mutable std::map<std::string, ThrottledLogState> log_times_;
     std::mutex rectification_mutex_;
     std::map<std::string, RectificationMaps> rectification_maps_;
 

@@ -162,7 +162,7 @@ CameraManager::CameraManager(const rclcpp::NodeOptions &options)
                                std::bind(&CameraManager::reconcile, this));
     RCLCPP_INFO(
         get_logger(),
-        "camera SDK providers: RealSense:librealsense2, Orbbec:OrbbecSDK_v2 2.9.3");
+        "[RL] 深度相机管理器启动完成 providers=RealSense:librealsense2,Orbbec:OrbbecSDK_v2_2.9.3");
 }
 
 CameraManager::~CameraManager()
@@ -417,16 +417,18 @@ std::vector<DeviceDescriptor> CameraManager::discover(bool refresh_realsense,
         try {
             realsense_devices_ = discover_realsense();
         } catch (const std::exception &error) {
-            RCLCPP_WARN(get_logger(), "RealSense discovery failed: %s",
-                        error.what());
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), steady_clock_, 5000,
+                "[RL] 深度相机枚举失败 backend=realsense err=%s", error.what());
         }
     }
     if (refresh_orbbec) {
         try {
             orbbec_devices_ = discover_orbbec();
         } catch (const std::exception &error) {
-            RCLCPP_WARN(get_logger(), "Orbbec discovery failed: %s",
-                        error.what());
+            RCLCPP_WARN_THROTTLE(
+                get_logger(), steady_clock_, 5000,
+                "[RL] 深度相机枚举失败 backend=orbbec err=%s", error.what());
         }
     }
     std::vector<DeviceDescriptor> descriptors = realsense_devices_;
@@ -450,7 +452,7 @@ void CameraManager::reconcile()
             }
         }
         for (const auto &key : removals) {
-            remove_camera(key, "configuration changed");
+            remove_camera(key, "config_changed");
         }
         for (auto it = failures_.begin(); it != failures_.end();) {
             if (pending_restarts_.count("*") || pending_restarts_.count(it->second.logical_name)) {
@@ -477,9 +479,10 @@ void CameraManager::reconcile()
             refresh_realsense = true;
         }
     } catch (const std::exception &error) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 30000,
-                             "RealSense device-event setup failed: %s",
-                             error.what());
+        RCLCPP_WARN_THROTTLE(
+            get_logger(), steady_clock_, 30000,
+            "[RL] 深度相机热插拔监听初始化失败 backend=realsense err=%s",
+            error.what());
     }
     try {
         orbbec_generation = orbbec_device_generation();
@@ -489,9 +492,10 @@ void CameraManager::reconcile()
             refresh_orbbec = true;
         }
     } catch (const std::exception &error) {
-        RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 30000,
-                             "Orbbec device-event setup failed: %s",
-                             error.what());
+        RCLCPP_WARN_THROTTLE(
+            get_logger(), steady_clock_, 30000,
+            "[RL] 深度相机热插拔监听初始化失败 backend=orbbec err=%s",
+            error.what());
     }
 
     // Stream freshness is a backend-neutral safety net for a missed vendor
@@ -512,8 +516,8 @@ void CameraManager::reconcile()
     }
     for (const auto &key : stale_workers) {
         const auto descriptor = workers_.at(key)->descriptor();
-        remove_camera(key, "stream timed out");
-        record_failure(descriptor, "stream timed out");
+        remove_camera(key, "stream_timeout");
+        record_failure(descriptor, "stream_timeout");
     }
     if (!stale_workers.empty()) {
         next_discovery_ = std::chrono::steady_clock::time_point::min();
@@ -549,8 +553,9 @@ void CameraManager::reconcile()
         const auto logical = logical_name_for(descriptor.serial);
         const auto owner = topic_owners.find(logical);
         if (owner != topic_owners.end() && owner->second != descriptor.key()) {
-            RCLCPP_ERROR(get_logger(), "camera topic prefix collision for %s",
-                         logical.c_str());
+            RCLCPP_ERROR_THROTTLE(
+                get_logger(), steady_clock_, 5000,
+                "[RL] 深度相机话题前缀冲突 logical=%s", logical.c_str());
             continue;
         }
         topic_owners[logical] = descriptor.key();
@@ -564,7 +569,7 @@ void CameraManager::reconcile()
             removals.emplace_back(entry.first, "disconnected");
         } else if (entry.second->logical_name() !=
                    logical_name_for(found->second.serial)) {
-            removals.emplace_back(entry.first, "logical name changed");
+            removals.emplace_back(entry.first, "logical_name_changed");
             failures_.erase(entry.first);
         }
     }
@@ -600,12 +605,27 @@ void CameraManager::start_camera(const DeviceDescriptor &descriptor)
             descriptor.backend == "realsense" ?
                 make_realsense_camera(*this, descriptor, logical, config) :
                 make_orbbec_camera(*this, descriptor, logical, config);
+        const std::string streams = worker->stream_summary();
+        const std::string stream_part = streams.empty() ? "" : (" " + streams);
+        const auto failed_it = failures_.find(descriptor.key());
         workers_[descriptor.key()] = std::move(worker);
-        RCLCPP_INFO(
-            get_logger(),
-            "camera online: backend=%s, serial=%s, logical_name=%s, topics=/%s/%s",
-            descriptor.backend.c_str(), descriptor.serial.c_str(),
-            logical.c_str(), config.camera_namespace.c_str(), logical.c_str());
+        if (failed_it != failures_.end()) {
+            RCLCPP_INFO(
+                get_logger(),
+                "[RL] 深度相机恢复上线 backend=%s device=%s serial=%s logical=%s topics=/%s/%s%s retries=%u",
+                descriptor.backend.c_str(), descriptor.name.c_str(),
+                descriptor.serial.c_str(), logical.c_str(),
+                config.camera_namespace.c_str(), logical.c_str(),
+                stream_part.c_str(), failed_it->second.retry.scheduled);
+        } else {
+            RCLCPP_INFO(
+                get_logger(),
+                "[RL] 深度相机上线 backend=%s device=%s serial=%s logical=%s topics=/%s/%s%s",
+                descriptor.backend.c_str(), descriptor.name.c_str(),
+                descriptor.serial.c_str(), logical.c_str(),
+                config.camera_namespace.c_str(), logical.c_str(),
+                stream_part.c_str());
+        }
     } catch (const std::exception &error) {
         record_failure(descriptor, error.what());
     }
@@ -619,13 +639,18 @@ void CameraManager::record_failure(const DeviceDescriptor &descriptor,
     const auto delay = failure.retry.schedule(
         CameraRetry::Clock::now(), positive(get_parameter("retry_interval_sec")));
     if (delay) {
-        RCLCPP_WARN(get_logger(), "%s camera %s: %s; retry %u/%u in %.2f s",
-                    descriptor.backend.c_str(), descriptor.serial.c_str(), reason.c_str(),
-                    failure.retry.scheduled, CameraRetry::max_retries, *delay);
+        RCLCPP_WARN(
+            get_logger(),
+            "[RL] 深度相机启动或运行失败，等待重试 backend=%s serial=%s retry=%u/%u delay_s=%.2f reason=%s",
+            descriptor.backend.c_str(), descriptor.serial.c_str(),
+            failure.retry.scheduled, CameraRetry::max_retries, *delay,
+            reason.c_str());
     } else {
-        RCLCPP_ERROR(get_logger(), "%s camera %s: %s; all %u retries exhausted",
-                     descriptor.backend.c_str(), descriptor.serial.c_str(), reason.c_str(),
-                     CameraRetry::max_retries);
+        RCLCPP_ERROR(
+            get_logger(),
+            "[RL] 深度相机重试耗尽，停止重试 backend=%s serial=%s retries=%u reason=%s",
+            descriptor.backend.c_str(), descriptor.serial.c_str(),
+            CameraRetry::max_retries, reason.c_str());
     }
 }
 
@@ -637,13 +662,15 @@ void CameraManager::remove_camera(const std::string &key,
         return;
     }
     const auto descriptor = found->second->descriptor();
+    const auto logical = found->second->logical_name();
     found->second->stop();
     workers_.erase(found);
     if (rclcpp::ok()) {
-        RCLCPP_WARN(get_logger(),
-                    "camera offline: backend=%s, serial=%s, reason=%s",
-                    descriptor.backend.c_str(), descriptor.serial.c_str(),
-                    reason.c_str());
+        RCLCPP_WARN(
+            get_logger(),
+            "[RL] 深度相机离线 backend=%s serial=%s logical=%s reason=%s",
+            descriptor.backend.c_str(), descriptor.serial.c_str(),
+            logical.c_str(), reason.c_str());
     }
 }
 

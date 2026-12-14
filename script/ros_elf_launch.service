@@ -10,6 +10,7 @@ TimeoutStopSec=15s
 SendSIGKILL=yes
 User=root
 EnvironmentFile=-/etc/bxi/dds.env
+CPUAffinity=0 1
 ExecStart=/opt/bxi/bxi_rl_controller_ros2_example/script/ros_elf_launch_start.sh
 Restart=on-failure
 RestartSec=3

@@ -37,7 +37,7 @@ class RemotePyTestNode(Node):
         msg.vel_des.x = self.vel_forward if self.dir == 1 else self.vel_back
         self.dir *= -1
         self.joy_pub.publish(msg)
-        self.get_logger().info(f"vel_des.x={msg.vel_des.x:.2f}")
+        self.get_logger().info(f"[RL] 发送测试速度指令 vel_des_x={msg.vel_des.x:.2f}")
 
     def publish_zero(self):
         if not self.context.ok():

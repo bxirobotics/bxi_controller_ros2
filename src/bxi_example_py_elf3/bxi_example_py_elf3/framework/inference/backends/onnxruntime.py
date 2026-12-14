@@ -122,7 +122,7 @@ class OnnxBackend(InferenceBackend):
                 import logging
 
                 logging.getLogger(__name__).warning(
-                    "ONNX IO binding unavailable for %s (%s); falling back to session.run",
+                    "[RL] ONNX IO 绑定不可用，回退 session.run artifact=%s err=%s",
                     self._artifact_path,
                     exc,
                 )

@@ -139,6 +139,25 @@ public:
         stop();
     }
 
+    std::string stream_summary() const override
+    {
+        std::string summary;
+        if (depth_profile_) {
+            summary += "depth=" + std::to_string(depth_profile_->getWidth()) +
+                       "x" + std::to_string(depth_profile_->getHeight()) + "@" +
+                       std::to_string(depth_profile_->getFps());
+        }
+        if (color_profile_) {
+            if (!summary.empty()) {
+                summary += " ";
+            }
+            summary += "color=" + std::to_string(color_profile_->getWidth()) +
+                       "x" + std::to_string(color_profile_->getHeight()) + "@" +
+                       std::to_string(color_profile_->getFps());
+        }
+        return summary;
+    }
+
     void stop() noexcept override
     {
         if (local_stopped_.exchange(true)) {
@@ -148,7 +167,9 @@ public:
             try {
                 imu_pipeline_->stop();
             } catch (const std::exception &error) {
-                warn_throttled("orbbec-imu-stop", error.what());
+                warn_throttled("orbbec-imu-stop",
+                               "停止 Orbbec IMU 管线失败 serial=" +
+                                   descriptor_.serial + " err=" + error.what());
             }
             imu_pipeline_.reset();
         }
@@ -156,7 +177,9 @@ public:
             try {
                 pipeline_->stop();
             } catch (const std::exception &error) {
-                warn_throttled("orbbec-stop", error.what());
+                warn_throttled("orbbec-stop",
+                               "停止 Orbbec 视频管线失败 serial=" +
+                                   descriptor_.serial + " err=" + error.what());
             }
             pipeline_.reset();
         }
@@ -195,8 +218,8 @@ private:
     {
         if (!device_->isPropertySupported(property, OB_PERMISSION_WRITE)) {
             warn_throttled("orbbec-property-unsupported-" + name,
-                           "Orbbec " + descriptor_.serial +
-                               " does not support writable property " + name);
+                           "Orbbec 设备不支持可写属性 serial=" +
+                               descriptor_.serial + " prop=" + name);
             return;
         }
         device_->setBoolProperty(property, value);
@@ -207,8 +230,8 @@ private:
     {
         if (!device_->isPropertySupported(property, OB_PERMISSION_WRITE)) {
             warn_throttled("orbbec-property-unsupported-" + name,
-                           "Orbbec " + descriptor_.serial +
-                               " does not support writable property " + name);
+                           "Orbbec 设备不支持可写属性 serial=" +
+                               descriptor_.serial + " prop=" + name);
             return;
         }
         const auto range = device_->getIntPropertyRange(property);
@@ -223,8 +246,8 @@ private:
         }
         if (!device_->isPropertySupported(property, OB_PERMISSION_WRITE)) {
             warn_throttled("orbbec-roi-unsupported-" + name,
-                           "Orbbec " + descriptor_.serial +
-                               " does not support writable AE ROI " + name);
+                           "Orbbec 设备不支持曝光 ROI 配置 serial=" +
+                               descriptor_.serial + " stream=" + name);
             return;
         }
         OBRegionOfInterest roi{};
@@ -280,8 +303,8 @@ private:
             set_roi_property(OB_STRUCT_DEPTH_AE_ROI, "depth");
         } catch (const std::exception &error) {
             warn_throttled("orbbec-options",
-                           "cannot configure Orbbec " + descriptor_.serial +
-                               ": " + error.what());
+                           "配置 Orbbec 相机参数失败 serial=" +
+                               descriptor_.serial + " err=" + error.what());
         }
     }
 
@@ -334,8 +357,6 @@ private:
         if (config_.enable_gyro || config_.enable_accel) {
             start_imu_pipeline();
         }
-        RCLCPP_INFO(node_.get_logger(), "started Orbbec %s serial=%s",
-                    descriptor_.name.c_str(), descriptor_.serial.c_str());
     }
 
     void configure_ir(const std::shared_ptr<ob::Config> &config,
@@ -375,18 +396,11 @@ private:
             if (!threshold->setValueRange(min_mm, max_mm)) {
                 throw std::runtime_error("invalid Orbbec threshold filter range");
             }
-            RCLCPP_DEBUG(node_.get_logger(),
-                         "Orbbec %s threshold filter schema: %s",
-                         descriptor_.serial.c_str(),
-                         threshold->getConfigSchema().c_str());
             depth_filters_.push_back(threshold);
         }
         auto sensor = device_->getSensor(OB_SENSOR_DEPTH);
         for (auto &filter : sensor->createRecommendedFilters()) {
             const std::string name = lower(filter->getName());
-            RCLCPP_DEBUG(node_.get_logger(), "Orbbec %s SDK filter %s schema: %s",
-                         descriptor_.serial.c_str(), filter->getName().c_str(),
-                         filter->getConfigSchema().c_str());
             const bool mandatory = name.find("disparity") != std::string::npos;
             const bool selected = config_.orbbec_enable_sdk_filters &&
                                   (name.find("noise") != std::string::npos ||
@@ -467,8 +481,8 @@ private:
             handle_imu_samples(gyro_sample, accel_sample, stamp);
         } catch (const std::exception &error) {
             error_throttled("orbbec-imu-callback",
-                            "Orbbec " + descriptor_.serial +
-                                " IMU callback failed: " + error.what());
+                            "Orbbec IMU 帧回调处理失败 serial=" +
+                                descriptor_.serial + " err=" + error.what());
         }
     }
 
@@ -512,8 +526,8 @@ private:
                 publish_frameset(frameset);
             } catch (const std::exception &error) {
                 error_throttled("orbbec-frameset",
-                                "Orbbec " + descriptor_.serial +
-                                    " frame failed: " + error.what());
+                                "Orbbec 视频帧处理发布失败 serial=" +
+                                    descriptor_.serial + " err=" + error.what());
             }
         }
     }
@@ -565,8 +579,8 @@ private:
             if (!aligned || !aligned->getDepthFrame()) {
                 warn_throttled(
                     "orbbec-align-no-output",
-                    "Orbbec " + descriptor_.serial +
-                        " align filter returned no compatible depth frame");
+                    "Orbbec 对齐滤波器未返回有效深度帧 serial=" +
+                        descriptor_.serial);
             } else {
                 publish_depth(aligned->getDepthFrame(), stamp,
                               pub_aligned_depth_, pub_aligned_depth_info_,

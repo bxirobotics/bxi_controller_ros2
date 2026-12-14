@@ -60,6 +60,7 @@ private:
     static void validate_parameter(const std::string &name,
                                    const rclcpp::Parameter &parameter);
 
+    rclcpp::Clock steady_clock_{ RCL_STEADY_TIME };
     rclcpp::TimerBase::SharedPtr timer_;
     OnSetParametersCallbackHandle::SharedPtr parameter_callback_;
     std::unordered_map<std::string, std::unique_ptr<CameraDevice>> workers_;

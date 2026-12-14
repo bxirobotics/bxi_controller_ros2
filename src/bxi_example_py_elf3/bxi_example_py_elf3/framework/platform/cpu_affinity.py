@@ -41,6 +41,7 @@ class CpuTopology:
     allowed_cpus: frozenset[int]
     physical_cores: tuple[frozenset[int], ...]
     capacity_by_cpu: Mapping[int, int]
+    online_cpus: frozenset[int] = frozenset()
 
     @classmethod
     def discover(
@@ -49,6 +50,7 @@ class CpuTopology:
         sysfs_root: Path = Path("/sys/devices/system/cpu"),
     ) -> "CpuTopology":
         allowed = _allowed_cpus()
+        online = _online_cpus(sysfs_root) | allowed
         physical = _physical_cores(allowed, sysfs_root)
         capacities = {
             cpu: _cpu_capacity(cpu, sysfs_root)
@@ -58,6 +60,7 @@ class CpuTopology:
             allowed_cpus=frozenset(allowed),
             physical_cores=physical,
             capacity_by_cpu=capacities,
+            online_cpus=frozenset(online),
         )
 
 
@@ -135,12 +138,13 @@ class CpuAffinityPlan:
         if spec.role is not None:
             return self.roles[spec.role]
         requested = frozenset(spec.cpus)
-        unavailable = requested - self.allowed_cpus
+        permitted = self.topology.online_cpus or self.allowed_cpus
+        unavailable = requested - permitted
         if unavailable:
             raise ValueError(
-                f"{context} requests CPUs outside the process allowance: "
-                f"{format_cpu_set(unavailable)}; allowed="
-                f"{format_cpu_set(self.allowed_cpus)}"
+                f"{context} requests CPUs outside the available online CPUs: "
+                f"{format_cpu_set(unavailable)}; available="
+                f"{format_cpu_set(permitted)}"
             )
         return requested
 
@@ -188,12 +192,27 @@ def configure_current_thread(
     )
 
 
+def _env_bg_cpus(online_cpus: frozenset[int]) -> frozenset[int] | None:
+    raw = os.environ.get("BXI_EXAMPLE_BG_CPU", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = _parse_cpu_list(raw)
+    except ValueError:
+        return None
+    if parsed and parsed.issubset(online_cpus):
+        return parsed
+    return None
+
+
 def bootstrap_process_scheduling() -> CpuAffinityPlan:
     """Discover the full topology, then establish the non-control baseline."""
 
     plan = CpuAffinityPlan.discover()
+    online = plan.topology.online_cpus or plan.allowed_cpus
+    bg_cpus = _env_bg_cpus(online) or plan.roles[CpuAffinityRole.SHARED]
     configure_current_thread(
-        plan.roles[CpuAffinityRole.SHARED],
+        bg_cpus,
         realtime_priority=0,
     )
     return plan
@@ -257,6 +276,17 @@ def _allowed_cpus() -> frozenset[int]:
     except (AttributeError, OSError):
         count = os.cpu_count() or 1
         return frozenset(range(count))
+
+
+def _online_cpus(sysfs_root: Path = Path("/sys/devices/system/cpu")) -> frozenset[int]:
+    try:
+        text = (sysfs_root / "online").read_text(encoding="utf-8").strip()
+        if text:
+            return _parse_cpu_list(text)
+    except (OSError, ValueError):
+        pass
+    count = os.cpu_count() or 1
+    return frozenset(range(count))
 
 
 def _physical_cores(

@@ -339,12 +339,15 @@ class ModNodeManager:
         for node_id in self._ordered_ids:
             spec = self._specs[node_id]
             for warning in spec.warnings:
-                self._log("warning", warning, node_id=node_id)
+                self._log(
+                    "warning",
+                    f"Mod 节点配置告警 node={node_id} detail={warning}",
+                    node_id=node_id,
+                )
             if spec.unavailable_error is not None:
                 self._log(
                     "warning",
-                    f"Mod node '{spec.id}' is unavailable: "
-                    f"{spec.unavailable_error}",
+                    f"Mod 节点不可用 node={spec.id} reason={spec.unavailable_error}",
                     node_id=node_id,
                 )
         try:
@@ -542,7 +545,7 @@ class ModNodeManager:
             except Exception as exc:
                 self._log(
                     "warning",
-                    f"failed to detach Mod node '{handle.spec.id}': {exc}",
+                    f"从执行器分离 Mod 节点失败 node={handle.spec.id} err={exc}",
                     node_id=handle.spec.id,
                 )
             handle.attached = False
@@ -585,7 +588,11 @@ class ModNodeManager:
                 self._faults[node_id] = message
                 self._fault_attempts[node_id] = handle.restart_attempts
                 self._running.pop(node_id, None)
-                self._log("error", message, node_id=node_id)
+                self._log(
+                    "error",
+                    f"Mod 节点异常退出，不重试 node={node_id} exit_code={exit_code}",
+                    node_id=node_id,
+                )
                 self._fault_dependents(node_id, message)
                 continue
             if handle.restart_attempts >= handle.spec.restart_max_attempts:
@@ -596,16 +603,20 @@ class ModNodeManager:
                 self._faults[node_id] = message
                 self._fault_attempts[node_id] = handle.restart_attempts
                 self._running.pop(node_id, None)
-                self._log("error", message, node_id=node_id)
+                self._log(
+                    "error",
+                    f"Mod 节点异常退出，重试次数已达上限 node={node_id} "
+                    f"exit_code={exit_code} max_attempts={handle.spec.restart_max_attempts}",
+                    node_id=node_id,
+                )
                 self._fault_dependents(node_id, message)
                 continue
             handle.restart_attempts += 1
             handle.next_restart_at = now + handle.spec.restart_delay
             self._log(
                 "warning",
-                f"Mod node '{node_id}' exited with code {exit_code}; "
-                f"restart {handle.restart_attempts}/"
-                f"{handle.spec.restart_max_attempts} scheduled",
+                f"Mod 节点异常退出，计划重启 node={node_id} exit_code={exit_code} "
+                f"attempt={handle.restart_attempts}/{handle.spec.restart_max_attempts}",
                 node_id=node_id,
             )
 
@@ -624,21 +635,30 @@ class ModNodeManager:
             try:
                 self._ensure_dependencies_running(handle.spec)
                 handle.process = self._spawn_process(handle.spec)
-                self._log("info", f"restarted Mod node '{node_id}'", node_id=node_id)
+                self._log(
+                    "info",
+                    f"Mod 节点已重启 node={node_id} attempt={handle.restart_attempts}",
+                    node_id=node_id,
+                )
             except Exception as exc:
                 if handle.restart_attempts >= handle.spec.restart_max_attempts:
                     message = f"Mod node '{node_id}' restart failed: {exc}"
                     self._faults[node_id] = message
                     self._fault_attempts[node_id] = handle.restart_attempts
                     self._running.pop(node_id, None)
-                    self._log("error", message, node_id=node_id)
+                    self._log(
+                        "error",
+                        f"Mod 节点重启失败，已达重试上限 node={node_id} err={exc}",
+                        node_id=node_id,
+                    )
                     self._fault_dependents(node_id, message)
                 else:
                     handle.restart_attempts += 1
                     handle.next_restart_at = now + handle.spec.restart_delay
                     self._log(
                         "warning",
-                        f"Mod node '{node_id}' restart failed: {exc}",
+                        f"Mod 节点重启失败，稍后重试 node={node_id} "
+                        f"attempt={handle.restart_attempts}/{handle.spec.restart_max_attempts} err={exc}",
                         node_id=node_id,
                     )
 
@@ -710,8 +730,7 @@ class ModNodeManager:
                 if not self._wait_for_stopping_process(stopping):
                     self._log(
                         "error",
-                        f"Mod node '{stopping.node_id}' still has live processes "
-                        "after SIGKILL",
+                        f"Mod 节点进程在 SIGKILL 后仍残留 node={stopping.node_id}",
                         node_id=stopping.node_id,
                     )
             self._stopping_processes.clear()
@@ -794,7 +813,7 @@ class ModNodeManager:
         try:
             self._reconcile()
         except Exception as exc:
-            self._log("warning", f"Mod node lifecycle cleanup failed: {exc}")
+            self._log("warning", f"Mod 节点生命周期清理失败 err={exc}")
 
     def _start_node(self, spec: ModNodeSpec) -> None:
         if spec.id in self._stopping_processes or spec.id in self._stopping_instances:
@@ -811,7 +830,7 @@ class ModNodeManager:
             self._running[spec.id] = _RunningNode(spec=spec, process=process)
             self._log(
                 "info",
-                f"started process Mod node '{spec.id}'",
+                f"Mod 进程节点已启动 node={spec.id}",
                 node_id=spec.id,
             )
             return
@@ -872,7 +891,7 @@ class ModNodeManager:
         )
         self._log(
             "info",
-            f"started in-process Mod node '{spec.id}'",
+            f"Mod 进程内节点已启动 node={spec.id}",
             node_id=spec.id,
         )
 
@@ -1056,7 +1075,7 @@ class ModNodeManager:
                 except Exception as exc:
                     self._log(
                         "warning",
-                        f"failed to remove Mod node '{node_id}': {exc}",
+                        f"从执行器移除 Mod 节点失败 node={node_id} err={exc}",
                         node_id=node_id,
                     )
             if wait or self._executor is None:
@@ -1084,12 +1103,12 @@ class ModNodeManager:
                 if not self._wait_for_stopping_process(stopping):
                     self._log(
                         "error",
-                        f"Mod node '{node_id}' still has live processes after SIGKILL",
+                        f"Mod 节点进程在 SIGKILL 后仍残留 node={node_id}",
                         node_id=node_id,
                     )
             else:
                 self._stopping_processes[node_id] = stopping
-        self._log("info", f"stopped Mod node '{node_id}'", node_id=node_id)
+        self._log("info", f"Mod 节点已停止 node={node_id}", node_id=node_id)
 
     def _poll_stopping_processes(self, now: float) -> None:
         for node_id, stopping in tuple(self._stopping_processes.items()):
@@ -1105,7 +1124,7 @@ class ModNodeManager:
             stopping.kill_at = float("inf")
             self._log(
                 "warning",
-                f"killed unresponsive Mod node '{node_id}'",
+                f"Mod 节点无响应，已强制终止 node={node_id}",
                 node_id=node_id,
             )
 
@@ -1125,7 +1144,7 @@ class ModNodeManager:
         except Exception as exc:
             self._log(
                 "warning",
-                f"failed to destroy Mod node '{node_id}': {exc}",
+                f"销毁 Mod 节点失败 node={node_id} err={exc}",
                 node_id=node_id,
             )
 
@@ -1272,7 +1291,11 @@ class ModNodeManager:
             )
             self._faults[node_id] = message
             self._fault_attempts[node_id] = 0
-            self._log("error", message, node_id=node_id)
+            self._log(
+                "error",
+                f"Mod 节点因依赖故障级联停止 node={node_id} dep={failed_node_id} reason={reason}",
+                node_id=node_id,
+            )
 
     @staticmethod
     def _dependency_order(specs: Sequence[ModNodeSpec]) -> tuple[str, ...]:
