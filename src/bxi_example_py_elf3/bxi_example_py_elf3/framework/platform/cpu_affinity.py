@@ -41,6 +41,9 @@ class CpuTopology:
     allowed_cpus: frozenset[int]
     physical_cores: tuple[frozenset[int], ...]
     capacity_by_cpu: Mapping[int, int]
+    online_cpus: frozenset[int] = frozenset()
+    isolated_cpus: frozenset[int] = frozenset()
+    isolated_physical_cores: tuple[frozenset[int], ...] = ()
 
     @classmethod
     def discover(
@@ -49,15 +52,21 @@ class CpuTopology:
         sysfs_root: Path = Path("/sys/devices/system/cpu"),
     ) -> "CpuTopology":
         allowed = _allowed_cpus()
+        online = _online_cpus(sysfs_root) | allowed
+        isolated = _isolated_cpus(sysfs_root) & online
         physical = _physical_cores(allowed, sysfs_root)
+        isolated_physical = _physical_cores(isolated, sysfs_root) if isolated else ()
         capacities = {
             cpu: _cpu_capacity(cpu, sysfs_root)
-            for cpu in allowed
+            for cpu in (online | allowed)
         }
         return cls(
             allowed_cpus=frozenset(allowed),
             physical_cores=physical,
             capacity_by_cpu=capacities,
+            online_cpus=frozenset(online),
+            isolated_cpus=frozenset(isolated),
+            isolated_physical_cores=isolated_physical,
         )
 
 
@@ -97,13 +106,33 @@ class CpuAffinityPlan:
             performance_groups,
             key=lambda group: (group_score(group), max(group)),
         )
-        control_cpu = min(control_group)
-        shared = allowed - control_group
+        permitted = topology.online_cpus or allowed
+        env_control = _control_cpus_from_env(permitted)
+        if env_control is not None:
+            control_cpus = env_control
+            reserved_group = frozenset(env_control)
+        elif topology.isolated_cpus:
+            iso_groups = topology.isolated_physical_cores or tuple(
+                frozenset((cpu,)) for cpu in sorted(topology.isolated_cpus)
+            )
+            iso_max = max(group_score(g) for g in iso_groups)
+            iso_perf = tuple(g for g in iso_groups if group_score(g) == iso_max)
+            # Pick the lowest-numbered highest-capacity isolated physical core
+            # (e.g. P-Core 1 CPU 2 on x86 isolcpus=2-5,8) and take its primary
+            # thread only so the SMT sibling stays idle.
+            iso_control_group = min(iso_perf, key=lambda g: min(g))
+            control_cpus = frozenset((min(iso_control_group),))
+            reserved_group = iso_control_group
+        else:
+            control_cpus = frozenset((min(control_group),))
+            reserved_group = control_group
+
+        shared = allowed - reserved_group
         if not shared:
             shared = allowed
 
         compute = frozenset().union(
-            *(group for group in performance_groups if group != control_group)
+            *(group for group in performance_groups if not (group & reserved_group))
         )
         if not compute:
             compute = shared
@@ -112,7 +141,7 @@ class CpuAffinityPlan:
             background = shared
 
         roles = {
-            CpuAffinityRole.CONTROL: frozenset((control_cpu,)),
+            CpuAffinityRole.CONTROL: control_cpus,
             CpuAffinityRole.COMPUTE: frozenset(compute),
             CpuAffinityRole.BACKGROUND: frozenset(background),
             CpuAffinityRole.SHARED: frozenset(shared),
@@ -122,7 +151,7 @@ class CpuAffinityPlan:
         return cls(
             topology=topology,
             roles=roles,
-            reserved_control_core=control_group,
+            reserved_control_core=reserved_group,
         )
 
     @property
@@ -135,12 +164,13 @@ class CpuAffinityPlan:
         if spec.role is not None:
             return self.roles[spec.role]
         requested = frozenset(spec.cpus)
-        unavailable = requested - self.allowed_cpus
+        permitted = self.topology.online_cpus or self.allowed_cpus
+        unavailable = requested - permitted
         if unavailable:
             raise ValueError(
-                f"{context} requests CPUs outside the process allowance: "
-                f"{format_cpu_set(unavailable)}; allowed="
-                f"{format_cpu_set(self.allowed_cpus)}"
+                f"{context} requests CPUs outside the available online CPUs: "
+                f"{format_cpu_set(unavailable)}; available="
+                f"{format_cpu_set(permitted)}"
             )
         return requested
 
@@ -257,6 +287,40 @@ def _allowed_cpus() -> frozenset[int]:
     except (AttributeError, OSError):
         count = os.cpu_count() or 1
         return frozenset(range(count))
+
+
+def _online_cpus(sysfs_root: Path = Path("/sys/devices/system/cpu")) -> frozenset[int]:
+    try:
+        text = (sysfs_root / "online").read_text(encoding="utf-8").strip()
+        if text:
+            return _parse_cpu_list(text)
+    except (OSError, ValueError):
+        pass
+    count = os.cpu_count() or 1
+    return frozenset(range(count))
+
+
+def _isolated_cpus(sysfs_root: Path = Path("/sys/devices/system/cpu")) -> frozenset[int]:
+    try:
+        text = (sysfs_root / "isolated").read_text(encoding="utf-8").strip()
+        if text:
+            return _parse_cpu_list(text)
+    except (OSError, ValueError):
+        pass
+    return frozenset()
+
+
+def _control_cpus_from_env(permitted: frozenset[int]) -> frozenset[int] | None:
+    raw = os.environ.get("BXI_RL_CONTROL_CPU", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = _parse_cpu_list(raw)
+    except ValueError:
+        return None
+    if parsed and parsed.issubset(permitted):
+        return parsed
+    return None
 
 
 def _physical_cores(
