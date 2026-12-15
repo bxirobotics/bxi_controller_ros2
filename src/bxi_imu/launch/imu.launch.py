@@ -12,8 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import os
 import glob
+import os
+import shlex
 
 import yaml
 
@@ -111,7 +112,8 @@ def generate_launch_description():
                 package="bxi_imu",
                 executable="imu_node",
                 name="imu_node",
-                prefix=imu_prefix,
+                # ROS launch concatenates prefix substitutions before shlex.split().
+                prefix=shlex.join(imu_prefix),
                 output="screen",
                 parameters=[
                     {
