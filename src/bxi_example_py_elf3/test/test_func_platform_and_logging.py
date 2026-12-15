@@ -486,9 +486,21 @@ def _write_sysfs_cpu(
         (freq / "scaling_max_freq").write_text(str(scaling_max_freq) + "\n", encoding="utf-8")
 
 
+def _clear_rt_pinning_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in (
+        "BXI_RL_CONTROL_CPU",
+        "BXI_HW_CONTROL_CPU",
+        "BXI_PCI_RX_CPU",
+        "BXI_IMU_CPU",
+        "BXI_FAST_IO_CPU",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def test_cpu_topology_discovery_and_heterogeneous_affinity_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _clear_rt_pinning_env(monkeypatch)
     # Heterogeneous 6-CPU topology:
     # - Efficiency cores: cpu 0, cpu 1 (capacity=400 / scaling_max_freq=400)
     # - Performance SMT core A: cpu 2, 3 (siblings 2-3, capacity=1024)
@@ -503,6 +515,7 @@ def test_cpu_topology_discovery_and_heterogeneous_affinity_plan(
     monkeypatch.setattr(affinity_mod.os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3, 4, 5})
     topo = CpuTopology.discover(sysfs_root=tmp_path)
     assert topo.allowed_cpus == frozenset({0, 1, 2, 3, 4, 5})
+    assert topo.online_cpus == frozenset({0, 1, 2, 3, 4, 5})
     assert frozenset({2, 3}) in topo.physical_cores
     assert frozenset({4, 5}) in topo.physical_cores
     assert topo.capacity_by_cpu[0] == 400
@@ -521,7 +534,7 @@ def test_cpu_topology_discovery_and_heterogeneous_affinity_plan(
     assert plan.resolve(CpuAffinitySpec(role=CpuAffinityRole.INHERIT), context="x") is None
     assert plan.resolve(CpuAffinitySpec(role=CpuAffinityRole.COMPUTE), context="x") == frozenset({2, 3})
     assert plan.resolve(CpuAffinitySpec(cpus=(0, 2)), context="x") == frozenset({0, 2})
-    with pytest.raises(ValueError, match="outside the process allowance"):
+    with pytest.raises(ValueError, match="outside the available online CPUs"):
         plan.resolve(CpuAffinitySpec(cpus=(99,)), context="test.ctx")
 
     desc = plan.describe()
@@ -529,9 +542,78 @@ def test_cpu_topology_discovery_and_heterogeneous_affinity_plan(
     assert "shared=0-3" in desc
 
 
+def test_cpu_affinity_plan_respects_rt_pinning_env_smt_siblings_and_isolcpus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_rt_pinning_env(monkeypatch)
+
+    # 1. x86_64 16-thread layout (P-Cores 0-7 with SMT pairs, E-Cores 8-15)
+    x86_sysfs = tmp_path / "x86"
+    for p_start in (0, 2, 4, 6):
+        sib = f"{p_start}-{p_start + 1}"
+        _write_sysfs_cpu(x86_sysfs, p_start, siblings=sib, capacity=1024)
+        _write_sysfs_cpu(x86_sysfs, p_start + 1, siblings=sib, capacity=1024)
+    for e_cpu in range(8, 16):
+        _write_sysfs_cpu(x86_sysfs, e_cpu, siblings=str(e_cpu), capacity=512)
+    (x86_sysfs / "online").write_text("0-15\n", encoding="utf-8")
+
+    monkeypatch.setattr(affinity_mod.os, "sched_getaffinity", lambda _pid: set(range(16)))
+    monkeypatch.setenv("BXI_RL_CONTROL_CPU", "2")
+    monkeypatch.setenv("BXI_HW_CONTROL_CPU", "4")
+    monkeypatch.setenv("BXI_PCI_RX_CPU", "8")
+    monkeypatch.setenv("BXI_FAST_IO_CPU", "9")
+    monkeypatch.setenv("BXI_IMU_CPU", "9")
+
+    x86_plan = CpuAffinityPlan.from_topology(CpuTopology.discover(sysfs_root=x86_sysfs))
+    assert x86_plan.roles[CpuAffinityRole.CONTROL] == frozenset({2})
+    # SMT sibling CPU 3 of RL control CPU 2 and sibling CPU 5 of HW CPU 4 stay reserved.
+    assert x86_plan.reserved_control_core == frozenset({2, 3})
+    assert x86_plan.roles[CpuAffinityRole.COMPUTE] == frozenset({0, 1, 6, 7})
+    assert x86_plan.roles[CpuAffinityRole.BACKGROUND] == frozenset(range(10, 16))
+    assert x86_plan.roles[CpuAffinityRole.SHARED] == frozenset({0, 1, 6, 7, *range(10, 16)})
+
+    # Kernel isolcpus=2-5,8 without env vars selects primary thread CPU 2 and avoids all isolated cores.
+    _clear_rt_pinning_env(monkeypatch)
+    (x86_sysfs / "isolated").write_text("2-5,8\n", encoding="utf-8")
+    iso_plan = CpuAffinityPlan.from_topology(CpuTopology.discover(sysfs_root=x86_sysfs))
+    assert iso_plan.roles[CpuAffinityRole.CONTROL] == frozenset({2})
+    assert iso_plan.reserved_control_core == frozenset({2, 3})
+    assert iso_plan.roles[CpuAffinityRole.COMPUTE] == frozenset({0, 1, 6, 7})
+    assert iso_plan.roles[CpuAffinityRole.BACKGROUND] == frozenset(range(9, 16))
+    assert not (iso_plan.roles[CpuAffinityRole.SHARED] & frozenset({2, 3, 4, 5, 8}))
+
+    # 2. ARM64 RK3588 8-core layout (A55 0-3, A76 4-7) + initial CPUAffinity=0,1 fence check
+    rk_sysfs = tmp_path / "rk3588"
+    for a55 in range(4):
+        _write_sysfs_cpu(rk_sysfs, a55, siblings=str(a55), capacity=400)
+    for a76 in range(4, 8):
+        _write_sysfs_cpu(rk_sysfs, a76, siblings=str(a76), capacity=1024)
+    (rk_sysfs / "online").write_text("0-7\n", encoding="utf-8")
+
+    monkeypatch.setattr(affinity_mod.os, "sched_getaffinity", lambda _pid: set(range(8)))
+    monkeypatch.setenv("BXI_RL_CONTROL_CPU", "4,5")
+    monkeypatch.setenv("BXI_HW_CONTROL_CPU", "7")
+    monkeypatch.setenv("BXI_PCI_RX_CPU", "2")
+    monkeypatch.setenv("BXI_FAST_IO_CPU", "3")
+    monkeypatch.setenv("BXI_IMU_CPU", "3")
+
+    rk_plan = CpuAffinityPlan.from_topology(CpuTopology.discover(sysfs_root=rk_sysfs))
+    assert rk_plan.roles[CpuAffinityRole.CONTROL] == frozenset({4, 5})
+    assert rk_plan.roles[CpuAffinityRole.COMPUTE] == frozenset({6})
+    assert rk_plan.roles[CpuAffinityRole.BACKGROUND] == frozenset({0, 1})
+    assert rk_plan.roles[CpuAffinityRole.SHARED] == frozenset({0, 1, 6})
+
+    # Even when process startup affinity is fenced to {0, 1}, online CPUs {4, 5} remain resolvable.
+    monkeypatch.setattr(affinity_mod.os, "sched_getaffinity", lambda _pid: {0, 1})
+    fenced_plan = CpuAffinityPlan.from_topology(CpuTopology.discover(sysfs_root=rk_sysfs))
+    assert fenced_plan.roles[CpuAffinityRole.CONTROL] == frozenset({4, 5})
+    assert fenced_plan.resolve(CpuAffinitySpec(cpus=(4, 5)), context="fenced") == frozenset({4, 5})
+
+
 def test_cpu_affinity_plan_edge_cases_and_helpers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _clear_rt_pinning_env(monkeypatch)
     # Single-core machine falls back cleanly so every role is non-empty.
     single_plan = CpuAffinityPlan.from_topology(
         CpuTopology(
