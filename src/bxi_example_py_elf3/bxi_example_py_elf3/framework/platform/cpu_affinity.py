@@ -9,6 +9,14 @@ import os
 from pathlib import Path
 
 
+_EXTERNAL_RESERVED_CPU_ENV_VARS = (
+    "BXI_HW_CONTROL_CPU",
+    "BXI_PCI_RX_CPU",
+    "BXI_IMU_CPU",
+    "BXI_FAST_IO_CPU",
+)
+
+
 class CpuAffinityRole(str, Enum):
     """Stable role names shared by every supported platform."""
 
@@ -52,7 +60,7 @@ class CpuTopology:
         sysfs_root: Path = Path("/sys/devices/system/cpu"),
     ) -> "CpuTopology":
         allowed = _allowed_cpus()
-        online = _online_cpus(sysfs_root) | allowed
+        online = _online_cpus(sysfs_root, fallback=allowed) | allowed
         isolated = _isolated_cpus(sysfs_root) & online
         physical = _physical_cores(allowed, sysfs_root)
         isolated_physical = _physical_cores(isolated, sysfs_root) if isolated else ()
@@ -110,7 +118,7 @@ class CpuAffinityPlan:
         env_control = _control_cpus_from_env(permitted)
         if env_control is not None:
             control_cpus = env_control
-            reserved_group = frozenset(env_control)
+            reserved_group = _expand_physical_groups(env_control, groups)
         elif topology.isolated_cpus:
             iso_groups = topology.isolated_physical_cores or tuple(
                 frozenset((cpu,)) for cpu in sorted(topology.isolated_cpus)
@@ -122,21 +130,31 @@ class CpuAffinityPlan:
             # thread only so the SMT sibling stays idle.
             iso_control_group = min(iso_perf, key=lambda g: min(g))
             control_cpus = frozenset((min(iso_control_group),))
-            reserved_group = iso_control_group
+            reserved_group = _expand_physical_groups(iso_control_group, groups)
         else:
             control_cpus = frozenset((min(control_group),))
             reserved_group = control_group
 
-        shared = allowed - reserved_group
+        external_reserved = _expand_physical_groups(
+            _external_reserved_cpus_from_env(permitted) | topology.isolated_cpus,
+            groups,
+        )
+        reserved_all = reserved_group | external_reserved
+
+        shared = allowed - reserved_all
+        if not shared:
+            shared = allowed - reserved_group
         if not shared:
             shared = allowed
 
         compute = frozenset().union(
-            *(group for group in performance_groups if not (group & reserved_group))
+            *(group for group in performance_groups if not (group & reserved_all))
         )
         if not compute:
             compute = shared
-        background = frozenset().union(*efficiency_groups)
+        background = frozenset().union(
+            *(group for group in efficiency_groups if not (group & reserved_all))
+        )
         if not background:
             background = shared
 
@@ -289,13 +307,31 @@ def _allowed_cpus() -> frozenset[int]:
         return frozenset(range(count))
 
 
-def _online_cpus(sysfs_root: Path = Path("/sys/devices/system/cpu")) -> frozenset[int]:
+def _online_cpus(
+    sysfs_root: Path = Path("/sys/devices/system/cpu"),
+    *,
+    fallback: frozenset[int] | None = None,
+) -> frozenset[int]:
     try:
         text = (sysfs_root / "online").read_text(encoding="utf-8").strip()
         if text:
             return _parse_cpu_list(text)
     except (OSError, ValueError):
         pass
+    try:
+        discovered = frozenset(
+            int(entry.name[3:])
+            for entry in sysfs_root.iterdir()
+            if entry.is_dir()
+            and entry.name.startswith("cpu")
+            and entry.name[3:].isdigit()
+        )
+        if discovered:
+            return discovered
+    except OSError:
+        pass
+    if fallback:
+        return fallback
     count = os.cpu_count() or 1
     return frozenset(range(count))
 
@@ -321,6 +357,33 @@ def _control_cpus_from_env(permitted: frozenset[int]) -> frozenset[int] | None:
     if parsed and parsed.issubset(permitted):
         return parsed
     return None
+
+
+def _external_reserved_cpus_from_env(permitted: frozenset[int]) -> frozenset[int]:
+    reserved: set[int] = set()
+    for env_name in _EXTERNAL_RESERVED_CPU_ENV_VARS:
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = _parse_cpu_list(raw)
+        except ValueError:
+            continue
+        reserved.update(parsed & permitted)
+    return frozenset(reserved)
+
+
+def _expand_physical_groups(
+    cpus: frozenset[int],
+    groups: Sequence[frozenset[int]],
+) -> frozenset[int]:
+    if not cpus:
+        return frozenset()
+    expanded = set(cpus)
+    for group in groups:
+        if group & cpus:
+            expanded.update(group)
+    return frozenset(expanded)
 
 
 def _physical_cores(
