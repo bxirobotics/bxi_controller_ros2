@@ -1,8 +1,13 @@
+import numpy as np
+
 from bxi_example_py_elf3.policies import (
+    ELF3_ISAAC_JOINTS,
+    ELF3_POLICY_JOINTS,
     HumanoidGaitPolicyLiteIsaaclab,
     DanceMotionPolicyGravityIsaaclabV3,
     NormalMotionPolicyMjlab,
 )
+from bxi_example_py_elf3.framework.joints import CompiledJointMap
 from bxi_example_py_elf3.framework.mod_api import (
     ModDefinition,
     ModLoadContext,
@@ -65,7 +70,22 @@ def _load_normal_policy(
 def _load_standing_policy(
     context: ResourceLoadContext,
 ) -> HumanoidGaitPolicyLiteIsaaclab:
-    return HumanoidGaitPolicyLiteIsaaclab(str(context.asset("assets/dwaq.onnx")))
+    # The supplied reference is in ELF3 body order, while AMP runs in Isaac order.
+    body_position = np.array(
+        [
+            0.0, 0.0, 0.0,                         # waist
+            -0.15, 0.0, 0.0, 0.3, -0.15, 0.0,      # left leg
+            -0.15, 0.0, 0.0, 0.3, -0.15, 0.0,      # right leg
+            0.2, 0.2, 0.0, 1.28, 0.0, 0.0, 0.0,    # left arm
+            0.2, -0.2, 0.0, 1.28, 0.0, 0.0, 0.0,   # right arm
+        ],
+        dtype=np.float32,
+    )
+    body_to_isaac = CompiledJointMap.compile(ELF3_POLICY_JOINTS, ELF3_ISAAC_JOINTS)
+    return HumanoidGaitPolicyLiteIsaaclab(
+        str(context.asset("assets/dwaq.onnx")),
+        default_position=body_position[body_to_isaac.indices],
+    )
 
 
 def _load_without_arm_policy(
