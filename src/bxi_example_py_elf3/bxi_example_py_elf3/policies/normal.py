@@ -17,6 +17,7 @@ from bxi_example_py_elf3.framework.inference.runtime import (
     default_runtime,
 )
 from bxi_example_py_elf3.framework.joints import JointParameterSet
+from bxi_example_py_elf3.framework.runtime.native_engine import NativePolicyHandle
 
 
 class NormalMotionPolicyMjlab(JointPolicy):
@@ -75,7 +76,18 @@ class NormalMotionPolicyMjlab(JointPolicy):
         np.copyto(self._target, self._parameters.default_position)
         self._gravity = np.empty(3, dtype=np.float32)
         self._inputs = {"obs": self._obs}
-        self._backend.warmup(self._inputs, self._runtime.options.warmup_runs)
+        self._native_policy = NativePolicyHandle.try_create_normal(
+            self._backend,
+            spec,
+            self._parameters.default_position,
+            self._parameters.kp,
+            self._parameters.kd,
+            self._parameters.action_scale,
+        )
+        if self._native_policy is not None:
+            self._backend.close()
+        else:
+            self._backend.warmup(self._inputs, self._runtime.options.warmup_runs)
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -87,10 +99,18 @@ class NormalMotionPolicyMjlab(JointPolicy):
         return np.asarray(ast.literal_eval(metadata[key]), dtype=np.float32)
 
     def reset(self, frame: InferenceFrame) -> None:
-        self.bind_joints(frame)
+        joints = self.bind_joints(frame)
         self._action.fill(0.0)
         self._scaled_action.fill(0.0)
         np.copyto(self._target, self._parameters.default_position)
+        if self._native_policy is not None:
+            self._native_policy.reset(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                frame.command,
+            )
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -104,13 +124,26 @@ class NormalMotionPolicyMjlab(JointPolicy):
         *,
         advance: bool = True,
     ) -> PolicyOutput:
-        del dt
         if not advance:
             np.copyto(self._action_checkpoint, self._action)
         joints = self.bind_joints(frame)
         command = frame.command
         if command is None:
             raise ValueError("NormalMotionPolicyMjlab requires frame.command")
+        if self._native_policy is not None:
+            self._native_policy.step_into(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                command,
+                None,
+                dt,
+                advance=advance,
+                advance_motion=advance,
+                out_target_pos=self._target,
+            )
+            return self.output
         obs = self._obs[0]
         obs[0:3] = frame.angular_velocity
         self._project_gravity(frame.quat_wxyz, self._gravity)
@@ -147,6 +180,9 @@ class NormalMotionPolicyMjlab(JointPolicy):
         output[2] = 2.0 * (x * x + y * y) - 1.0
 
     def close(self) -> None:
+        if self._native_policy is not None:
+            self._native_policy.close()
+            self._native_policy = None
         self._backend.close()
 
 

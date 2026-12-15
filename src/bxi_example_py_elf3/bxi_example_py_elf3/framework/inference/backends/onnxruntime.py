@@ -86,6 +86,7 @@ class OnnxBackend(InferenceBackend):
         )
         self._input_shapes = {item.name: tuple(item.shape) for item in session_inputs}
         self._output_shapes = {item.name: tuple(item.shape) for item in session_outputs}
+        self._metadata = dict(self._session.get_modelmeta().custom_metadata_map)
         self._outputs: dict[str, NDArray[np.generic]] = {}
         self._io_binding = None
         self._bound_inputs: tuple[NDArray[np.generic], ...] = ()
@@ -94,7 +95,7 @@ class OnnxBackend(InferenceBackend):
 
     @property
     def metadata(self) -> Mapping[str, str]:
-        return self._session.get_modelmeta().custom_metadata_map
+        return self._metadata
 
     def input_shape(self, name: str) -> tuple[object, ...]:
         return self._input_shapes[name]

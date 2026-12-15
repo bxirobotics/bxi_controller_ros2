@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import time
 from typing import Protocol
@@ -23,6 +24,12 @@ from .model import ModelSpec, OnnxArtifact, RknnArtifact
 
 class BackendUnavailableError(RuntimeError):
     pass
+
+
+def rknn_enabled_by_env() -> bool:
+    """RKNN implementation is retained for opt-in use; disabled by default."""
+    raw = os.environ.get("BXI_ENABLE_RKNN", "0").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 class _LoggerLike(Protocol):
@@ -204,11 +211,22 @@ class InferenceRuntime:
         matched = False
         last_error: Exception | None = None
 
+        has_non_rknn_candidate = any(
+            not isinstance(art, RknnArtifact) for art in spec.artifacts
+        )
         for artifact in spec.artifacts:
             if requested != "auto" and artifact.backend != requested:
                 continue
-            matched = True
             factory = self.registry.get(artifact.backend)
+            if (
+                requested == "auto"
+                and isinstance(artifact, RknnArtifact)
+                and isinstance(factory, RknnBackendFactory)
+                and has_non_rknn_candidate
+                and not rknn_enabled_by_env()
+            ):
+                continue
+            matched = True
             if factory is None:
                 detail = f"{artifact.backend}: backend is not registered"
                 errors.append(detail)
@@ -270,4 +288,5 @@ __all__ = [
     "InferenceRuntime",
     "RuntimeOptions",
     "default_runtime",
+    "rknn_enabled_by_env",
 ]

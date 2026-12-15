@@ -521,7 +521,7 @@ def test_cpu_topology_discovery_and_heterogeneous_affinity_plan(
     assert plan.resolve(CpuAffinitySpec(role=CpuAffinityRole.INHERIT), context="x") is None
     assert plan.resolve(CpuAffinitySpec(role=CpuAffinityRole.COMPUTE), context="x") == frozenset({2, 3})
     assert plan.resolve(CpuAffinitySpec(cpus=(0, 2)), context="x") == frozenset({0, 2})
-    with pytest.raises(ValueError, match="outside the process allowance"):
+    with pytest.raises(ValueError, match="outside the available online CPUs"):
         plan.resolve(CpuAffinitySpec(cpus=(99,)), context="test.ctx")
 
     desc = plan.describe()
@@ -617,10 +617,62 @@ def test_configure_current_thread_and_bootstrap_scheduling(
     assert calls[1][0] == "sched" and calls[1][1] == (0, os.SCHED_FIFO, 50)
 
     # bootstrap_process_scheduling discovers real host topology and configures shared role.
+    monkeypatch.delenv("BXI_EXAMPLE_BG_CPU", raising=False)
     calls.clear()
     plan = bootstrap_process_scheduling()
     assert plan.allowed_cpus
     assert any(kind == "affinity" for kind, _ in calls)
+
+
+def test_bootstrap_process_scheduling_env_bg_cpu_and_cgroup_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restricted_topo = CpuTopology(
+        allowed_cpus=frozenset({0, 1}),
+        physical_cores=(frozenset({0}), frozenset({1})),
+        capacity_by_cpu={0: 400, 1: 400},
+        online_cpus=frozenset(range(8)),
+    )
+    monkeypatch.setattr(CpuTopology, "discover", classmethod(lambda cls: restricted_topo))
+    monkeypatch.setenv("BXI_EXAMPLE_BG_CPU", "6")
+
+    # (a) Parent systemd CPUAffinity=0 1 with BXI_EXAMPLE_BG_CPU=6 pins main thread
+    #     and SHARED/BACKGROUND/COMPUTE roles to {6}, while explicit control cores pass.
+    calls: list[tuple[str, object]] = []
+    monkeypatch.setattr(
+        affinity_mod.os,
+        "sched_setscheduler",
+        lambda pid, policy, param: calls.append(("sched", (pid, policy, param.sched_priority))),
+    )
+    monkeypatch.setattr(
+        affinity_mod.os,
+        "sched_setaffinity",
+        lambda pid, cpus: calls.append(("affinity", (pid, frozenset(cpus)))),
+    )
+
+    plan = bootstrap_process_scheduling()
+    assert ("affinity", (0, frozenset({6}))) in calls
+    assert plan.roles[CpuAffinityRole.SHARED] == frozenset({6})
+    assert plan.roles[CpuAffinityRole.BACKGROUND] == frozenset({6})
+    assert plan.roles[CpuAffinityRole.COMPUTE] == frozenset({6})
+    assert plan.resolve(CpuAffinitySpec(cpus=(4, 5)), context="control") == frozenset({4, 5})
+
+    # (b) When cgroup/AllowedCPUs rejects BXI_EXAMPLE_BG_CPU with EINVAL, fall back
+    #     safely to SHARED without crashing on import.
+    calls.clear()
+
+    def failing_setaffinity(pid: int, cpus: frozenset[int]) -> None:
+        if 6 in cpus:
+            raise OSError(22, "Invalid argument")
+        calls.append(("affinity", (pid, frozenset(cpus))))
+
+    monkeypatch.setattr(affinity_mod.os, "sched_setaffinity", failing_setaffinity)
+
+    with pytest.warns(RuntimeWarning, match="BXI_EXAMPLE_BG_CPU"):
+        fallback_plan = bootstrap_process_scheduling()
+
+    assert fallback_plan.roles[CpuAffinityRole.SHARED] == frozenset({0})
+    assert ("affinity", (0, frozenset({0}))) in calls
 
 
 # ===========================================================================

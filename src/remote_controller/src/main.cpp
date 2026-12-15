@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "rclcpp/rclcpp.hpp"
-#include "rcutils/logging.h"
 #include "remote_controller/config.hpp"
 #include "remote_controller/input_device_manager.hpp"
 #include "remote_controller/input_mapper.hpp"
@@ -31,9 +30,7 @@ public:
           mapper_(remote_controller::load_remote_config(config_path))
     {
         if (driver_debug_enabled) {
-            (void)rcutils_logging_set_logger_level(
-                this->get_logger().get_name(),
-                RCUTILS_LOG_SEVERITY_DEBUG);
+            this->get_logger().set_level(rclcpp::Logger::Level::Debug);
         }
         print_config_diagnostics(mapper_.config());
         com_pub_ = this->create_publisher<communication::msg::MotionCommands>(

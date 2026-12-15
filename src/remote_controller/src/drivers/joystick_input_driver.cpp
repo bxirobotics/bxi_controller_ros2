@@ -100,10 +100,14 @@ private:
 
         fd_ = open(config_.device.c_str(), O_RDONLY | O_NONBLOCK);
         if (fd_ < 0) {
+            const int open_errno = errno;
+            const LogLevel level = (open_errno == ENOENT || open_errno == ENXIO)
+                ? LogLevel::kDebug
+                : LogLevel::kError;
             log(
-                LogLevel::kError,
+                level,
                 "打开手柄设备失败 device=" + config_.name +
-                " path=" + config_.device + " errno=" + std::to_string(errno));
+                " path=" + config_.device + " errno=" + std::to_string(open_errno));
             return;
         }
         available_ = true;

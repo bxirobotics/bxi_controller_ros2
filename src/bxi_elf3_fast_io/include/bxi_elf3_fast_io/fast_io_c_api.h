@@ -4,11 +4,20 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef _WIN32
+#define BXI_API_EXPORT __declspec(dllexport)
+#else
+#define BXI_API_EXPORT __attribute__((visibility("default")))
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 typedef struct BxiFastIoHandle BxiFastIoHandle;
+typedef struct BxiRtSchedulerHandle BxiRtSchedulerHandle;
+typedef struct BxiRtPolicyHandle BxiRtPolicyHandle;
+typedef struct BxiRtEngineHandle BxiRtEngineHandle;
 
 typedef struct BxiFastIoImuSnapshot {
   double quat_xyzw[4];
@@ -34,48 +43,45 @@ typedef struct BxiFastIoDiagnostics {
   uint8_t reserved[7];
 } BxiFastIoDiagnostics;
 
-/* Create and start the background C++ ROS 2 fast I/O bridge.
- * io_cpu: CPU index >= 0 to pin the C++ executor thread, or -1 to inherit.
- * Returns NULL on failure.
- */
-BxiFastIoHandle* bxi_fast_io_create(
+typedef struct BxiFastIoMotionSnapshot {
+  float vel_des[3];
+  int32_t slots[21];
+  int64_t mono_ns;
+} BxiFastIoMotionSnapshot;
+
+/* ------------------- Legacy & Extended Fast I/O C API -------------------- */
+
+BXI_API_EXPORT BxiFastIoHandle* bxi_fast_io_create(
     const char* node_name,
     const char* topic_prefix,
     const char* frame_id,
     const char* owner_id,
     int io_cpu);
 
-/* Stop the background thread and destroy the bridge. Safe to pass NULL. */
-void bxi_fast_io_destroy(BxiFastIoHandle* handle);
+BXI_API_EXPORT void bxi_fast_io_destroy(BxiFastIoHandle* handle);
 
-/* Return the number of joints once the first valid ActuatorStates frame arrives, else 0. */
-int32_t bxi_fast_io_joint_count(const BxiFastIoHandle* handle);
+BXI_API_EXPORT int32_t bxi_fast_io_enable_remote_and_override(
+    BxiFastIoHandle* handle,
+    const char* motion_topic,
+    const char* override_topic,
+    double override_timeout_sec,
+    double override_release_blend_sec);
 
-/* Copy canonical joint names joined by '\n' into out_buf (NUL-terminated).
- * Returns byte length written (excluding NUL), or negative required size if too small,
- * or 0 if joint layout is not ready yet.
- */
-int32_t bxi_fast_io_copy_joint_names(
+BXI_API_EXPORT int32_t bxi_fast_io_joint_count(const BxiFastIoHandle* handle);
+
+BXI_API_EXPORT int32_t bxi_fast_io_copy_joint_names(
     const BxiFastIoHandle* handle,
     char* out_buf,
     size_t buf_size);
 
-/* Copy latest joint positions & velocities (float32[expected_dof]) into caller buffers.
- * Returns 1 if ready and copied, 0 if not ready yet, -1 on size mismatch/error.
- */
-int32_t bxi_fast_io_snapshot_joints(
+BXI_API_EXPORT int32_t bxi_fast_io_snapshot_joints(
     const BxiFastIoHandle* handle,
     float* out_pos,
     float* out_vel,
     int32_t expected_dof,
     int64_t* out_timestamp_ns);
 
-/* Copy latest joint positions, velocities, and measured efforts (float32[expected_dof]).
- * Any of out_pos / out_vel / out_effort may be NULL if not needed.
- * out_has_effort is set to 1 once at least one frame with matching effort length arrived.
- * Returns 1 if ready and copied, 0 if not ready yet, -1 on size mismatch/error.
- */
-int32_t bxi_fast_io_snapshot_joints_full(
+BXI_API_EXPORT int32_t bxi_fast_io_snapshot_joints_full(
     const BxiFastIoHandle* handle,
     float* out_pos,
     float* out_vel,
@@ -84,22 +90,24 @@ int32_t bxi_fast_io_snapshot_joints_full(
     uint8_t* out_has_effort,
     int64_t* out_timestamp_ns);
 
-/* Copy latest validated IMU sample into out_imu. Returns 1 if valid handle, 0 otherwise. */
-int32_t bxi_fast_io_snapshot_imu(
+BXI_API_EXPORT int32_t bxi_fast_io_snapshot_imu(
     const BxiFastIoHandle* handle,
     BxiFastIoImuSnapshot* out_imu);
 
-/* Copy IMU/joint diagnostics snapshot. If reset_window != 0, resets max_imu_gap_ns. */
-int32_t bxi_fast_io_get_diagnostics(
+BXI_API_EXPORT int32_t bxi_fast_io_snapshot_motion(
+    const BxiFastIoHandle* handle,
+    BxiFastIoMotionSnapshot* out_motion);
+
+BXI_API_EXPORT int32_t bxi_fast_io_pop_motion_edge(
+    BxiFastIoHandle* handle,
+    BxiFastIoMotionSnapshot* out_motion);
+
+BXI_API_EXPORT int32_t bxi_fast_io_get_diagnostics(
     BxiFastIoHandle* handle,
     BxiFastIoDiagnostics* out_diag,
     int32_t reset_window);
 
-/* Publish an ActuatorCmds message from contiguous float32 arrays matching canonical layout.
- * stamp_sec / stamp_nanosec: ROS header stamp (pass stamp_sec < 0 to use system clock).
- * Returns 1 on success, 0 if bridge is shutting down or not ready, -1 on invalid args.
- */
-int32_t bxi_fast_io_publish_cmd(
+BXI_API_EXPORT int32_t bxi_fast_io_publish_cmd(
     BxiFastIoHandle* handle,
     const float* pos,
     const float* vel,
@@ -109,6 +117,382 @@ int32_t bxi_fast_io_publish_cmd(
     int32_t dof,
     int32_t stamp_sec,
     uint32_t stamp_nanosec);
+
+/* ---------------- Absolute-Time Scheduler & Ring Stats C API -------------- */
+
+typedef struct BxiRtTimingCSnapshot {
+  double period_ms;
+  double compute_budget_ms;
+  uint64_t window_cycles;
+  uint64_t window_budget_overruns;
+  uint64_t window_deadline_misses;
+  uint64_t window_skipped_periods;
+  uint64_t total_cycles;
+  uint64_t total_budget_overruns;
+  uint64_t total_deadline_misses;
+  uint64_t total_skipped_periods;
+  int32_t last_state_id;
+  int32_t has_last_miss;
+  int32_t last_miss_state_id;
+  int32_t reserved0;
+  double last_miss_period_ms;
+  double last_miss_wake_late_ms;
+  double last_miss_cycle_ms;
+  double last_miss_finish_late_ms;
+  uint64_t last_miss_count;
+  double wake_p50_ms, wake_p95_ms, wake_p99_ms, wake_max_ms;
+  double cycle_p50_ms, cycle_p95_ms, cycle_p99_ms, cycle_max_ms;
+  double interval_p50_ms, interval_p95_ms, interval_p99_ms, interval_max_ms;
+  double finish_p50_ms, finish_p95_ms, finish_p99_ms, finish_max_ms;
+} BxiRtTimingCSnapshot;
+
+typedef struct BxiRtDeadlineMissCEvent {
+  int32_t state_id;
+  int32_t reserved0;
+  double period_ms;
+  double wake_late_ms;
+  double cycle_ms;
+  double finish_late_ms;
+  uint64_t count;
+} BxiRtDeadlineMissCEvent;
+
+BXI_API_EXPORT int64_t bxi_rt_monotonic_now_ns(void);
+
+BXI_API_EXPORT BxiRtSchedulerHandle* bxi_rt_scheduler_create(
+    int64_t period_ns,
+    int64_t compute_budget_ns,
+    int64_t deadline_tolerance_ns);
+
+BXI_API_EXPORT void bxi_rt_scheduler_destroy(BxiRtSchedulerHandle* sched);
+
+BXI_API_EXPORT void bxi_rt_scheduler_request_stop(BxiRtSchedulerHandle* sched);
+
+BXI_API_EXPORT int32_t bxi_rt_scheduler_wait_until_ns(
+    BxiRtSchedulerHandle* sched,
+    int64_t target_ns);
+
+BXI_API_EXPORT void bxi_rt_scheduler_record_cycle(
+    BxiRtSchedulerHandle* sched,
+    int32_t state_id,
+    int64_t period_ns,
+    int64_t wake_late_ns,
+    int64_t cycle_ns,
+    int64_t frame_interval_ns,
+    int64_t finish_late_ns,
+    int64_t skipped_periods);
+
+BXI_API_EXPORT void bxi_rt_scheduler_reset_window(BxiRtSchedulerHandle* sched);
+
+BXI_API_EXPORT void bxi_rt_scheduler_get_timing(
+    BxiRtSchedulerHandle* sched,
+    BxiRtTimingCSnapshot* out_snap,
+    int32_t reset_window);
+
+BXI_API_EXPORT void bxi_rt_scheduler_get_status(
+    const BxiRtSchedulerHandle* sched,
+    BxiRtTimingCSnapshot* out_snap);
+
+/* ----------------- Native Policy Kernels & Dual Backends ------------------ */
+
+/* backend_type: 1 = ONNX Runtime C API, 2 = RKNN C API (librknnrt.so) */
+enum {
+  BXI_RT_BACKEND_ONNX = 1,
+  BXI_RT_BACKEND_RKNN = 2
+};
+
+typedef struct BxiRtMotionCConfig {
+  int32_t is_history_mode;
+  int32_t include_gravity;
+  int32_t reference_residual;
+  int32_t fixed_pos;
+  int32_t start_frame;
+  int32_t num_frames;
+  int32_t dof;
+  int32_t num_window_offsets;
+  const int32_t* window_offsets;
+  int32_t num_features;
+  const uint8_t* feature_kinds;
+  const int32_t* feature_history_lengths;
+} BxiRtMotionCConfig;
+
+BXI_API_EXPORT BxiRtPolicyHandle* bxi_rt_policy_create_normal(
+    int32_t backend_type,
+    const char* model_path,
+    const char* lib_path,
+    int32_t intra_op_threads,
+    int32_t rknn_core_mask,
+    int32_t dof,
+    const float* default_pos,
+    const float* kp,
+    const float* kd,
+    const float* action_scale,
+    char* err_buf,
+    size_t err_buf_size);
+
+BXI_API_EXPORT BxiRtPolicyHandle* bxi_rt_policy_create_amp(
+    int32_t backend_type,
+    const char* model_path,
+    const char* lib_path,
+    int32_t intra_op_threads,
+    int32_t rknn_core_mask,
+    int32_t full_dof,
+    const float* default_pos,
+    const float* kp,
+    const float* kd,
+    const float* action_scale,
+    const int32_t* subset_indices,
+    int32_t subset_count,
+    char* err_buf,
+    size_t err_buf_size);
+
+BXI_API_EXPORT BxiRtPolicyHandle* bxi_rt_policy_create_motion(
+    int32_t backend_type,
+    const char* model_path,
+    const char* lib_path,
+    int32_t intra_op_threads,
+    int32_t rknn_core_mask,
+    const BxiRtMotionCConfig* cfg,
+    const float* default_pos,
+    const float* kp,
+    const float* kd,
+    const float* action_scale,
+    const float* motion_quat_wxyz,
+    const float* motion_joint_pos,
+    const float* motion_joint_vel,
+    char* err_buf,
+    size_t err_buf_size);
+
+BXI_API_EXPORT void bxi_rt_policy_destroy(BxiRtPolicyHandle* pol);
+
+BXI_API_EXPORT void bxi_rt_policy_reset(
+    BxiRtPolicyHandle* pol,
+    const float* joint_pos,
+    const float* joint_vel,
+    const double* quat_wxyz,
+    const double* omega,
+    const float* cmd_vel);
+
+BXI_API_EXPORT void bxi_rt_policy_configure_range(
+    BxiRtPolicyHandle* pol,
+    int32_t start_frame,
+    int32_t end_frame);
+
+BXI_API_EXPORT int32_t bxi_rt_policy_finished(
+    const BxiRtPolicyHandle* pol,
+    int32_t trim);
+
+BXI_API_EXPORT int32_t bxi_rt_policy_step(
+    BxiRtPolicyHandle* pol,
+    const float* joint_pos,
+    const float* joint_vel,
+    const double* quat_wxyz,
+    const double* omega,
+    const float* cmd_vel,
+    const float* base_lin_vel,
+    double dt_sec,
+    int32_t advance,
+    int32_t advance_motion,
+    float* out_target_pos,
+    float* out_est_vel,
+    char* err_buf,
+    size_t err_buf_size);
+
+/* ------------------ 50 Hz Zero-GIL Control Engine C API ------------------- */
+
+typedef int32_t (*BxiRtSyncCallbackFn)(
+    int32_t reason,
+    double dt_sec,
+    float* out_pos,
+    float* out_vel,
+    float* out_torque,
+    float* out_kp,
+    float* out_kd,
+    int32_t dof,
+    int32_t* out_state_id,
+    int64_t* out_next_period_ns);
+
+typedef void (*BxiRtMessageCallbackFn)(const char* message);
+
+typedef struct BxiRtStateCSpec {
+  int32_t state_id;
+  int32_t kind;
+  int64_t desired_period_ns;
+  int32_t primary_policy_id;
+  int32_t secondary_policy_id;
+
+  int32_t robot_dof;
+  int32_t policy_dof;
+  const int32_t* gather_indices;
+
+  int32_t scatter_source_dof;
+  int32_t num_selected;
+  const int32_t* selected_source_indices;
+  const int32_t* selected_robot_indices;
+  int32_t num_missing;
+  const int32_t* missing_robot_indices;
+  const float* missing_pos;
+  const float* missing_kp;
+  const float* missing_kd;
+
+  int32_t has_speed_profile;
+  float speed_profile[9];  /* vx_s, vx_min, vx_max, vy_s, vy_min, vy_max, yw_s, yw_min, yw_max */
+  int32_t use_xy_ema;
+  float xy_ema_prev_weight;
+
+  int32_t check_orientation_safety;
+  int32_t has_replay_finish;
+  int32_t check_finish_before_step;
+  int32_t end_frame_trim;
+  int32_t playing;
+
+  const float* fixed_pos;
+  const float* fixed_kp;
+  const float* fixed_kd;
+  float protection_kp;
+  float protection_kd;
+
+  int32_t clip_frames;
+  int32_t clip_dof;
+  float clip_fps;
+  const int32_t* clip_policy_indices;
+  const float* clip_positions;
+
+  int32_t hello_wave_robot_indices[3];
+  float hello_wave_kp[3];
+  float hello_wave_kd[3];
+  int32_t hello_head_robot_indices[2];
+  float hello_head_kp;
+  float hello_head_kd;
+} BxiRtStateCSpec;
+
+typedef struct BxiRtTransitionStepCSpec {
+  int32_t type;
+  int32_t curve;
+  int32_t kp_from;
+  int32_t kd_from;
+  double duration_sec;
+  int32_t sample_from;
+  int32_t sample_to;
+  int32_t advance_from;
+  int32_t advance_to;
+} BxiRtTransitionStepCSpec;
+
+typedef struct BxiRtEngineCTelemetry {
+  uint64_t loop_count;
+  uint64_t native_zero_gil_cycles;
+  uint64_t python_fallback_cycles;
+  int32_t active_state_id;
+  int32_t in_transition;
+  int32_t imu_protection_latched;
+  int32_t reserved0;
+  double state_elapsed_sec;
+  float current_cmd_vel[3];
+  float transition_elapsed_sec;
+} BxiRtEngineCTelemetry;
+
+BXI_API_EXPORT BxiRtEngineHandle* bxi_rt_engine_create(
+    BxiFastIoHandle* fast_io,
+    int64_t period_ns,
+    int64_t compute_budget_ns,
+    int64_t deadline_tolerance_ns,
+    const int32_t* cpu_affinity,
+    int32_t num_cpus,
+    int32_t realtime_priority,
+    BxiRtSyncCallbackFn sync_cb,
+    BxiRtMessageCallbackFn warn_cb,
+    BxiRtMessageCallbackFn fatal_cb);
+
+BXI_API_EXPORT void bxi_rt_engine_destroy(BxiRtEngineHandle* eng);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_configure_robot(
+    BxiRtEngineHandle* eng,
+    int32_t robot_dof,
+    int32_t imu_required,
+    double imu_timeout_sec,
+    float imu_prot_kp,
+    float imu_prot_kd,
+    int32_t imu_prot_state_id,
+    int32_t zero_torque_state_id,
+    int32_t override_allow_in_zero_torque);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_attach_policy(
+    BxiRtEngineHandle* eng,
+    BxiRtPolicyHandle* pol);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_register_state(
+    BxiRtEngineHandle* eng,
+    const BxiRtStateCSpec* spec);
+
+BXI_API_EXPORT void bxi_rt_engine_set_state_playing(
+    BxiRtEngineHandle* eng,
+    int32_t state_slot,
+    int32_t playing);
+
+BXI_API_EXPORT void bxi_rt_engine_set_state_after_rule(
+    BxiRtEngineHandle* eng,
+    int32_t state_slot,
+    double after_sec);
+
+BXI_API_EXPORT void bxi_rt_engine_update_nav_cmd(
+    BxiRtEngineHandle* eng,
+    int32_t enabled,
+    float vx,
+    float vy,
+    float vyaw);
+
+BXI_API_EXPORT void bxi_rt_engine_commit_plan(
+    BxiRtEngineHandle* eng,
+    uint64_t generation,
+    int32_t startup_complete,
+    int32_t active_state_slot,
+    int32_t in_transition,
+    int32_t from_state_slot,
+    int32_t to_state_slot,
+    const BxiRtTransitionStepCSpec* steps,
+    int32_t num_steps);
+
+BXI_API_EXPORT void bxi_rt_engine_sync_last_frame(
+    BxiRtEngineHandle* eng,
+    const float* pos,
+    const float* vel,
+    const float* torque,
+    const float* kp,
+    const float* kd,
+    int32_t dof);
+
+/* Read from the synchronous control callback or while stopped. */
+BXI_API_EXPORT double bxi_rt_engine_read_last_frame(
+    const BxiRtEngineHandle* eng, float* pos, float* vel, float* torque,
+    float* kp, float* kd, int32_t dof);
+BXI_API_EXPORT void bxi_rt_engine_request_sync(BxiRtEngineHandle* eng);
+BXI_API_EXPORT void bxi_rt_engine_clear_imu_protection(BxiRtEngineHandle* eng);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_start(BxiRtEngineHandle* eng);
+
+BXI_API_EXPORT void bxi_rt_engine_request_stop(BxiRtEngineHandle* eng);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_stop(BxiRtEngineHandle* eng, double timeout_sec);
+
+BXI_API_EXPORT int64_t bxi_rt_engine_maintenance_wait_ns(
+    const BxiRtEngineHandle* eng,
+    int64_t minimum_ns);
+
+BXI_API_EXPORT void bxi_rt_engine_get_timing(
+    BxiRtEngineHandle* eng,
+    BxiRtTimingCSnapshot* out_snap,
+    int32_t reset_window);
+
+BXI_API_EXPORT void bxi_rt_engine_get_status(
+    const BxiRtEngineHandle* eng,
+    BxiRtTimingCSnapshot* out_snap);
+
+BXI_API_EXPORT int32_t bxi_rt_engine_pop_miss(
+    BxiRtEngineHandle* eng,
+    BxiRtDeadlineMissCEvent* out_miss);
+
+BXI_API_EXPORT void bxi_rt_engine_get_telemetry(
+    const BxiRtEngineHandle* eng,
+    BxiRtEngineCTelemetry* out_tel);
 
 #ifdef __cplusplus
 }

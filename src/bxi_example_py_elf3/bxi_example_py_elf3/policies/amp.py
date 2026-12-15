@@ -15,6 +15,7 @@ from bxi_example_py_elf3.framework.inference.runtime import (
     InferenceRuntime,
     default_runtime,
 )
+from bxi_example_py_elf3.framework.runtime.native_engine import NativePolicyHandle
 
 
 class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
@@ -180,6 +181,17 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
             np.zeros(3),  # 初始角速度
             np.array([0.0, 0.0, 0.0]),  # 初始命令速度
         )
+        self._native_policy = NativePolicyHandle.try_create_amp(
+            self._backend,
+            spec,
+            self._parameters.default_position,
+            self._parameters.kp,
+            self._parameters.kd,
+            self._parameters.action_scale,
+            self._model_indices,
+        )
+        if self._native_policy is not None:
+            self._backend.close()
 
     def step(
         self,
@@ -198,6 +210,21 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         cmd_vel = frame.command
         if cmd_vel is None:
             raise ValueError("HumanoidGaitPolicyLiteIsaaclab requires frame.command")
+        if self._native_policy is not None:
+            self._native_policy.step_into(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                cmd_vel,
+                None,
+                dt,
+                advance=advance,
+                advance_motion=advance,
+                out_target_pos=self._target,
+                out_est_vel=self._estimated_velocity,
+            )
+            return self.output
         # 如果启用了额外观测（步态），先更新步态相位，使观测包含当前相位
         if self.extra_obs_dim > 0 and advance:
             # 计数并计算当前相位
@@ -301,6 +328,14 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
             frame.angular_velocity,
             self._command,
         )
+        if self._native_policy is not None:
+            self._native_policy.reset(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                self._command,
+            )
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -381,4 +416,7 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         self._history.write_into(self._obs)
 
     def close(self):
+        if getattr(self, "_native_policy", None) is not None:
+            self._native_policy.close()
+            self._native_policy = None
         self._backend.close()

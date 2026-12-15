@@ -29,6 +29,12 @@ set +u
 source /opt/ros/humble/setup.bash
 source /opt/bxi/bxi_ros2_pkg/setup.bash
 source /opt/bxi/bxi_rl_controller_ros2_example/setup.bash
+if [ -r /etc/bxi/rt_pinning.env ]; then
+    set -a
+    # shellcheck disable=SC1091
+    source /etc/bxi/rt_pinning.env
+    set +a
+fi
 set -u
 
 exec ros2 launch remote_controller remote_controller.launch.py

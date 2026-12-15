@@ -47,8 +47,10 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         self._navigation_command_lock = Lock()
         self._cmd_vel_subscription = None
         self._invalid_cmd_vel_warned = False
+        self._ctx_ref: RobotControlContext | None = None
 
     def on_bind(self, ctx: RobotControlContext) -> None:
+        self._ctx_ref = ctx
         self._cmd_vel_subscription = ctx.ros_node.create_subscription(
             Twist,
             self._CMD_VEL_TOPIC,
@@ -60,13 +62,16 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         )
 
     def on_unbind(self, ctx: RobotControlContext) -> None:
+        self._ctx_ref = None
         subscription = self._cmd_vel_subscription
         self._cmd_vel_subscription = None
         if subscription is not None:
             ctx.ros_node.destroy_subscription(subscription)
 
     def on_enter(self, ctx: RobotControlContext) -> None:
-        self._navigation_control = False
+        with self._navigation_command_lock:
+            self._navigation_control = False
+            self._sync_navigation()
         if self._active_policy is None:
             self.on_prepare(ctx, self)
 
@@ -82,7 +87,13 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
         with self._navigation_command_lock:
             self._navigation_command[:] = command
+            self._sync_navigation()
         self._invalid_cmd_vel_warned = False
+
+    def _sync_navigation(self) -> None:
+        coord = getattr(self._ctx_ref, "_native_coordinator", None)
+        if coord is not None:
+            coord.update_navigation(self._navigation_control, self._navigation_command)
 
     def get_cmd_vel(self, ctx: RobotControlContext) -> np.ndarray:
         if not self._navigation_control:
@@ -102,6 +113,9 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         ctx: RobotControlContext,
         from_state: StateBehavior[RobotControlContext],
     ) -> None:
+        with self._navigation_command_lock:
+            self._navigation_control = False
+            self._sync_navigation()
         self._walk = self._policy.get()
         self._stand = self._standing_policy.get()
         self._active_policy = self._walk
@@ -184,7 +198,9 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def on_action(self, ctx: RobotControlContext, action_name: str) -> bool:
         if action_name != "toggle_navigation_control":
             return False
-        self._navigation_control = not self._navigation_control
+        with self._navigation_command_lock:
+            self._navigation_control = not self._navigation_control
+            self._sync_navigation()
         control_source = (
             f"navigation topic={self._CMD_VEL_TOPIC}"
             if self._navigation_control

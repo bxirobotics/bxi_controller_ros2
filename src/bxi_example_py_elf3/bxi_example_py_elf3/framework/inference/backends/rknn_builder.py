@@ -10,11 +10,30 @@ import json
 import logging
 import os
 from pathlib import Path
+import sys
 import tempfile
 
 from ..model import RknnArtifact
 
 _LOGGER = logging.getLogger("bxi.rknn_builder")
+
+
+def _log_info(message: str) -> None:
+    try:
+        from rclpy.logging import get_logger as ros_get_logger
+    except Exception:
+        ros_get_logger = None
+    if ros_get_logger is not None:
+        try:
+            ros_get_logger("bxi.rknn_builder").info(message)
+            return
+        except Exception:
+            pass
+    if _LOGGER.hasHandlers():
+        _LOGGER.info("%s", message)
+    else:
+        sys.stderr.write(f"[INFO] [bxi.rknn_builder] {message}\n")
+        sys.stderr.flush()
 
 
 RKNN_CONVERT_ENV = "BXI_RKNN_CONVERT_ON_LOAD"
@@ -612,11 +631,9 @@ def prepare_rknn_artifact(artifact: RknnArtifact) -> RknnPreparation:
                         target=settings.target,
                     )
 
-            _LOGGER.info(
-                "[RL] 开始将 ONNX 转换为 RKNN 模型 target=%s src=%s dst=%s",
-                settings.target,
-                source,
-                destination,
+            _log_info(
+                f"[RL] 开始将 ONNX 转换为 RKNN 模型 target={settings.target} "
+                f"src={source} dst={destination}"
             )
             _convert(
                 source,
@@ -627,10 +644,9 @@ def prepare_rknn_artifact(artifact: RknnArtifact) -> RknnPreparation:
                 previous,
                 installed_version,
             )
-            _LOGGER.info(
-                "[RL] RKNN 模型转换完成并已缓存 target=%s dst=%s",
-                settings.target,
-                destination,
+            _log_info(
+                f"[RL] RKNN 模型转换完成并已缓存 target={settings.target} "
+                f"dst={destination}"
             )
             return RknnPreparation(
                 True,

@@ -72,22 +72,25 @@ class DanceState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         if self.policy.finished():
-            self.policy.configure_range(start_frame=self.start_frame)
-            self.policy.reset(ctx.inference_frame)
-            ctx.request_state(
-                "com.bxi.basic_actions/normal",
-                trigger="motion_finished",
-                transition={
-                    "profile": "dual_running_blend",
-                    "duration": 0.5,
-                    "sample_from": False,
-                },
-            )
+            self.on_replay_finished(ctx)
             return
         if ctx.is_orientation_unsafe(ctx.current_quat_xyzw):
             ctx.request_state("com.bxi.basic_actions/zero_torque", trigger="safety")
             return
         self._apply_frame(ctx, self.sample_running_frame(ctx, dt, advance=True))
+
+    def on_replay_finished(self, ctx: RobotControlContext) -> None:
+        self.policy.configure_range(start_frame=self.start_frame)
+        self.policy.reset(ctx.inference_frame)
+        ctx.request_state(
+            "com.bxi.basic_actions/normal",
+            trigger="motion_finished",
+            transition={
+                "profile": "dual_running_blend",
+                "duration": 0.5,
+                "sample_from": False,
+            },
+        )
 
     def on_action(self, ctx: RobotControlContext, action_name: str) -> bool:
         if action_name != "toggle_pause":

@@ -24,6 +24,7 @@ from bxi_example_py_elf3.framework.inference.runtime import (
     default_runtime,
 )
 from bxi_example_py_elf3.framework.joints import JointParameterSet
+from bxi_example_py_elf3.framework.runtime.native_engine import NativePolicyHandle
 
 
 def _csv_floats(value: str) -> np.ndarray:
@@ -172,6 +173,24 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         np.copyto(self._target, self._parameters.default_position)
         self._joint_delta = np.empty(self.num_actions, dtype=np.float32)
         self._scaled_action = np.empty(self.num_actions, dtype=np.float32)
+        self._native_policy = NativePolicyHandle.try_create_motion(
+            self._backend,
+            spec,
+            is_history_mode=False,
+            include_gravity=self._include_gravity,
+            reference_residual=False,
+            fixed_pos=self.fixed_pos,
+            start_frame=self._start_frame,
+            default_pos=self._parameters.default_position,
+            kp=self._parameters.kp,
+            kd=self._parameters.kd,
+            action_scale=self._parameters.action_scale,
+            motion_quat_wxyz=self.motionquat,
+            motion_joint_pos=self.motioninputpos,
+            motion_joint_vel=self.motioninputvel,
+        )
+        if self._native_policy is not None:
+            self._backend.close()
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -189,13 +208,30 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         if not advance and alignment_samples:
             np.copyto(self._alignment_checkpoint, self.init_to_world)
         joints = self.bind_joints(frame)
+        if self._native_policy is not None:
+            self._native_policy.step_into(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                None,
+                None,
+                dt,
+                advance=advance,
+                advance_motion=advance,
+                out_target_pos=self._target,
+            )
+            if advance:
+                self.advance(dt)
+            self._policy_output.completed = self._native_policy.finished()
+            return self.output
         self._build_input(
             joints.position,
             joints.velocity,
             frame.quat_wxyz,
             frame.angular_velocity,
         )
-        self._time_input[0, 0] = int(self._frame)
+        self._time_input[0, 0] = int(math.floor(self._frame + 1e-9))
         raw = self._backend.run(self._inputs)["actions"]
         np.copyto(self._action, np.asarray(raw).reshape(-1))
         if advance:
@@ -221,7 +257,7 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         return self.output
 
     def _build_input(self, q, dq, quat, omega):
-        t = min(int(self._frame), self.motioninputpos.shape[0] - 1)
+        t = min(int(math.floor(self._frame + 1e-9)), self.motioninputpos.shape[0] - 1)
         motion_quat = self.motionquat[t, 0, :]
         if self.fixed_pos:
             if self._alignment_samples < 2:
@@ -257,14 +293,24 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
             self._start_frame = int(start_frame)
         if end_frame is not None:
             self._end_frame = int(end_frame)
+        if self._native_policy is not None:
+            self._native_policy.configure_range(self._start_frame, self._end_frame)
 
     def reset(self, frame: InferenceFrame) -> None:
-        self.bind_joints(frame)
+        joints = self.bind_joints(frame)
         self._frame = float(self._start_frame)
         self._alignment_samples = 0
         self._action.fill(0.0)
         self._previous_action.fill(0.0)
         np.copyto(self._target, self._parameters.default_position)
+        if self._native_policy is not None:
+            self._native_policy.reset(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                None,
+            )
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -275,9 +321,14 @@ class _LegacyMotionPolicy(_MotionGeometry, JointPolicy):
         self._frame += 50.0 * dt
 
     def finished(self, trim: int = 0) -> bool:
-        return self._frame > self._end_frame - trim
+        if self._native_policy is not None:
+            return self._native_policy.finished(trim)
+        return self._frame > (self._end_frame - trim) + 1e-9
 
     def close(self):
+        if self._native_policy is not None:
+            self._native_policy.close()
+            self._native_policy = None
         self._backend.close()
         self.motion.close()
 
@@ -468,6 +519,27 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
             offset += width
         if offset != self.num_obs:
             raise ValueError(f"obs dim mismatch: layout={offset}, model={self.num_obs}")
+        self._native_policy = NativePolicyHandle.try_create_motion(
+            self._backend,
+            spec,
+            is_history_mode=True,
+            include_gravity=True,
+            reference_residual=self._reference_residual,
+            fixed_pos=self.fixed_pos,
+            start_frame=self._start_frame,
+            default_pos=self._parameters.default_position,
+            kp=self._parameters.kp,
+            kd=self._parameters.kd,
+            action_scale=self._parameters.action_scale,
+            motion_quat_wxyz=self.motionquat,
+            motion_joint_pos=self.motioninputpos,
+            motion_joint_vel=self.motioninputvel,
+            window_offsets=[int(v) for v in self.command_window_offsets],
+            observation_names=self.observation_names,
+            observation_history_lengths=self.observation_history_lengths,
+        )
+        if self._native_policy is not None:
+            self._backend.close()
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -490,6 +562,25 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         if not advance and alignment_samples:
             np.copyto(self._alignment_checkpoint, self.init_to_world)
         joints = self.bind_joints(frame)
+        if self._native_policy is not None:
+            if "base_lin_vel" in self._feature_values and frame.base_linear_velocity is None:
+                raise ValueError("current model requires base_lin_vel_b")
+            self._native_policy.step_into(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                None,
+                frame.base_linear_velocity,
+                dt,
+                advance=advance,
+                advance_motion=bool(advance_motion),
+                out_target_pos=self._target,
+            )
+            if advance_motion:
+                self.advance(dt)
+            self._policy_output.completed = self._native_policy.finished()
+            return self.output
         self._build_input(
             joints.position,
             joints.velocity,
@@ -499,7 +590,7 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
             frame.world_position,
             advance_history=advance,
         )
-        self._time_input[0, 0] = int(self._frame)
+        self._time_input[0, 0] = int(math.floor(self._frame + 1e-9))
         outputs = self._backend.run(self._inputs)
         np.copyto(self._action, np.asarray(outputs["actions"]).reshape(-1))
         if advance:
@@ -538,7 +629,7 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         *,
         advance_history: bool,
     ):
-        t = min(int(self._frame), self._end_frame)
+        t = min(int(math.floor(self._frame + 1e-9)), self._end_frame)
         motion_quat = self.motionquat[t, 0, :]
         if self.fixed_pos:
             if self._alignment_samples < 2:
@@ -598,9 +689,11 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
             self._start_frame = int(start_frame)
         if end_frame is not None:
             self._end_frame = int(end_frame)
+        if self._native_policy is not None:
+            self._native_policy.configure_range(self._start_frame, self._end_frame)
 
     def reset(self, frame: InferenceFrame) -> None:
-        self.bind_joints(frame)
+        joints = self.bind_joints(frame)
         self._frame = float(self._start_frame)
         self._alignment_samples = 0
         self._action.fill(0.0)
@@ -608,6 +701,14 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         np.copyto(self._target, self._parameters.default_position)
         for history in self.history_buffers.values():
             history.clear()
+        if self._native_policy is not None:
+            self._native_policy.reset(
+                joints.position,
+                joints.velocity,
+                frame.quat_wxyz,
+                frame.angular_velocity,
+                None,
+            )
         self.publish_output(
             self._target,
             self._parameters.kp,
@@ -618,9 +719,14 @@ class _HistoryMotionPolicy(_MotionGeometry, JointPolicy):
         self._frame += 50.0 * dt
 
     def finished(self, trim: int = 0) -> bool:
-        return self._frame > self._end_frame - trim
+        if self._native_policy is not None:
+            return self._native_policy.finished(trim)
+        return self._frame > (self._end_frame - trim) + 1e-9
 
     def close(self):
+        if self._native_policy is not None:
+            self._native_policy.close()
+            self._native_policy = None
         self._backend.close()
         self.motion.close()
 

@@ -988,7 +988,11 @@ def test_normal_normal_run_and_amp_run_states() -> None:
 
     # --- NormalState ---
     pol_norm = _DeterministicPolicy(ELF3_POLICY_JOINTS, base_pos=0.1, step_inc=0.05)
-    norm_state = basic.NormalState("normal", 10, reg.provide(basic.NORMAL_POLICY, pol_norm))
+    standing = _DeterministicPolicy(ELF3_POLICY_JOINTS)
+    norm_state = basic.NormalState(
+        "normal", 10, reg.provide(basic.NORMAL_POLICY, pol_norm),
+        reg.provide(basic.STANDING_POLICY, standing),
+    )
     norm_state.speed_profile_name = "walk"
     norm_log = _bind_logger(norm_state)
 
@@ -1233,6 +1237,8 @@ def test_recover_state_pitch_selection_rejection_and_completion() -> None:
         reg.provide(basic.RECOVER_FACE_POLICY, face_pol),
     )
 
+    _bind_logger(recover)
+
     # Upright pose (pitch = 0): unavailable, rejected on enter -> requests zero_torque
     ctx.current_quat_xyzw[:] = [0.0, 0.0, 0.0, 1.0]
     assert recover.is_available(ctx) is False
@@ -1383,7 +1389,8 @@ def test_all_three_mod_plugins_register_resources_and_build_states(
     for key, meta in reg_basic.registered.items():
         loaded = meta["factory"](res_ctx_basic)
         assert loaded["tag"] in {"gait", "normal_run", "dance_v3", "clip"}
-    assert len(load_calls) == 9
+    assert len(load_calls) == 10
+    assert reg_basic.registered[basic.STANDING_POLICY]["policy"] == "startup"
 
     # --- com.bxi.back_flip and com.bxi.forward_flip plugins ---
     for mod_id, plugin_mod, expected_state, expected_start_frame in (

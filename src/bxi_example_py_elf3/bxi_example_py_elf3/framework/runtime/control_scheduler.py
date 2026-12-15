@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import ctypes
 from dataclasses import dataclass
 import math
 from threading import current_thread, Event, Lock, Thread
@@ -16,6 +17,9 @@ from bxi_example_py_elf3.framework.platform.cpu_affinity import (
     format_cpu_set,
 )
 from ._schema import log_at
+from .native_engine import CTimingSnapshot, format_c_timing_dict, load_rt_library
+
+_BUILTIN_MONOTONIC_NS = time.monotonic_ns
 
 
 @dataclass(frozen=True)
@@ -129,6 +133,19 @@ class ControlScheduler:
         self._last_miss: dict[str, object] | None = None
         self._fatal_error: str | None = None
         self._next_wake_ns: int | None = None
+        self._rt_lib = load_rt_library()
+        self._c_sched: int | None = None
+        if self._rt_lib is not None:
+            h = self._rt_lib.bxi_rt_scheduler_create(
+                self.period_ns,
+                self.compute_budget_ns,
+                self.deadline_tolerance_ns,
+            )
+            self._c_sched = int(h) if h else None
+        self._c_timing_buf = CTimingSnapshot()
+        self._state_id_to_name: dict[int, str] = {0: "startup"}
+        self._name_to_state_id: dict[str, int] = {"startup": 0}
+        self._next_state_id = 1
 
     @property
     def is_running(self) -> bool:
@@ -146,10 +163,28 @@ class ControlScheduler:
 
         return self._period_sec
 
+    def __del__(self) -> None:
+        try:
+            if getattr(self, "_c_sched", None) is not None and self._rt_lib is not None:
+                self._rt_lib.bxi_rt_scheduler_destroy(self._c_sched)
+                self._c_sched = None
+        except Exception:
+            pass
+
     def start(self) -> None:
         if self.is_running:
             return
         self._stop_event.clear()
+        if self._rt_lib is not None and time.monotonic_ns is _BUILTIN_MONOTONIC_NS:
+            if self._c_sched is not None:
+                self._rt_lib.bxi_rt_scheduler_destroy(self._c_sched)
+                self._c_sched = None
+            h = self._rt_lib.bxi_rt_scheduler_create(
+                self.period_ns,
+                self.compute_budget_ns,
+                self.deadline_tolerance_ns,
+            )
+            self._c_sched = int(h) if h else None
         thread = Thread(
             target=self._run,
             name=self._thread_name,
@@ -178,9 +213,13 @@ class ControlScheduler:
     def request_stop(self) -> None:
         """Signal shutdown without joining (safe from ROS context callbacks)."""
         self._stop_event.set()
+        if self._c_sched is not None and self._rt_lib is not None:
+            self._rt_lib.bxi_rt_scheduler_request_stop(self._c_sched)
 
     def stop(self, timeout_sec: float = 5.0) -> None:
         self._stop_event.set()
+        if self._c_sched is not None and self._rt_lib is not None:
+            self._rt_lib.bxi_rt_scheduler_request_stop(self._c_sched)
         thread = self._thread
         if thread is None:
             return
@@ -191,6 +230,23 @@ class ControlScheduler:
         self._thread = None
 
     def timing_snapshot(self, *, reset_window: bool = False) -> dict[str, object]:
+        if self._c_sched is not None and self._rt_lib is not None:
+            with self._stats_lock:
+                self._rt_lib.bxi_rt_scheduler_get_timing(
+                    self._c_sched,
+                    ctypes.byref(self._c_timing_buf),
+                    1 if reset_window else 0,
+                )
+                fatal_error = self._fatal_error
+                period_ms = self.period_ns / 1_000_000.0
+                snapshot = format_c_timing_dict(
+                    self._c_timing_buf,
+                    lambda sid: self._state_id_to_name.get(sid, self._last_state),
+                    fatal_error,
+                    status_only=False,
+                )
+            snapshot["period_ms"] = period_ms
+            return snapshot
         with self._stats_lock:
             if reset_window:
                 wake, self._wake_ns = self._wake_ns, []
@@ -241,6 +297,21 @@ class ControlScheduler:
 
     def status_snapshot(self) -> dict[str, object]:
         """Return cumulative counters without percentile work on the hot path."""
+        if self._c_sched is not None and self._rt_lib is not None:
+            with self._stats_lock:
+                self._rt_lib.bxi_rt_scheduler_get_status(
+                    self._c_sched, ctypes.byref(self._c_timing_buf)
+                )
+                fatal_error = self._fatal_error
+                period_ms = self.period_ns / 1_000_000.0
+                snapshot = format_c_timing_dict(
+                    self._c_timing_buf,
+                    lambda sid: self._state_id_to_name.get(sid, self._last_state),
+                    fatal_error,
+                    status_only=True,
+                )
+            snapshot["period_ms"] = period_ms
+            return snapshot
         with self._stats_lock:
             return {
                 "period_ms": self.period_ns / 1_000_000.0,
@@ -430,6 +501,16 @@ class ControlScheduler:
         return next_release_ns + skipped * period_ns
 
     def _wait_until(self, target_ns: int) -> bool:
+        if (
+            self._c_sched is not None
+            and self._rt_lib is not None
+            and time.monotonic_ns is _BUILTIN_MONOTONIC_NS
+        ):
+            return bool(
+                self._rt_lib.bxi_rt_scheduler_wait_until_ns(
+                    self._c_sched, int(target_ns)
+                )
+            )
         while not self._stop_event.is_set():
             remaining_ns = target_ns - time.monotonic_ns()
             if remaining_ns <= 0:
@@ -454,6 +535,39 @@ class ControlScheduler:
         deadline_missed: bool,
         skipped_periods: int,
     ) -> dict[str, object] | None:
+        if self._c_sched is not None and self._rt_lib is not None:
+            miss_event: dict[str, object] | None = None
+            with self._stats_lock:
+                self._total_cycles += 1
+                self._last_state = result.state
+                sid = self._name_to_state_id.get(result.state)
+                if sid is None:
+                    sid = self._next_state_id
+                    self._next_state_id += 1
+                    self._name_to_state_id[result.state] = sid
+                    self._state_id_to_name[sid] = result.state
+                self._rt_lib.bxi_rt_scheduler_record_cycle(
+                    self._c_sched,
+                    int(sid),
+                    int(period_ns),
+                    int(wake_late_ns),
+                    int(cycle_ns),
+                    int(frame_interval_ns),
+                    int(finish_late_ns),
+                    int(skipped_periods),
+                )
+                if deadline_missed:
+                    self._total_deadline_misses += 1
+                    miss_event = {
+                        "state": result.state,
+                        "period_ms": period_ns / 1_000_000.0,
+                        "wake_late_ms": wake_late_ns / 1_000_000.0,
+                        "cycle_ms": cycle_ns / 1_000_000.0,
+                        "finish_late_ms": finish_late_ns / 1_000_000.0,
+                        "count": self._total_deadline_misses,
+                    }
+                    self._last_miss = miss_event
+            return miss_event
         miss_event: dict[str, object] | None = None
         with self._stats_lock:
             self._window_cycles += 1
@@ -505,6 +619,8 @@ class ControlScheduler:
             )
 
     def _reset_window_locked(self) -> None:
+        if getattr(self, "_c_sched", None) is not None and self._rt_lib is not None:
+            self._rt_lib.bxi_rt_scheduler_reset_window(self._c_sched)
         self._wake_ns: list[int] = []
         self._cycle_ns: list[int] = []
         self._frame_interval_ns: list[int] = []

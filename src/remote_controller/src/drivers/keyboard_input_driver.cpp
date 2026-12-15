@@ -89,7 +89,14 @@ private:
     {
         const int tty_fd = isatty(STDIN_FILENO) ? STDIN_FILENO : open("/dev/tty", O_RDONLY);
         if (tty_fd < 0) {
-            log(LogLevel::kError, "打开键盘终端失败 device=" + config_.name);
+            const int open_errno = errno;
+            const LogLevel level = (open_errno == ENOENT || open_errno == ENXIO)
+                ? LogLevel::kDebug
+                : LogLevel::kError;
+            log(
+                level,
+                "打开键盘终端失败 device=" + config_.name +
+                " errno=" + std::to_string(open_errno));
             return;
         }
 

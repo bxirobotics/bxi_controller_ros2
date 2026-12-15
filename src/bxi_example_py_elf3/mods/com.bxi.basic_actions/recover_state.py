@@ -64,11 +64,12 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     def on_enter(self, ctx: RobotControlContext) -> None:
         self.playing = True
         if not self.motion_selected:
-            pitch_deg = math.degrees(self._pitch_rad(ctx.current_quat_xyzw))
-            self.logger.warning(
-                f"[RL] 起身恢复姿态不满足条件，退回零力矩 "
-                f"pitch={pitch_deg:.1f} min_abs_pitch=45.0"
-            )
+            if self._logger is not None:
+                pitch_deg = math.degrees(self._pitch_rad(ctx.current_quat_xyzw))
+                self._logger.warning(
+                    f"[RL] 起身恢复姿态不满足条件，退回零力矩 "
+                    f"pitch={pitch_deg:.1f} min_abs_pitch=45.0"
+                )
             ctx.request_state(
                 "com.bxi.basic_actions/zero_torque",
                 trigger="recover_pose_rejected",
@@ -118,14 +119,17 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         if not self.motion_selected:
             return
         if self.policy.finished(self.end_frame_trim):
-            ctx.request_state(
-                "com.bxi.basic_actions/normal",
-                trigger="recover_finished",
-                transition={
-                    "profile": "dual_running_blend",
-                    "duration": 0.5,
-                    "sample_from": True,
-                },
-            )
+            self.on_replay_finished(ctx)
             return
         self._apply_frame(ctx, self.sample_running_frame(ctx, dt, advance=True))
+
+    def on_replay_finished(self, ctx: RobotControlContext) -> None:
+        ctx.request_state(
+            "com.bxi.basic_actions/normal",
+            trigger="recover_finished",
+            transition={
+                "profile": "dual_running_blend",
+                "duration": 0.5,
+                "sample_from": True,
+            },
+        )

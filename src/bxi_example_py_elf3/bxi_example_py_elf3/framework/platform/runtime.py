@@ -24,6 +24,7 @@ from bxi_example_py_elf3.framework.runtime.control_scheduler import (
 from bxi_example_py_elf3.framework.runtime.controller import RobotControlFramework
 from bxi_example_py_elf3.framework.runtime.logging import LoggingConfig, ScopedLoggers
 from bxi_example_py_elf3.framework.runtime.mod_nodes import ExecutorLike
+from bxi_example_py_elf3.framework.runtime.native_engine import NativeControlCoordinator
 from .api import ControlPlatformAdapter
 from .cpu_usage import SystemCpuUsage
 from .config import ControlRuntimeConfig
@@ -54,6 +55,7 @@ class RobotControlRuntime:
             if key not in {"control_runtime", "logging"}
         }
         self._platform = platform
+        self._built_in_mod_root = built_in_mod_root.resolve()
         root_logger = ros_node.get_logger()
         self.loggers = ScopedLoggers(
             root_logger,
@@ -107,11 +109,24 @@ class RobotControlRuntime:
             fatal_callback=self._on_control_fatal,
             deadline_miss_callback=self._enqueue_deadline_miss,
         )
+        self._native_coordinator = NativeControlCoordinator.try_create(
+            runtime=self,
+            fast_io=getattr(platform, "_fast_io", None),
+            control_cpus=control_cpus,
+        )
+        self.framework._native_coordinator = self._native_coordinator
+        self._transition_logs: SimpleQueue[str] = SimpleQueue()
+        if self._native_coordinator is not None:
+            # rclpy discovers caller locations with inspect and filesystem I/O.
+            # Keep transition INFO output off the control thread.
+            self.framework.state_machine.transition_info = self._transition_logs.put
         self._log("debug", f"[RL] CPU 亲和性规划完成 detail={self.cpu_affinity_plan.describe()}")
         self.framework.log_startup()
 
     @property
     def is_running(self) -> bool:
+        if self._native_coordinator is not None:
+            return self._started and self._native_coordinator.is_running
         return self._started and self.scheduler.is_running
 
     @property
@@ -148,33 +163,53 @@ class RobotControlRuntime:
         self._maintenance_thread = maintenance_thread
         try:
             maintenance_thread.start()
-            self.scheduler.start()
+            if self._native_coordinator is not None:
+                self._native_coordinator.start()
+                self._log(
+                    "info",
+                    f"[RL] C++ 零 GIL 实时控制引擎已启动 period_ms={self.config.period_sec * 1000.0:.2f} "
+                    f"budget_ms={self.config.compute_budget_sec * 1000.0:.2f}",
+                )
+            else:
+                self.scheduler.start()
             self._started = True
         except BaseException:
             self._stop_event.set()
-            self.scheduler.stop()
+            if self._native_coordinator is not None:
+                self._native_coordinator.stop()
+            else:
+                self.scheduler.stop()
             self._join_maintenance_thread()
             self._restore_python_switch_interval()
+            if hasattr(gc, "unfreeze"):
+                gc.unfreeze()
             raise
 
     def request_stop(self) -> None:
         """Nonblocking cancellation; normal close() still joins and cleans up."""
         self._stop_event.set()
+        if self._native_coordinator is not None:
+            self._native_coordinator.request_stop()
         self.scheduler.request_stop()
 
     def stop(self) -> None:
         self.request_stop()
         first_error: Exception | None = None
         try:
+            if self._native_coordinator is not None:
+                self._native_coordinator.stop()
             self.scheduler.stop()
         except Exception as exc:
             first_error = exc
 
         background_error = self._join_maintenance_thread()
+        self._drain_transition_logs()
         if first_error is None:
             first_error = background_error
         self._started = False
         self._restore_python_switch_interval()
+        if hasattr(gc, "unfreeze"):
+            gc.unfreeze()
         if first_error is not None:
             raise first_error
 
@@ -188,6 +223,9 @@ class RobotControlRuntime:
         except Exception as exc:
             first_error = exc
         try:
+            if self._native_coordinator is not None:
+                self._native_coordinator.close()
+                self._native_coordinator = None
             with self._framework_lock:
                 self.framework.close()
         except Exception as exc:
@@ -227,6 +265,11 @@ class RobotControlRuntime:
         delay: float = 0.0,
         force: bool = False,
     ) -> bool:
+        coord = self._native_coordinator
+        if coord is not None:
+            return coord.request_state(
+                state_name, trigger=trigger, transition=transition, delay=delay, force=force
+            )
         with self._framework_lock:
             return self.framework.request_state(
                 state_name,
@@ -244,10 +287,16 @@ class RobotControlRuntime:
         if not self._framework_lock.acquire(blocking=False):
             return None
         try:
+            if self._native_coordinator is not None:
+                self._native_coordinator.sync_telemetry_to_framework()
             info = self.framework.snapshot(include_graph=include_graph)
+            info["control_timing"] = (
+                self._native_coordinator.status_snapshot()
+                if self._native_coordinator is not None
+                else self.scheduler.status_snapshot()
+            )
         finally:
             self._framework_lock.release()
-        info["control_timing"] = self.scheduler.status_snapshot()
         info["events"] = list(self._last_control_events)
         return info
 
@@ -297,11 +346,14 @@ class RobotControlRuntime:
                 skipped = int((now - next_maintenance_at) // period_sec) + 1
                 next_maintenance_at += skipped * period_sec
 
+            self._drain_transition_logs()
             self._drain_deadline_misses()
 
             if self._wait_for_maintenance_window(self.period_sec):
                 if self._framework_lock.acquire(blocking=False):
                     try:
+                        if self._native_coordinator is not None:
+                            self._native_coordinator.sync_telemetry_to_framework()
                         self.framework.maintenance_update()
                     except Exception as exc:
                         self._log("warning", f"[RL] 后台维护任务执行失败 err={exc}")
@@ -314,6 +366,14 @@ class RobotControlRuntime:
                 self._report_control_timing()
                 next_statistics_at = now + self.config.statistics_interval_sec
 
+    def _drain_transition_logs(self) -> None:
+        while True:
+            try:
+                message = self._transition_logs.get_nowait()
+            except Empty:
+                return
+            self.loggers.framework("state_machine").info(message)
+
     def _enqueue_deadline_miss(self, miss: dict[str, object]) -> None:
         # Wake-only misses remain in scheduler statistics, but do not trigger
         # warning I/O or pollute a later completion-deadline warning summary.
@@ -323,6 +383,9 @@ class RobotControlRuntime:
 
     def _drain_deadline_misses(self) -> None:
         tolerance_ms = self.config.deadline_tolerance_sec * 1000.0
+        if self._native_coordinator is not None:
+            for miss in self._native_coordinator.drain_completion_misses():
+                self._merge_deadline_miss(miss, tolerance_ms=tolerance_ms)
         while True:
             try:
                 miss = self._deadline_miss_queue.get_nowait()
@@ -414,12 +477,20 @@ class RobotControlRuntime:
         return None
 
     def _wait_for_maintenance_window(self, timeout_sec: float) -> bool:
+        coord = self._native_coordinator
+        if coord is not None and not coord.uses_python_cycle:
+            # Steady-state C++ 50 Hz loop runs lock-free outside Python; maintenance is safe immediately.
+            return not self._stop_event.is_set()
         wait_deadline = time.monotonic() + max(0.0, timeout_sec)
         while True:
             if self._stop_event.is_set():
                 return False
-            wait_sec = self.scheduler.maintenance_wait_sec(
-                self.config.maintenance_guard_sec
+            wait_sec = (
+                coord.maintenance_wait_sec(self.config.maintenance_guard_sec)
+                if coord is not None
+                else self.scheduler.maintenance_wait_sec(
+                    self.config.maintenance_guard_sec
+                )
             )
             if wait_sec <= 0.0:
                 return True
@@ -430,7 +501,11 @@ class RobotControlRuntime:
                 return False
 
     def _report_control_timing(self) -> None:
-        timing = self.scheduler.timing_snapshot(reset_window=True)
+        timing = (
+            self._native_coordinator.timing_snapshot(reset_window=True)
+            if self._native_coordinator is not None
+            else self.scheduler.timing_snapshot(reset_window=True)
+        )
         total_cycles = int(timing["total_cycles"])
         total_budget_overruns = int(timing["total_budget_overruns"])
         total_misses = int(timing["total_deadline_misses"])

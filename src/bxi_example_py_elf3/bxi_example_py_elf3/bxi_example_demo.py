@@ -118,6 +118,15 @@ class BxiExample(Node):
             cpu_affinity_plan=cpu_affinity_plan,
             fatal_callback=self._on_control_fatal,
         )
+        # Drop duplicate Python subscriptions when C++ fast_io owns remote & override I/O.
+        native_coord = getattr(self.runtime, "_native_coordinator", None)
+        if native_coord is not None and getattr(native_coord, "_c_remote_active", False):
+            if self.joy_sub is not None:
+                self.destroy_subscription(self.joy_sub)
+                self.joy_sub = None
+            if self.motor_override_sub is not None:
+                self.destroy_subscription(self.motor_override_sub)
+                self.motor_override_sub = None
         self._state_machine_info_encoder = CachedGraphStatusEncoder()
         self.state_machine_info_timer = None
         self.imu_diagnostics_timer = self.create_timer(
@@ -421,7 +430,8 @@ class BxiExample(Node):
                     else tuple(self.pending_remote_events)
                 )
                 self.pending_remote_events.clear()
-            if self.imu_required:
+            # The native watchdog publishes protection independently of Python.
+            if self.imu_required and getattr(self.runtime, "_native_coordinator", None) is None:
                 BxiExample._evaluate_imu_runtime_safety(
                     self, self._imu_received, self._imu_last_received_at
                 )
@@ -540,6 +550,36 @@ class BxiExample(Node):
                         f"suppressed={suppressed}"
                     )
 
+    def _latch_imu_timeout_from_native(self) -> None:
+        if self._shutting_down.is_set() or not self.context.ok():
+            return
+        fast_io = getattr(self, "_fast_io", None)
+        last_received_at = self._imu_last_received_at
+        if fast_io is not None:
+            imu_received, last_rx = fast_io.snapshot_imu_status()
+            if imu_received:
+                self._imu_received = True
+                self._imu_last_received_at = last_rx
+                last_received_at = last_rx
+        if not self._imu_protection_latched:
+            self._imu_protection_latched = True
+            now = time.monotonic()
+            gap = (
+                max(0.0, now - last_received_at)
+                if last_received_at is not None
+                else self.imu_runtime_timeout_sec
+            )
+            diag_payload = (
+                fast_io.diagnostics_snapshot()
+                if fast_io is not None
+                else self._imu_diagnostics.snapshot()
+            )
+            diagnosis = json.dumps(diag_payload, separators=(",", ":"))
+            self.get_logger().error(
+                f"[RL] IMU 数据超时，进入锁定保护态 gap={gap:.3f}s "
+                f"limit={self.imu_runtime_timeout_sec:.3f}s imu_receive_diag={diagnosis}"
+            )
+
     def release_imu_protection(
         self, target_state: str = "com.bxi.basic_actions/zero_torque"
     ) -> bool:
@@ -549,6 +589,13 @@ class BxiExample(Node):
                 "[RL] 拒绝解除 IMU 保护态，恢复接口未启用 allow_release=false"
             )
             return False
+        fast_io = getattr(self, "_fast_io", None)
+        if fast_io is not None:
+            imu_received, last_rx = fast_io.snapshot_imu_status()
+            if imu_received:
+                with self.lock_in:
+                    self._imu_received = True
+                    self._imu_last_received_at = last_rx
         with self.lock_in:
             fresh = (
                 self._imu_last_received_at is not None
@@ -563,6 +610,9 @@ class BxiExample(Node):
         self._imu_protection_latched = False
         self._next_imu_protection_err_log = 0.0
         self._suppressed_imu_protection_errs = 0
+        native_coord = getattr(self.runtime, "_native_coordinator", None)
+        if native_coord is not None:
+            native_coord.clear_imu_protection()
         accepted = self.runtime.request_state(
             target_state,
             trigger="imu_recovery",
@@ -604,15 +654,15 @@ class BxiExample(Node):
         fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             if not self._shutting_down.is_set() and self.context.ok():
-                stamp = self.get_clock().now().to_msg()
+                # Use the Fast I/O node clock without allocating an rclpy Time.
                 fast_io.publish_cmd(
                     frame.qpos,
                     frame.vel,
                     frame.torque,
                     frame.kp,
                     frame.kd,
-                    stamp_sec=int(stamp.sec),
-                    stamp_nanosec=int(stamp.nanosec),
+                    stamp_sec=-1,
+                    stamp_nanosec=0,
                 )
             return
 

@@ -1,14 +1,15 @@
 #include "bxi_elf3_fast_io/fast_io_c_api.h"
 #include "bxi_elf3_fast_io/fast_io_state.hpp"
+#include "bxi_elf3_fast_io/rt_scheduler.hpp"
 
 #include <atomic>
-#include <chrono>
 #include <cstring>
-#include <ctime>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #ifdef __linux__
@@ -17,39 +18,36 @@
 #endif
 
 #include <communication/msg/actuator_cmds.hpp>
+#if __has_include(<communication/msg/actuator_states.hpp>)
 #include <communication/msg/actuator_states.hpp>
+#define BXI_HAS_ACTUATOR_STATES_MSG 1
+#else
+#define BXI_HAS_ACTUATOR_STATES_MSG 0
+#endif
+#include <communication/msg/motion_commands.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 
 namespace {
 
-int64_t monotonic_now_ns() {
-#ifdef __linux__
-  struct timespec ts {};
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
-    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
-           static_cast<int64_t>(ts.tv_nsec);
+template <typename Msg, typename = void>
+struct HasOwnerId : std::false_type {};
+
+template <typename Msg>
+struct HasOwnerId<Msg, std::void_t<decltype(std::declval<Msg&>().owner_id)>>
+    : std::true_type {};
+
+template <typename Msg>
+void SetOwnerIdIfPresent(Msg& msg, const std::string& owner_id) {
+  if constexpr (HasOwnerId<Msg>::value) {
+    msg.owner_id = owner_id;
+  } else {
+    (void)msg;
+    (void)owner_id;
   }
-#endif
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
 }
 
-int64_t wall_now_ns() {
-#ifdef __linux__
-  struct timespec ts {};
-  if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
-    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL +
-           static_cast<int64_t>(ts.tv_nsec);
-  }
-#endif
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
-
-void pin_current_thread_if_requested(int cpu) {
+void PinCurrentThreadIfRequested(int cpu) {
 #ifdef __linux__
   if (cpu < 0) {
     return;
@@ -74,17 +72,44 @@ struct BxiFastIoHandle {
   rclcpp::Context::SharedPtr context;
   rclcpp::Node::SharedPtr node;
   std::unique_ptr<rclcpp::executors::SingleThreadedExecutor> executor;
+#if BXI_HAS_ACTUATOR_STATES_MSG
   rclcpp::Subscription<communication::msg::ActuatorStates>::SharedPtr actuator_sub;
+#endif
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub;
+  rclcpp::Subscription<communication::msg::MotionCommands>::SharedPtr motion_sub;
+  rclcpp::Subscription<communication::msg::ActuatorCmds>::SharedPtr override_sub;
   rclcpp::Publisher<communication::msg::ActuatorCmds>::SharedPtr act_pub;
 
+  std::mutex sub_setup_mutex;
   std::mutex pub_mutex;
   communication::msg::ActuatorCmds cmd_msg;
   bool cmd_layout_initialized = false;
+  std::string last_override_error;
+  bool override_waiting_joints_warned = false;
 
   std::atomic<bool> stopping{false};
   std::thread spin_thread;
 };
+
+namespace bxi_elf3_fast_io {
+
+FastIoState* GetFastIoInternalState(BxiFastIoHandle* handle) noexcept {
+  return handle != nullptr ? &handle->state : nullptr;
+}
+
+bool FastIoDirectPublishRaw(
+    BxiFastIoHandle* handle,
+    const float* pos,
+    const float* vel,
+    const float* torque,
+    const float* kp,
+    const float* kd,
+    int32_t dof) noexcept {
+  return bxi_fast_io_publish_cmd(
+      handle, pos, vel, torque, kp, kd, dof, -1, 0) == 1;
+}
+
+}  // namespace bxi_elf3_fast_io
 
 extern "C" {
 
@@ -125,6 +150,7 @@ BxiFastIoHandle* bxi_fast_io_create(
     handle->act_pub = handle->node->create_publisher<communication::msg::ActuatorCmds>(
         prefix + "actuators_cmds", sensor_qos);
 
+#if BXI_HAS_ACTUATOR_STATES_MSG
     handle->actuator_sub =
         handle->node->create_subscription<communication::msg::ActuatorStates>(
             prefix + "actuator_states",
@@ -137,6 +163,9 @@ BxiFastIoHandle* bxi_fast_io_create(
               raw->state.update_joints(
                   msg->name, msg->position, msg->velocity, msg->effort, ts_ns);
             });
+#else
+    return nullptr;
+#endif
 
     handle->imu_sub = handle->node->create_subscription<sensor_msgs::msg::Imu>(
         prefix + "imu_data",
@@ -160,8 +189,8 @@ BxiFastIoHandle* bxi_fast_io_create(
               msg->linear_acceleration.y,
               msg->linear_acceleration.z,
               stamp_ns,
-              wall_now_ns(),
-              monotonic_now_ns());
+              bxi_elf3_fast_io::RtWallNowNs(),
+              bxi_elf3_fast_io::RtMonotonicNowNs());
         });
 
     rclcpp::ExecutorOptions exec_opts;
@@ -171,7 +200,7 @@ BxiFastIoHandle* bxi_fast_io_create(
     handle->executor->add_node(handle->node);
 
     handle->spin_thread = std::thread([raw]() {
-      pin_current_thread_if_requested(raw->io_cpu);
+      PinCurrentThreadIfRequested(raw->io_cpu);
 #ifdef __linux__
       (void)pthread_setname_np(pthread_self(), "bxi-fast-io");
 #endif
@@ -184,6 +213,113 @@ BxiFastIoHandle* bxi_fast_io_create(
     return handle.release();
   } catch (...) {
     return nullptr;
+  }
+}
+
+int32_t bxi_fast_io_enable_remote_and_override(
+    BxiFastIoHandle* handle,
+    const char* motion_topic,
+    const char* override_topic,
+    double override_timeout_sec,
+    double override_release_blend_sec) {
+  if (handle == nullptr || handle->stopping.load(std::memory_order_acquire) ||
+      !handle->node) {
+    return 0;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(handle->sub_setup_mutex);
+    handle->state.motor_override().configure(
+        override_timeout_sec, override_release_blend_sec);
+
+    rclcpp::QoS sensor_qos(rclcpp::KeepLast(1));
+    sensor_qos.best_effort();
+    sensor_qos.durability_volatile();
+
+    BxiFastIoHandle* raw = handle;
+    if (motion_topic != nullptr && motion_topic[0] != '\0' &&
+        !handle->motion_sub) {
+      handle->motion_sub =
+          handle->node->create_subscription<communication::msg::MotionCommands>(
+              motion_topic,
+              rclcpp::QoS(rclcpp::KeepLast(128)).best_effort(),
+              [raw](communication::msg::MotionCommands::ConstSharedPtr msg) {
+                if (!msg || raw->stopping.load(std::memory_order_relaxed)) {
+                  return;
+                }
+                bxi_elf3_fast_io::MotionCommandSample s{};
+                s.vel_des[0] = static_cast<float>(msg->vel_des.x);
+                s.vel_des[1] = static_cast<float>(msg->vel_des.y);
+                s.vel_des[2] = static_cast<float>(msg->yawdot_des);
+                s.slots[0] = msg->mode;
+                s.slots[1] = msg->btn_1;
+                s.slots[2] = msg->btn_2;
+                s.slots[3] = msg->btn_3;
+                s.slots[4] = msg->btn_4;
+                s.slots[5] = msg->btn_5;
+                s.slots[6] = msg->btn_6;
+                s.slots[7] = msg->btn_7;
+                s.slots[8] = msg->btn_8;
+                s.slots[9] = msg->btn_9;
+                s.slots[10] = msg->btn_10;
+                s.slots[11] = msg->axis_1;
+                s.slots[12] = msg->axis_2;
+                s.slots[13] = msg->axis_3;
+                s.slots[14] = msg->axis_4;
+                s.slots[15] = msg->axis_5;
+                s.slots[16] = msg->axis_6;
+                s.slots[17] = msg->axis_7;
+                s.slots[18] = msg->axis_8;
+                s.slots[19] = msg->axis_9;
+                s.slots[20] = msg->axis_10;
+                s.mono_ns = bxi_elf3_fast_io::RtMonotonicNowNs();
+                raw->state.update_motion_command(s);
+              });
+    }
+
+    if (override_topic != nullptr && override_topic[0] != '\0' &&
+        !handle->override_sub) {
+      handle->override_sub =
+          handle->node->create_subscription<communication::msg::ActuatorCmds>(
+              override_topic,
+              sensor_qos,
+              [raw](communication::msg::ActuatorCmds::ConstSharedPtr msg) {
+                if (!msg || raw->stopping.load(std::memory_order_relaxed)) {
+                  return;
+                }
+                std::string err;
+                const int rc = raw->state.submit_motor_override(
+                    msg->actuators_name,
+                    msg->pos,
+                    msg->kp,
+                    msg->kd,
+                    msg->vel,
+                    msg->torque,
+                    bxi_elf3_fast_io::RtMonotonicNowNs(),
+                    &err);
+                if (rc == 0) {
+                  if (!raw->override_waiting_joints_warned) {
+                    raw->override_waiting_joints_warned = true;
+                    RCLCPP_WARN(
+                        raw->node->get_logger(),
+                        "[RL] 关节布局未初始化，忽略电机覆写指令");
+                  }
+                } else if (rc < 0) {
+                  if (err != raw->last_override_error) {
+                    raw->last_override_error = err;
+                    RCLCPP_WARN(
+                        raw->node->get_logger(),
+                        "[RL] 忽略非法电机覆写指令 detail=%s",
+                        err.c_str());
+                  }
+                } else {
+                  raw->last_override_error.clear();
+                  raw->override_waiting_joints_warned = false;
+                }
+              });
+    }
+    return 1;
+  } catch (...) {
+    return 0;
   }
 }
 
@@ -205,7 +341,11 @@ void bxi_fast_io_destroy(BxiFastIoHandle* handle) {
     handle->spin_thread.join();
   }
   try {
+    handle->override_sub.reset();
+    handle->motion_sub.reset();
+#if BXI_HAS_ACTUATOR_STATES_MSG
     handle->actuator_sub.reset();
+#endif
     handle->imu_sub.reset();
     handle->act_pub.reset();
     handle->executor.reset();
@@ -271,6 +411,38 @@ int32_t bxi_fast_io_snapshot_imu(
   return 1;
 }
 
+int32_t bxi_fast_io_snapshot_motion(
+    const BxiFastIoHandle* handle,
+    BxiFastIoMotionSnapshot* out_motion) {
+  if (handle == nullptr || out_motion == nullptr) {
+    return 0;
+  }
+  bxi_elf3_fast_io::MotionCommandSample s{};
+  if (!handle->state.snapshot_motion_command(&s)) {
+    return 0;
+  }
+  std::memcpy(out_motion->vel_des, s.vel_des, sizeof(s.vel_des));
+  std::memcpy(out_motion->slots, s.slots, sizeof(s.slots));
+  out_motion->mono_ns = s.mono_ns;
+  return 1;
+}
+
+int32_t bxi_fast_io_pop_motion_edge(
+    BxiFastIoHandle* handle,
+    BxiFastIoMotionSnapshot* out_motion) {
+  if (handle == nullptr || out_motion == nullptr) {
+    return 0;
+  }
+  bxi_elf3_fast_io::MotionCommandSample s{};
+  if (!handle->state.pop_motion_command_edge(&s)) {
+    return 0;
+  }
+  std::memcpy(out_motion->vel_des, s.vel_des, sizeof(s.vel_des));
+  std::memcpy(out_motion->slots, s.slots, sizeof(s.slots));
+  out_motion->mono_ns = s.mono_ns;
+  return 1;
+}
+
 int32_t bxi_fast_io_get_diagnostics(
     BxiFastIoHandle* handle,
     BxiFastIoDiagnostics* out_diag,
@@ -311,7 +483,7 @@ int32_t bxi_fast_io_publish_cmd(
     }
     handle->cmd_msg.header.frame_id = handle->frame_id;
     handle->cmd_msg.actuators_name = std::move(names);
-    handle->cmd_msg.owner_id = handle->owner_id;
+    SetOwnerIdIfPresent(handle->cmd_msg, handle->owner_id);
     handle->cmd_msg.pos.resize(n);
     handle->cmd_msg.vel.resize(n);
     handle->cmd_msg.torque.resize(n);
@@ -321,7 +493,12 @@ int32_t bxi_fast_io_publish_cmd(
   }
 
   if (stamp_sec < 0) {
-    const int64_t now_ns = wall_now_ns();
+    int64_t now_ns;
+    try {
+      now_ns = handle->node->now().nanoseconds();
+    } catch (...) {
+      return 0;
+    }
     handle->cmd_msg.header.stamp.sec = static_cast<int32_t>(now_ns / 1000000000LL);
     handle->cmd_msg.header.stamp.nanosec =
         static_cast<uint32_t>(now_ns % 1000000000LL);

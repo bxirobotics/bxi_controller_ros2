@@ -47,6 +47,8 @@ def load_clip(path: Path, *, start_frame: int, tail_trim_frames: int) -> Playbac
 
 
 class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
+    arm_joints = APPLAUSE_ARM_JOINTS
+
     def __init__(
         self,
         name: str,
@@ -115,13 +117,17 @@ class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider)
             ctx.request_state("com.bxi.basic_actions/zero_torque", trigger="safety")
             return
         if self.frame >= self.clip.positions.shape[0]:
-            ctx.request_state(
-                "com.bxi.basic_actions/normal",
-                trigger="applause_finished",
-                transition={"profile": "dual_running_blend", "duration": 1.0},
-            )
+            self.on_replay_finished(ctx)
             return
         self._apply_frame(ctx, self.sample_running_frame(ctx, dt, advance=True))
+
+    def on_replay_finished(self, ctx: RobotControlContext) -> None:
+        self.frame = float(self.clip.positions.shape[0])
+        ctx.request_state(
+            "com.bxi.basic_actions/normal",
+            trigger="applause_finished",
+            transition={"profile": "dual_running_blend", "duration": 1.0},
+        )
 
     def on_action(self, ctx: RobotControlContext, action_name: str) -> bool:
         if action_name != "toggle_pause":

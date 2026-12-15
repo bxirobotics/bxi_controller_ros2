@@ -38,6 +38,16 @@ from bxi_example_py_elf3.policies import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_model_descriptions(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The deterministic backend supplies tensor shapes and metadata. Its
+    # paths are logical names, even when the optional onnx parser is installed.
+    monkeypatch.setattr(
+        "bxi_example_py_elf3.framework.inference.model._load_onnx_for_inspection",
+        lambda path: None,
+    )
+
+
 class _ComputableBackend(InferenceBackend):
     """Deterministic backend that records inputs and evaluates a real numpy function."""
 

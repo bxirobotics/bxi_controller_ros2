@@ -10,7 +10,7 @@ class BmsSubscriber(Node):
     def __init__(self):
         super().__init__('bxi_example_bms')
         self._last_logged_soc = None
-        self._fault_active = False
+        self._active_faults: tuple[str, ...] = ()
         self.subscription = self.create_subscription(
             bxiMsg.BatteryStates,
             'battery_states',
@@ -32,23 +32,24 @@ class BmsSubscriber(Node):
         if voltage <= 0.0:
             faults.append("invalid_voltage")
 
-        if faults:
-            if not self._fault_active:
+        fault_tuple = tuple(faults)
+        if fault_tuple:
+            if fault_tuple != self._active_faults:
                 self.get_logger().warning(
-                    f"[HW] 电池状态异常 faults={','.join(faults)} "
+                    f"[HW] 电池状态异常 faults={','.join(fault_tuple)} "
                     f"soc={soc:.1f}% voltage={voltage:.2f}V current={current:.2f}A temp={temp:.1f}C"
                 )
             else:
                 self.get_logger().debug(
-                    f"[HW] 电池持续异常 faults={','.join(faults)} "
+                    f"[HW] 电池持续异常 faults={','.join(fault_tuple)} "
                     f"soc={soc:.1f}% voltage={voltage:.2f}V current={current:.2f}A temp={temp:.1f}C"
                 )
-            self._fault_active = True
+            self._active_faults = fault_tuple
             self._last_logged_soc = soc
             return
 
-        if self._fault_active:
-            self._fault_active = False
+        if self._active_faults:
+            self._active_faults = ()
             self._last_logged_soc = soc
             self.get_logger().info(
                 f"[HW] 电池状态已恢复正常 soc={soc:.1f}% "

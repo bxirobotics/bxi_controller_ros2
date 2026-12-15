@@ -1046,16 +1046,22 @@ private:
       return;
     }
 
+    constexpr std::uint64_t kRecoveryMinNormalFrames = 50;
+    constexpr auto kRecoveryMinQuietDuration = std::chrono::seconds(1);
+    constexpr auto kTimeoutLogInterval = std::chrono::seconds(5);
+
     if (sample_received) {
       if (last_sample_time_.has_value()) {
         const double gap_ms = std::chrono::duration<double, std::milli>(
           now - *last_sample_time_).count();
         if (gap_ms > timeout_period_ms()) {
           ++frame_timeout_count_;
-          if (!timeout_reported_ || now >= next_frame_timeout_warn_at_) {
+          consecutive_normal_frames_ = 0;
+          last_frame_timeout_at_ = now;
+          if (now >= next_frame_timeout_warn_at_) {
             const auto suppressed = frame_timeout_suppressed_;
             frame_timeout_suppressed_ = 0;
-            next_frame_timeout_warn_at_ = now + std::chrono::seconds(5);
+            next_frame_timeout_warn_at_ = now + kTimeoutLogInterval;
             RCLCPP_WARN(
               get_logger(),
               "[HW] IMU 帧间隔超时 gap_ms=%.2f expected_ms=%.2f threshold_ms=%.2f "
@@ -1068,15 +1074,23 @@ private:
           }
           timeout_reported_ = true;
         } else if (timeout_reported_) {
-          const auto suppressed = frame_timeout_suppressed_;
-          frame_timeout_suppressed_ = 0;
-          timeout_reported_ = false;
-          RCLCPP_INFO(
-            get_logger(),
-            "[HW] IMU 帧间隔已恢复正常 gap_ms=%.2f total_timeouts=%llu suppressed=%llu",
-            gap_ms,
-            static_cast<unsigned long long>(frame_timeout_count_),
-            static_cast<unsigned long long>(suppressed));
+          ++consecutive_normal_frames_;
+          if (consecutive_normal_frames_ >= kRecoveryMinNormalFrames &&
+            (now - last_frame_timeout_at_) >= kRecoveryMinQuietDuration &&
+            now >= next_frame_recovery_log_at_)
+          {
+            const auto suppressed = frame_timeout_suppressed_;
+            frame_timeout_suppressed_ = 0;
+            consecutive_normal_frames_ = 0;
+            timeout_reported_ = false;
+            next_frame_recovery_log_at_ = now + kTimeoutLogInterval;
+            RCLCPP_INFO(
+              get_logger(),
+              "[HW] IMU 帧间隔已恢复正常 gap_ms=%.2f total_timeouts=%llu suppressed=%llu",
+              gap_ms,
+              static_cast<unsigned long long>(frame_timeout_count_),
+              static_cast<unsigned long long>(suppressed));
+          }
         }
       }
       last_sample_time_ = now;
@@ -1088,13 +1102,21 @@ private:
         now - *last_sample_time_).count();
       if (gap_ms > timeout_period_ms()) {
         ++frame_timeout_count_;
-        frame_timeout_suppressed_ = 0;
-        next_frame_timeout_warn_at_ = now + std::chrono::seconds(5);
-        RCLCPP_WARN(
-          get_logger(),
-          "[HW] IMU 数据中断，持续未收到有效帧 gap_ms=%.2f expected_ms=%.2f count=%llu",
-          gap_ms, expected_period_ms(),
-          static_cast<unsigned long long>(frame_timeout_count_));
+        consecutive_normal_frames_ = 0;
+        last_frame_timeout_at_ = now;
+        if (now >= next_frame_timeout_warn_at_) {
+          const auto suppressed = frame_timeout_suppressed_;
+          frame_timeout_suppressed_ = 0;
+          next_frame_timeout_warn_at_ = now + kTimeoutLogInterval;
+          RCLCPP_WARN(
+            get_logger(),
+            "[HW] IMU 数据中断，持续未收到有效帧 gap_ms=%.2f expected_ms=%.2f count=%llu suppressed=%llu",
+            gap_ms, expected_period_ms(),
+            static_cast<unsigned long long>(frame_timeout_count_),
+            static_cast<unsigned long long>(suppressed));
+        } else {
+          ++frame_timeout_suppressed_;
+        }
         timeout_reported_ = true;
       }
     }
@@ -1161,7 +1183,10 @@ private:
   bool timeout_reported_{false};
   std::uint64_t frame_timeout_count_{0};
   std::uint64_t frame_timeout_suppressed_{0};
+  std::uint64_t consecutive_normal_frames_{0};
+  std::chrono::steady_clock::time_point last_frame_timeout_at_{};
   std::chrono::steady_clock::time_point next_frame_timeout_warn_at_{};
+  std::chrono::steady_clock::time_point next_frame_recovery_log_at_{};
   std::ofstream record_file_;
   std::string record_file_prefix_;
   std::filesystem::path current_record_path_;

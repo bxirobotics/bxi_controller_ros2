@@ -160,6 +160,7 @@ class BxiExample(Node):
 
         self.owner_id = make_owner_id(self.get_name())
         self._lock_acquired = False
+        self._emergency_stopped = False
         self.step = 0
         self.loop_count = 0
         self.dt = 0.02  # loop @50Hz
@@ -277,10 +278,25 @@ class BxiExample(Node):
                 roll_deg = math.degrees(float(eu_ang[0]))
                 pitch_deg = math.degrees(float(eu_ang[1]))
                 limit_deg = math.degrees(limit_rad)
+                self._emergency_stopped = True
                 self.get_logger().fatal(
                     f"[RL] 机身倾角超限，触发急停并释放硬件锁 "
                     f"roll={roll_deg:.1f} pitch={pitch_deg:.1f} limit={limit_deg:.1f}"
                 )
+                try:
+                    zeros = np.zeros(self.num_action, dtype=np.float32)
+                    safe_frame = MotorFrame(
+                        ELF3_BODY_JOINTS, zeros, zeros, zeros, zeros, zeros
+                    )
+                    self.act_pub.publish(
+                        motor_command(
+                            safe_frame,
+                            self.get_clock().now().to_msg(),
+                            owner_id=self.owner_id,
+                        )
+                    )
+                except Exception:
+                    pass
                 try:
                     self.timer.cancel()
                 except Exception:
@@ -530,15 +546,19 @@ def main(args=None):
     executor = MultiThreadedExecutor(num_threads=3)
     executor.add_node(node)
     
+    emergency_stopped = False
     try:
         executor.spin()
     finally:
+        emergency_stopped = bool(getattr(node, "_emergency_stopped", False))
         node.release_hardware_lock()
         executor.shutdown()
         node.destroy_node()
         
     if rclpy.ok():
         rclpy.shutdown()
+    if emergency_stopped:
+        sys.exit(1)
         
 if __name__ == '__main__':
     main()

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from enum import Enum
 import os
 from pathlib import Path
+import warnings
 
 
 class CpuAffinityRole(str, Enum):
@@ -132,6 +133,22 @@ class CpuAffinityPlan:
     def allowed_cpus(self) -> frozenset[int]:
         return self.topology.allowed_cpus
 
+    def with_background_cpus(
+        self, cpus: Sequence[int] | frozenset[int]
+    ) -> "CpuAffinityPlan":
+        resolved = frozenset(cpus)
+        if not resolved:
+            raise ValueError("background CPU affinity must not be empty")
+        roles = dict(self.roles)
+        roles[CpuAffinityRole.SHARED] = resolved
+        roles[CpuAffinityRole.BACKGROUND] = resolved
+        roles[CpuAffinityRole.COMPUTE] = resolved
+        return CpuAffinityPlan(
+            topology=self.topology,
+            roles=roles,
+            reserved_control_core=self.reserved_control_core,
+        )
+
     def resolve(self, spec: CpuAffinitySpec, *, context: str) -> frozenset[int] | None:
         if spec.role is CpuAffinityRole.INHERIT:
             return None
@@ -210,9 +227,24 @@ def bootstrap_process_scheduling() -> CpuAffinityPlan:
 
     plan = CpuAffinityPlan.discover()
     online = plan.topology.online_cpus or plan.allowed_cpus
-    bg_cpus = _env_bg_cpus(online) or plan.roles[CpuAffinityRole.SHARED]
+    env_bg_cpus = _env_bg_cpus(online)
+    if env_bg_cpus is not None:
+        try:
+            configure_current_thread(
+                env_bg_cpus,
+                realtime_priority=0,
+            )
+        except OSError as exc:
+            warnings.warn(
+                f"[RL] BXI_EXAMPLE_BG_CPU 绑核失败，回退默认共享核 "
+                f"cpus={format_cpu_set(env_bg_cpus)} err={exc}",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        else:
+            return plan.with_background_cpus(env_bg_cpus)
     configure_current_thread(
-        bg_cpus,
+        plan.roles[CpuAffinityRole.SHARED],
         realtime_priority=0,
     )
     return plan

@@ -158,6 +158,7 @@ class RobotStateMachine:
         self._actions = dict(action_handlers or {})
         self._node_lifecycle = node_lifecycle
         self._logger = logger
+        self.transition_info = logger.info
         self._profile_configs = self._parse_profile_configs(
             self._mapping(config.get("transition_profiles"), "transition_profiles")
         )
@@ -280,12 +281,7 @@ class RobotStateMachine:
             if self._active is not None:
                 self._update_active_transition(dt)
                 return True
-        if self._pending is not None:
-            self._pending.elapsed += dt
-            if self._pending.elapsed >= self._pending.rule.delay:
-                pending = self._pending
-                self._pending = None
-                self._begin_transition(pending.rule, pending.trigger)
+        self._advance_pending(dt)
         if self._active is not None:
             self._update_active_transition(dt)
             return True
@@ -295,6 +291,14 @@ class RobotStateMachine:
             self._update_active_transition(0.0)
             return True
         return False
+
+    def _advance_pending(self, dt: float) -> None:
+        if self._pending is not None:
+            self._pending.elapsed += dt
+            if self._pending.elapsed >= self._pending.rule.delay:
+                pending = self._pending
+                self._pending = None
+                self._begin_transition(pending.rule, pending.trigger)
 
     def update_current_state(self, dt: float) -> None:
         if self._active is None:
@@ -423,7 +427,7 @@ class RobotStateMachine:
                 trigger=trigger,
                 from_state=self.current.name,
             )
-            self._logger.info(
+            self.transition_info(
                 f"[RL] 状态切换已排队等待资源与节点就绪 "
                 f"from={self.current.name} to={to_state.name} trigger={trigger}"
             )
@@ -462,7 +466,7 @@ class RobotStateMachine:
             raise
         started_at = time.monotonic()
         if session.duration > 0.0:
-            self._logger.info(
+            self.transition_info(
                 f"[RL] 状态切换开始 from={self.current.name} to={to_state.name} "
                 f"plan={transition.name} trigger={trigger} duration_s={session.duration:.2f}"
             )
@@ -510,7 +514,7 @@ class RobotStateMachine:
             return
         if self.current.name != preparing.from_state:
             self._cancel_prepared_state_nodes(to_state.name)
-            self._logger.info(
+            self.transition_info(
                 f"[RL] 丢弃已预备状态切换，源状态已变化 "
                 f"from={preparing.from_state} to={to_state.name} current={self.current.name}"
             )
@@ -656,7 +660,7 @@ class RobotStateMachine:
             if active.started_at > 0.0
             else 0.0
         )
-        self._logger.info(
+        self.transition_info(
             f"[RL] 状态切换完成 from={active.from_state.name} to={self.current.name} "
             f"plan={active.transition.name} trigger={active.trigger} dur_ms={dur_ms:.1f}"
         )
