@@ -1,9 +1,12 @@
+#include "bxi_elf3_fast_io/bxi_mm_gripper.h"
 #include "bxi_elf3_fast_io/fast_io_c_api.h"
 #include "bxi_elf3_fast_io/fast_io_state.hpp"
+#include "bxi_elf3_fast_io/pxrea_pico_reader.hpp"
 #include "bxi_elf3_fast_io/rt_control_engine.hpp"
 #include "bxi_elf3_fast_io/rt_inference.hpp"
 #include "bxi_elf3_fast_io/rt_policy_kernels.hpp"
 #include "bxi_elf3_fast_io/rt_scheduler.hpp"
+#include "bxi_elf3_fast_io/rt_sonic_policy.hpp"
 #include "bxi_elf3_fast_io/rt_triple_buffer.hpp"
 
 #include <atomic>
@@ -1087,6 +1090,351 @@ TEST(FastIoRtSuite, MotorOverrideTimeoutBlendAndReviewFixes) {
 
 TEST(FastIoRtSuite, RawPassthroughWaitFreeSchedulerAndEngine) {
   EXPECT_TRUE(run_all_checks());
+}
+
+TEST(FastIoExtensionsSuite, MmGripperC99PackUnpackHoldAndLimits) {
+  EXPECT_EQ(bxi_mm_gripper_abi_version(), BXI_MM_GRIPPER_ABI_VERSION);
+
+  BxiMmGripperConfig cfg{};
+  cfg.speed_mm_s = 120.0f;
+  cfg.acceleration_mm_s2 = 600.0f;
+  cfg.kp = 3.2f;
+  cfg.kd = 0.45f;
+  cfg.velocity_limit_mm_s = 400.0f;
+  cfg.force_limit_n = 50.0f;
+
+  BxiMmGripperState st{};
+  ASSERT_EQ(bxi_mm_gripper_init(&st, 70.0f, &cfg), 0);
+  EXPECT_NEAR(st.position_mm, 70.0f, 1e-4f);
+  EXPECT_NEAR(st.kp, 0.0f, 1e-5f);
+  EXPECT_NEAR(st.kd, 0.45f, 1e-5f);
+
+  uint8_t frame[8]{};
+  // Smooth critically-damped follow toward 20mm (also ramps kp toward cfg.kp)
+  for (int i = 0; i < 60; ++i) {
+    ASSERT_EQ(bxi_mm_gripper_step(&st, 20.0f, 0.02f, 1, frame), 0);
+  }
+  EXPECT_NEAR(st.position_mm, 20.0f, 0.5f);
+  EXPECT_NEAR(st.kp, 3.2f, 1e-2f);
+
+  // Hold must freeze at measured position while preserving kp/kd (never drop to 0)
+  const float kp_before_hold = st.kp;
+  ASSERT_EQ(bxi_mm_gripper_hold(&st, 23.5f), 0);
+  EXPECT_NEAR(st.position_mm, 23.5f, 1e-4f);
+  EXPECT_NEAR(st.velocity_mm_s, 0.0f, 1e-5f);
+  EXPECT_NEAR(st.kp, kp_before_hold, 1e-5f);
+  EXPECT_NEAR(st.kd, 0.45f, 1e-5f);
+
+  // Pack + feedback unpack with non-zero high-nibble status bits (0x21 -> status=2, id=1)
+  uint8_t fb_raw[8]{};
+  ASSERT_EQ(bxi_mm_gripper_pack(35.0f, 10.0f, 2.5f, 0.4f, 5.0f, 400.0f, 50.0f, frame), 0);
+  // Synthesize MIT feedback frame: id=1, status=0x2, pos=32768 (mid 45mm), vel=2048 (0), force=2048 (0)
+  fb_raw[0] = 0x21;
+  fb_raw[1] = 0x80;
+  fb_raw[2] = 0x00;
+  fb_raw[3] = 0x80;
+  fb_raw[4] = 0x08;
+  fb_raw[5] = 0x00;
+  fb_raw[6] = 102;  // -30 + 102 * 180 / 255 = 42.0 C
+  fb_raw[7] = 110;  // -30 + 110 * 180 / 255 = 47.65 C
+  BxiMmGripperFeedback fb{};
+  ASSERT_EQ(bxi_mm_gripper_unpack_feedback(fb_raw, 400.0f, 50.0f, &fb), 0);
+  EXPECT_EQ(fb.node_id, 1);
+  EXPECT_EQ(fb.status_bits, 2);
+  EXPECT_NEAR(fb.position_mm, 45.0f, 0.05f);
+  EXPECT_NEAR(fb.velocity_mm_s, 0.0f, 0.2f);
+  EXPECT_NEAR(fb.force_n, 0.0f, 0.1f);
+  EXPECT_NEAR(fb.mos_temp_c, 42.0f, 0.1f);
+  EXPECT_NEAR(fb.motor_temp_c, 47.65f, 0.1f);
+
+  // Invalid node_id (low nibble != 1) and out-of-range pack must be rejected
+  fb_raw[0] = 0x22;
+  EXPECT_EQ(bxi_mm_gripper_unpack_feedback(fb_raw, 400.0f, 50.0f, &fb), -1);
+  EXPECT_EQ(bxi_mm_gripper_pack(95.0f, 0.0f, 1.0f, 0.1f, 0.0f, 400.0f, 50.0f, frame), -1);
+  EXPECT_EQ(bxi_mm_gripper_feedback_probe(400.0f, 50.0f, frame), 0);
+}
+
+class SonicDualOutMockSession final : public bxi_elf3_fast_io::RtInferenceSession {
+ public:
+  explicit SonicDualOutMockSession(bool emit_bad_fsq = false)
+      : emit_bad_fsq_(emit_bad_fsq),
+        in_names_{"obs_dict"},
+        in_shapes_{{1, static_cast<int64_t>(bxi_elf3_fast_io::kSonicInputDim)}},
+        out_names_{"action", "motion_token"},
+        out_shapes_{{1, static_cast<int64_t>(bxi_elf3_fast_io::kSonicDof)},
+                    {1, static_cast<int64_t>(bxi_elf3_fast_io::kSonicTokenDim)}} {}
+
+  const char* backend_name() const noexcept override { return "sonic_mock"; }
+  size_t input_count() const noexcept override { return 1; }
+  size_t output_count() const noexcept override { return 2; }
+  const std::string& input_name(size_t i) const override { return in_names_.at(i); }
+  const std::string& output_name(size_t i) const override { return out_names_.at(i); }
+  const std::vector<int64_t>& input_shape(size_t i) const override { return in_shapes_.at(i); }
+  const std::vector<int64_t>& output_shape(size_t i) const override { return out_shapes_.at(i); }
+  int find_input(const std::string& n) const noexcept override { return n == "obs_dict" ? 0 : -1; }
+  int find_output(const std::string& n) const noexcept override {
+    if (n == "action") return 0;
+    if (n == "motion_token") return 1;
+    return -1;
+  }
+  bool bind_buffers(
+      const std::vector<bxi_elf3_fast_io::RtConstTensorView>& ins,
+      const std::vector<bxi_elf3_fast_io::RtTensorView>& outs,
+      std::string*) override {
+    ins_ = ins;
+    outs_ = outs;
+    return ins_.size() == 1 && outs_.size() == 2;
+  }
+  bool run_bound(std::string*) noexcept override {
+    const float* x = ins_[0].data;
+    float* act = outs_[0].data;
+    float* tok = outs_[1].data;
+    for (size_t i = 0; i < bxi_elf3_fast_io::kSonicDof; ++i) {
+      act[i] = 0.25f * x[0] + 0.01f * static_cast<float>(i);
+    }
+    for (size_t i = 0; i < bxi_elf3_fast_io::kSonicTokenDim; ++i) {
+      const int level = static_cast<int>(i % 7) - 3;
+      tok[i] = emit_bad_fsq_
+                   ? (static_cast<float>(level) * bxi_elf3_fast_io::kSonicFsqStep + 0.015f)
+                   : (static_cast<float>(level) * bxi_elf3_fast_io::kSonicFsqStep);
+    }
+    return true;
+  }
+
+ private:
+  bool emit_bad_fsq_ = false;
+  std::vector<std::string> in_names_;
+  std::vector<std::vector<int64_t>> in_shapes_;
+  std::vector<std::string> out_names_;
+  std::vector<std::vector<int64_t>> out_shapes_;
+  std::vector<bxi_elf3_fast_io::RtConstTensorView> ins_;
+  std::vector<bxi_elf3_fast_io::RtTensorView> outs_;
+};
+
+TEST(FastIoExtensionsSuite, SonicPolicyKernelZeroGilAndEngineIntegration) {
+  using namespace bxi_elf3_fast_io;
+  const size_t dof = kSonicDof;
+  std::vector<float> def_pos(dof, 0.1f), kp(dof, 80.0f), kd(dof, 2.5f), scale(dof, 0.5f);
+
+  SonicReferenceFrame idle{};
+  idle.term1_local[0] = 0.4f;
+  for (size_t k = 0; k < kSonicWindow; ++k) idle.root_quat[k * 4] = 1.0f;
+  idle.has_anchor_quat = 1;
+  idle.anchor_quat[0] = 1.0f;
+  idle.frame_index = 10;
+
+  SonicKernelConfig cfg{};
+  cfg.source_blend_seconds = 0.2;
+  cfg.live_reference_timeout_s = 0.5;
+  EXPECT_NEAR(cfg.action_clip, 20.0f, 1e-5f);
+  EXPECT_NEAR(kSonicFsqStep, 0.0625f, 1e-6f);
+
+  auto kernel = std::make_shared<SonicPolicyKernel>();
+  std::string err;
+  ASSERT_TRUE(kernel->init(
+      std::make_unique<SonicDualOutMockSession>(false),
+      cfg, def_pos, kp, kd, scale, idle, &err))
+      << err;
+
+  std::vector<float> q(dof, 0.0f), dq(dof, 0.0f);
+  RtObservationInput obs{};
+  obs.joint_pos = q.data();
+  obs.joint_vel = dq.data();
+  obs.quat_wxyz[0] = 1.0;
+
+  kernel->reset(obs);
+  ASSERT_TRUE(kernel->step(obs, 0.02, true, true, &err)) << err;
+  SonicTelemetry tel{};
+  kernel->get_telemetry(&tel);
+  EXPECT_EQ(tel.source, SonicReferenceSource::kOfflineIdle);
+  // Offline idle must NOT mark motion_token_valid=true (protects training labels)
+  EXPECT_FALSE(tel.motion_token_valid);
+  EXPECT_EQ(tel.active_frame_index, 10);
+  // Check 6D identity rotation at [720..726) = [1, 0, 0, 1, 0, 0]
+  EXPECT_NEAR(kernel->last_input_buffer()[kSonicTerm1Dim + 0], 1.0f, 1e-4f);
+  EXPECT_NEAR(kernel->last_input_buffer()[kSonicTerm1Dim + 3], 1.0f, 1e-4f);
+
+  // Push live reference -> transitions to kLive with blend active (token invalid during blend)
+  SonicReferenceFrame live{};
+  live.term1_local[0] = 2.0f;
+  for (size_t k = 0; k < kSonicWindow; ++k) live.root_quat[k * 4] = 1.0f;
+  live.head_joint_pos[0] = 0.15f;
+  live.head_joint_pos[1] = -0.22f;
+  live.frame_index = 42;
+  live.received_mono_ns = RtMonotonicNowNs();
+  kernel->push_live_reference(live);
+  kernel->request_yaw_reset();
+
+  ASSERT_TRUE(kernel->step(obs, 0.02, true, true, &err)) << err;
+  kernel->get_telemetry(&tel);
+  EXPECT_EQ(tel.source, SonicReferenceSource::kLive);
+  EXPECT_TRUE(tel.source_blend_active);
+  EXPECT_FALSE(tel.motion_token_valid);
+  EXPECT_EQ(tel.active_frame_index, 42);
+  EXPECT_NEAR(tel.head_joint_target[0], 0.15f, 1e-5f);
+  EXPECT_NEAR(tel.head_joint_target[1], -0.22f, 1e-5f);
+
+  // Zero-blend live kernel must mark motion_token_valid=true
+  SonicKernelConfig noblend_cfg = cfg;
+  noblend_cfg.source_blend_seconds = 0.0;
+  auto live_kernel = std::make_shared<SonicPolicyKernel>();
+  ASSERT_TRUE(live_kernel->init(
+      std::make_unique<SonicDualOutMockSession>(false),
+      noblend_cfg, def_pos, kp, kd, scale, idle, &err));
+  live_kernel->reset(obs);
+  live_kernel->push_live_reference(live);
+  ASSERT_TRUE(live_kernel->step(obs, 0.02, true, true, &err)) << err;
+  live_kernel->get_telemetry(&tel);
+  EXPECT_EQ(tel.source, SonicReferenceSource::kLive);
+  EXPECT_TRUE(tel.motion_token_valid);
+
+  // Bad FSQ token must be rejected
+  auto bad_kernel = std::make_shared<SonicPolicyKernel>();
+  ASSERT_TRUE(bad_kernel->init(
+      std::make_unique<SonicDualOutMockSession>(true),
+      cfg, def_pos, kp, kd, scale, idle, &err));
+  bad_kernel->reset(obs);
+  EXPECT_FALSE(bad_kernel->step(obs, 0.02, true, true, &err));
+
+  // Integrate SonicPolicyKernel directly into RtControlEngine (0-GIL path)
+  FastIoState fio;
+  std::vector<std::string> names(dof);
+  std::vector<double> zeros(dof, 0.1);
+  for (size_t i = 0; i < dof; ++i) names[i] = "j" + std::to_string(i);
+  ASSERT_TRUE(fio.update_joints(names, zeros, std::vector<double>(dof, 0.0), {}, 100));
+  ASSERT_TRUE(fio.update_imu(0, 0, 0, 1, 0, 0, 0, 0, 0, 9.8, 100, 100, RtMonotonicNowNs()));
+
+  std::vector<float> published_pos(dof, 0.0f);
+  RtControlEngine eng(
+      {},
+      &fio,
+      [&](const float* pos, const float*, const float*, const float*, const float*, int32_t n) {
+        std::memcpy(published_pos.data(), pos, static_cast<size_t>(n) * sizeof(float));
+      },
+      [&](int32_t, auto...) { return 0; });
+  ASSERT_TRUE(eng.configure_robot(static_cast<int32_t>(dof), true, 1.0, 20.f, 2.f, 99, 1, false));
+  const int32_t pid = eng.register_policy(kernel);
+  NativeStateSpec spec;
+  spec.state_id = 30;
+  spec.kind = NativeStateKind::kSinglePolicy;
+  spec.primary_policy_id = pid;
+  std::vector<int32_t> id_map(dof);
+  for (size_t i = 0; i < dof; ++i) id_map[i] = static_cast<int32_t>(i);
+  spec.mapper.configure_gather(dof, id_map);
+  spec.mapper.configure_scatter(dof, dof, id_map, id_map, {}, {}, {}, {});
+  const int32_t slot = eng.register_or_update_state(spec);
+  NativeActivePlan plan;
+  plan.generation = 1;
+  plan.startup_complete = true;
+  plan.active_state_slot = slot;
+  eng.commit_plan(plan);
+  ASSERT_TRUE(eng.step_once(20000000).active);
+  EXPECT_TRUE(std::isfinite(published_pos[0]));
+
+#ifdef FAKE_BACKEND_LIB_PATH
+  // End-to-end C API test via fake ONNX Runtime library
+  const std::string spec_path = "/tmp/bxi_sonic_c_api_test.ortspec";
+  {
+    std::ofstream ofs(spec_path);
+    ofs << "IN obs_dict 1 1770\nOUT action 1 29\n";
+  }
+  BxiRtSonicCConfig ccfg{};
+  ccfg.yaw_bias_rad = 0.0;
+  ccfg.live_reference_timeout_s = 0.5;
+  ccfg.source_blend_seconds = 0.0;
+  ccfg.action_clip = 100.0f;
+  BxiRtSonicReferenceC cidle{};
+  for (size_t k = 0; k < kSonicWindow; ++k) cidle.root_quat[k * 4] = 1.0f;
+  cidle.frame_index = 7;
+  char ebuf[256]{};
+  BxiRtPolicyHandle* cpol = bxi_rt_policy_create_sonic(
+      BXI_RT_BACKEND_ONNX, spec_path.c_str(), FAKE_BACKEND_LIB_PATH,
+      2, 0, &ccfg, def_pos.data(), kp.data(), kd.data(), scale.data(),
+      &cidle, ebuf, sizeof(ebuf));
+  ASSERT_NE(cpol, nullptr) << ebuf;
+  EXPECT_EQ(bxi_rt_policy_sonic_reset_yaw(cpol), 1);
+  BxiRtSonicReferenceC clive = cidle;
+  clive.frame_index = 88;
+  clive.received_mono_ns = bxi_rt_monotonic_now_ns();
+  EXPECT_EQ(bxi_rt_policy_sonic_push_reference(cpol, &clive), 1);
+  std::vector<float> out_pos(dof, 0.0f);
+  const double q_wxyz[4] = {1.0, 0.0, 0.0, 0.0};
+  const double omega[3] = {0.0, 0.0, 0.0};
+  const float cmd[3] = {0.0f, 0.0f, 0.0f};
+  ASSERT_EQ(
+      bxi_rt_policy_step(
+          cpol, q.data(), dq.data(), q_wxyz, omega, cmd, nullptr,
+          0.02, 1, 1, out_pos.data(), nullptr, ebuf, sizeof(ebuf)),
+      1)
+      << ebuf;
+  BxiRtSonicTelemetryC ctel{};
+  ASSERT_EQ(bxi_rt_policy_sonic_get_telemetry(cpol, &ctel), 1);
+  EXPECT_EQ(ctel.active_frame_index, 88);
+  EXPECT_EQ(ctel.source, static_cast<uint8_t>(SonicReferenceSource::kLive));
+  bxi_rt_policy_destroy(cpol);
+  std::remove(spec_path.c_str());
+#endif
+}
+
+TEST(FastIoExtensionsSuite, PxreaPicoReaderJsonParseAndEventWakeup) {
+  BxiPxreaReaderHandle* reader = bxi_pxrea_reader_create();
+  ASSERT_NE(reader, nullptr);
+
+  // Build realistic PXREADevStateJson payload with 24 body joints
+  std::string body_joints;
+  for (int i = 0; i < 24; ++i) {
+    if (i > 0) body_joints += ",";
+    body_joints += "{\"p\":\"" + std::to_string(0.1f * i) + ",0.2,0.3,0,0,0,1\"}";
+  }
+  const std::string json1 =
+      "{\"timeStampNs\":123456789,"
+      "\"Head\":{\"pose\":\"0.1,1.6,-0.2,0,0,0,1\"},"
+      "\"Controller\":{"
+      "\"left\":{\"pose\":\"-0.3,1.1,0.2,0,0,0,1\",\"trigger\":0.75,\"grip\":0.5,"
+      "\"axisX\":-0.2,\"axisY\":0.4,\"primaryButton\":true,\"secondaryButton\":false,"
+      "\"menuButton\":true,\"axisClick\":false},"
+      "\"right\":{\"pose\":\"0.3,1.1,0.2,0,0,0,1\",\"trigger\":0.9,\"grip\":0.1,"
+      "\"axisX\":0.5,\"axisY\":-0.6,\"primaryButton\":false,\"secondaryButton\":true,"
+      "\"menuButton\":false,\"axisClick\":true}},"
+      "\"Body\":{\"joints\":[" + body_joints + "]}}";
+
+  ASSERT_EQ(bxi_pxrea_reader_feed_json(reader, json1.c_str(), 1000), 1);
+  BxiPxreaPicoCSample s{};
+  ASSERT_EQ(bxi_pxrea_reader_read_latest(reader, &s), 1);
+  EXPECT_EQ(s.device_timestamp_ns, 123456789);
+  EXPECT_EQ(s.sequence, 1u);
+  EXPECT_EQ(s.head_available, 1);
+  EXPECT_EQ(s.controller_available, 1);
+  EXPECT_EQ(s.body_available, 1);
+  EXPECT_NEAR(s.head_pose[1], 1.6f, 1e-4f);
+  EXPECT_NEAR(s.left_ctrl.trigger, 0.75f, 1e-4f);
+  EXPECT_EQ(s.left_ctrl.primary_button, 1);
+  EXPECT_EQ(s.left_ctrl.menu_button, 1);
+  EXPECT_NEAR(s.right_ctrl.trigger, 0.9f, 1e-4f);
+  EXPECT_EQ(s.right_ctrl.secondary_button, 1);
+  EXPECT_EQ(s.right_ctrl.axis_click, 1);
+  EXPECT_NEAR(s.body_poses[23 * 7 + 0], 2.3f, 1e-3f);
+
+  // Invalid JSON must fail cleanly without corrupting cached sample
+  EXPECT_EQ(bxi_pxrea_reader_feed_json(reader, "{}", 2000), 0);
+
+  // Event-driven wait_next from background thread (no busy-wait)
+  const uint64_t prev_seq = s.sequence;
+  std::thread producer([reader]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    const char* json2 =
+        "{\"timeStampNs\":223456789,\"Controller\":{\"right\":{\"trigger\":0.33}}}";
+    bxi_pxrea_reader_feed_json(reader, json2, 3000);
+  });
+
+  BxiPxreaPicoCSample s2{};
+  ASSERT_EQ(bxi_pxrea_reader_wait_next(reader, prev_seq, 500, &s2), 1);
+  producer.join();
+  EXPECT_EQ(s2.sequence, prev_seq + 1);
+  EXPECT_EQ(s2.device_timestamp_ns, 223456789);
+  EXPECT_NEAR(s2.right_ctrl.trigger, 0.33f, 1e-4f);
+
+  bxi_pxrea_reader_destroy(reader);
 }
 #else
 int main() {

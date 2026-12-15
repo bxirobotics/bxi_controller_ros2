@@ -1,7 +1,9 @@
 #include "bxi_elf3_fast_io/fast_io_c_api.h"
 #include "bxi_elf3_fast_io/fast_io_state.hpp"
 #include "bxi_elf3_fast_io/rt_scheduler.hpp"
+#include "bxi_elf3_fast_io/rt_triple_buffer.hpp"
 
+#include <array>
 #include <atomic>
 #include <cstring>
 #include <memory>
@@ -25,6 +27,20 @@
 #define BXI_HAS_ACTUATOR_STATES_MSG 0
 #endif
 #include <communication/msg/motion_commands.hpp>
+#if __has_include(<communication/msg/canfd_packet.hpp>)
+#include <communication/msg/canfd_packet.hpp>
+#if defined(DEPRECATED__communication__msg__CanfdPacket)
+using BxiCanfdPacketMsg = communication::msg::CanfdPacket;
+#define BXI_HAS_CANFD_PACKET_MSG 1
+#elif defined(DEPRECATED__communication__msg__CANFDPacket)
+using BxiCanfdPacketMsg = communication::msg::CANFDPacket;
+#define BXI_HAS_CANFD_PACKET_MSG 1
+#else
+#define BXI_HAS_CANFD_PACKET_MSG 0
+#endif
+#else
+#define BXI_HAS_CANFD_PACKET_MSG 0
+#endif
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
 
@@ -64,6 +80,19 @@ void PinCurrentThreadIfRequested(int cpu) {
 }  // namespace
 
 struct BxiFastIoHandle {
+  static constexpr size_t kMaxCanfdBuses = 16;
+
+  struct CanfdRxSlot {
+    uint32_t can_id = 0;
+    uint8_t flags = 0;
+    uint8_t len = 0;
+    uint8_t valid = 0;
+    uint8_t reserved0 = 0;
+    uint8_t data[64]{};
+    int64_t mono_ns = 0;
+    uint64_t sequence = 0;
+  };
+
   bxi_elf3_fast_io::FastIoState state;
   std::string frame_id;
   std::string owner_id;
@@ -79,6 +108,15 @@ struct BxiFastIoHandle {
   rclcpp::Subscription<communication::msg::MotionCommands>::SharedPtr motion_sub;
   rclcpp::Subscription<communication::msg::ActuatorCmds>::SharedPtr override_sub;
   rclcpp::Publisher<communication::msg::ActuatorCmds>::SharedPtr act_pub;
+#if BXI_HAS_CANFD_PACKET_MSG
+  rclcpp::Publisher<BxiCanfdPacketMsg>::SharedPtr canfd_pub;
+  rclcpp::Subscription<BxiCanfdPacketMsg>::SharedPtr canfd_sub;
+  std::mutex canfd_pub_mutex;
+  BxiCanfdPacketMsg canfd_tx_msg;
+#endif
+  std::array<bxi_elf3_fast_io::LatestSnapshotBuffer<CanfdRxSlot, 8>, kMaxCanfdBuses>
+      canfd_rx_slots;
+  std::array<std::atomic<uint64_t>, kMaxCanfdBuses> canfd_rx_seq{};
 
   std::mutex sub_setup_mutex;
   std::mutex pub_mutex;
@@ -343,6 +381,10 @@ void bxi_fast_io_destroy(BxiFastIoHandle* handle) {
   try {
     handle->override_sub.reset();
     handle->motion_sub.reset();
+#if BXI_HAS_CANFD_PACKET_MSG
+    handle->canfd_sub.reset();
+    handle->canfd_pub.reset();
+#endif
 #if BXI_HAS_ACTUATOR_STATES_MSG
     handle->actuator_sub.reset();
 #endif
@@ -519,6 +561,139 @@ int32_t bxi_fast_io_publish_cmd(
   } catch (...) {
     return 0;
   }
+  return 1;
+}
+
+int32_t bxi_fast_io_enable_canfd(
+    BxiFastIoHandle* handle,
+    const char* tx_topic,
+    const char* rx_topic) {
+#if !BXI_HAS_CANFD_PACKET_MSG
+  (void)handle;
+  (void)tx_topic;
+  (void)rx_topic;
+  return 0;
+#else
+  if (handle == nullptr || handle->stopping.load(std::memory_order_acquire) ||
+      !handle->node) {
+    return 0;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(handle->sub_setup_mutex);
+    rclcpp::QoS qos(rclcpp::KeepLast(16));
+    qos.best_effort();
+    qos.durability_volatile();
+
+    BxiFastIoHandle* raw = handle;
+    if (tx_topic != nullptr && tx_topic[0] != '\0' && !handle->canfd_pub) {
+      handle->canfd_pub =
+          handle->node->create_publisher<BxiCanfdPacketMsg>(tx_topic, qos);
+    }
+    if (rx_topic != nullptr && rx_topic[0] != '\0' && !handle->canfd_sub) {
+      handle->canfd_sub =
+          handle->node->create_subscription<BxiCanfdPacketMsg>(
+              rx_topic,
+              qos,
+              [raw](BxiCanfdPacketMsg::ConstSharedPtr msg) {
+                if (!msg || raw->stopping.load(std::memory_order_relaxed)) {
+                  return;
+                }
+                const size_t bus = static_cast<size_t>(msg->bus);
+                if (bus >= BxiFastIoHandle::kMaxCanfdBuses) {
+                  return;
+                }
+                BxiFastIoHandle::CanfdRxSlot slot{};
+                slot.can_id = msg->frame.can_id;
+                slot.flags = msg->frame.flags;
+                slot.len = msg->frame.len <= 64 ? msg->frame.len : 64;
+                slot.valid = 1;
+                if (slot.len > 0) {
+                  std::memcpy(slot.data, msg->frame.data.data(), slot.len);
+                }
+                slot.mono_ns = bxi_elf3_fast_io::RtMonotonicNowNs();
+                slot.sequence =
+                    raw->canfd_rx_seq[bus].fetch_add(1, std::memory_order_acq_rel) + 1;
+                raw->canfd_rx_slots[bus].publish(slot);
+              });
+    }
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+#endif
+}
+
+int32_t bxi_fast_io_send_canfd(
+    BxiFastIoHandle* handle,
+    uint8_t bus,
+    uint32_t can_id,
+    uint8_t flags,
+    const uint8_t* data,
+    uint8_t len) {
+#if !BXI_HAS_CANFD_PACKET_MSG
+  (void)handle;
+  (void)bus;
+  (void)can_id;
+  (void)flags;
+  (void)data;
+  (void)len;
+  return 0;
+#else
+  if (handle == nullptr || len > 64 || (len > 0 && data == nullptr)) {
+    return -1;
+  }
+  if (handle->stopping.load(std::memory_order_acquire) || !handle->canfd_pub ||
+      !handle->context || !handle->context->is_valid()) {
+    return 0;
+  }
+  try {
+    std::lock_guard<std::mutex> lock(handle->canfd_pub_mutex);
+    const int64_t now_ns = handle->node->now().nanoseconds();
+    handle->canfd_tx_msg.header.stamp.sec =
+        static_cast<int32_t>(now_ns / 1000000000LL);
+    handle->canfd_tx_msg.header.stamp.nanosec =
+        static_cast<uint32_t>(now_ns % 1000000000LL);
+    handle->canfd_tx_msg.header.frame_id = handle->frame_id;
+    handle->canfd_tx_msg.bus = bus;
+    handle->canfd_tx_msg.frame.can_id = can_id;
+    handle->canfd_tx_msg.frame.len = len;
+    handle->canfd_tx_msg.frame.flags = flags;
+    handle->canfd_tx_msg.frame.res0 = 0;
+    handle->canfd_tx_msg.frame.res1 = 0;
+    handle->canfd_tx_msg.frame.data.fill(0);
+    if (len > 0) {
+      std::memcpy(handle->canfd_tx_msg.frame.data.data(), data, len);
+    }
+    handle->canfd_pub->publish(handle->canfd_tx_msg);
+    return 1;
+  } catch (...) {
+    return 0;
+  }
+#endif
+}
+
+int32_t bxi_fast_io_read_canfd_rx(
+    const BxiFastIoHandle* handle,
+    uint8_t bus,
+    uint32_t* out_can_id,
+    uint8_t* out_flags,
+    uint8_t* out_len,
+    uint8_t out_data64[64],
+    int64_t* out_mono_ns,
+    uint64_t* out_sequence) {
+  if (handle == nullptr || bus >= BxiFastIoHandle::kMaxCanfdBuses) {
+    return 0;
+  }
+  BxiFastIoHandle::CanfdRxSlot slot{};
+  if (!handle->canfd_rx_slots[bus].read(&slot) || slot.valid == 0) {
+    return 0;
+  }
+  if (out_can_id) *out_can_id = slot.can_id;
+  if (out_flags) *out_flags = slot.flags;
+  if (out_len) *out_len = slot.len;
+  if (out_data64) std::memcpy(out_data64, slot.data, 64);
+  if (out_mono_ns) *out_mono_ns = slot.mono_ns;
+  if (out_sequence) *out_sequence = slot.sequence;
   return 1;
 }
 

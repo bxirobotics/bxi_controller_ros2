@@ -1,8 +1,10 @@
 #include "bxi_elf3_fast_io/fast_io_c_api.h"
+#include "bxi_elf3_fast_io/pxrea_pico_reader.hpp"
 #include "bxi_elf3_fast_io/rt_control_engine.hpp"
 #include "bxi_elf3_fast_io/rt_inference.hpp"
 #include "bxi_elf3_fast_io/rt_policy_kernels.hpp"
 #include "bxi_elf3_fast_io/rt_scheduler.hpp"
+#include "bxi_elf3_fast_io/rt_sonic_policy.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -42,6 +44,10 @@ struct BxiRtPolicyHandle {
 
 struct BxiRtEngineHandle {
   std::unique_ptr<bxi_elf3_fast_io::RtControlEngine> engine;
+};
+
+struct BxiPxreaReaderHandle {
+  bxi_elf3_fast_io::PxreaPicoReader reader;
 };
 
 namespace {
@@ -902,6 +908,240 @@ void bxi_rt_engine_get_telemetry(
   out_tel->current_cmd_vel[0] = tel.current_cmd_vel[0];
   out_tel->current_cmd_vel[1] = tel.current_cmd_vel[1];
   out_tel->current_cmd_vel[2] = tel.current_cmd_vel[2];
+}
+
+/* --------------- Extension: Zero-GIL SONIC Teleop Policy API -------------- */
+
+namespace {
+
+void CopySonicRefFromC(
+    const BxiRtSonicReferenceC& src,
+    bxi_elf3_fast_io::SonicReferenceFrame* dst) noexcept {
+  std::memcpy(dst->term1_local, src.term1_local, sizeof(dst->term1_local));
+  std::memcpy(dst->root_quat, src.root_quat, sizeof(dst->root_quat));
+  std::memcpy(dst->wrist, src.wrist, sizeof(dst->wrist));
+  dst->head_joint_pos[0] = src.head_joint_pos[0];
+  dst->head_joint_pos[1] = src.head_joint_pos[1];
+  std::memcpy(dst->anchor_quat, src.anchor_quat, sizeof(dst->anchor_quat));
+  dst->has_anchor_quat = src.has_anchor_quat;
+  dst->frame_index = src.frame_index;
+  dst->received_mono_ns = src.received_mono_ns;
+  dst->valid = src.valid;
+}
+
+void CopyPxreaSampleToC(
+    const bxi_elf3_fast_io::PxreaPicoSample& src,
+    BxiPxreaPicoCSample* dst) noexcept {
+  std::memset(dst, 0, sizeof(*dst));
+  dst->device_timestamp_ns = src.device_timestamp_ns;
+  dst->received_mono_ns = src.received_mono_ns;
+  dst->sequence = src.sequence;
+  dst->body_available = src.body_available;
+  dst->controller_available = src.controller_available;
+  dst->head_available = src.head_available;
+  std::memcpy(dst->head_pose, src.head_pose, sizeof(dst->head_pose));
+  std::memcpy(dst->body_poses, src.body_poses, sizeof(dst->body_poses));
+  auto copy_ctrl = [](const bxi_elf3_fast_io::PxreaControllerState& c,
+                      BxiPxreaControllerCState* out) {
+    std::memcpy(out->pose, c.pose, sizeof(out->pose));
+    out->trigger = c.trigger;
+    out->grip = c.grip;
+    out->axis_x = c.axis_x;
+    out->axis_y = c.axis_y;
+    out->primary_button = c.primary_button;
+    out->secondary_button = c.secondary_button;
+    out->menu_button = c.menu_button;
+    out->axis_click = c.axis_click;
+  };
+  copy_ctrl(src.left_ctrl, &dst->left_ctrl);
+  copy_ctrl(src.right_ctrl, &dst->right_ctrl);
+}
+
+}  // namespace
+
+BxiRtPolicyHandle* bxi_rt_policy_create_sonic(
+    int32_t backend_type,
+    const char* model_path,
+    const char* lib_path,
+    int32_t intra_op_threads,
+    int32_t rknn_core_mask,
+    const BxiRtSonicCConfig* cfg,
+    const float* default_pos,
+    const float* kp,
+    const float* kd,
+    const float* action_scale,
+    const BxiRtSonicReferenceC* idle_frame,
+    char* err_buf,
+    size_t err_buf_size) {
+  if (default_pos == nullptr || kp == nullptr || kd == nullptr ||
+      action_scale == nullptr || idle_frame == nullptr) {
+    WriteErrorBuffer("invalid SONIC policy arguments", err_buf, err_buf_size);
+    return nullptr;
+  }
+  try {
+    std::string err;
+    auto sess = OpenBackendByType(
+        backend_type, model_path, lib_path, intra_op_threads, rknn_core_mask, &err);
+    if (!sess) {
+      WriteErrorBuffer(err, err_buf, err_buf_size);
+      return nullptr;
+    }
+    bxi_elf3_fast_io::SonicKernelConfig scfg;
+    if (cfg != nullptr) {
+      scfg.require_live_reference = (cfg->require_live_reference != 0);
+      scfg.yaw_bias_rad = cfg->yaw_bias_rad;
+      scfg.live_reference_timeout_s = cfg->live_reference_timeout_s;
+      scfg.source_blend_seconds = cfg->source_blend_seconds;
+      scfg.action_clip = cfg->action_clip > 0.0f ? cfg->action_clip : 20.0f;
+    }
+    bxi_elf3_fast_io::SonicReferenceFrame idle{};
+    CopySonicRefFromC(*idle_frame, &idle);
+
+    const size_t dof = bxi_elf3_fast_io::kSonicDof;
+    auto kernel = std::make_shared<bxi_elf3_fast_io::SonicPolicyKernel>();
+    if (!kernel->init(
+            std::move(sess),
+            scfg,
+            std::vector<float>(default_pos, default_pos + dof),
+            std::vector<float>(kp, kp + dof),
+            std::vector<float>(kd, kd + dof),
+            std::vector<float>(action_scale, action_scale + dof),
+            idle,
+            &err)) {
+      WriteErrorBuffer(err, err_buf, err_buf_size);
+      return nullptr;
+    }
+    return new BxiRtPolicyHandle{std::move(kernel)};
+  } catch (const std::exception& exc) {
+    WriteErrorBuffer(exc.what(), err_buf, err_buf_size);
+    return nullptr;
+  } catch (...) {
+    WriteErrorBuffer("unknown C++ exception in create_sonic", err_buf, err_buf_size);
+    return nullptr;
+  }
+}
+
+int32_t bxi_rt_policy_sonic_push_reference(
+    BxiRtPolicyHandle* pol,
+    const BxiRtSonicReferenceC* frame) {
+  if (pol == nullptr || !pol->kernel || frame == nullptr) return 0;
+  auto* sonic = dynamic_cast<bxi_elf3_fast_io::SonicPolicyKernel*>(pol->kernel.get());
+  if (sonic == nullptr) return 0;
+  bxi_elf3_fast_io::SonicReferenceFrame ref{};
+  CopySonicRefFromC(*frame, &ref);
+  sonic->push_live_reference(ref);
+  return 1;
+}
+
+int32_t bxi_rt_policy_sonic_reset_yaw(BxiRtPolicyHandle* pol) {
+  if (pol == nullptr || !pol->kernel) return 0;
+  auto* sonic = dynamic_cast<bxi_elf3_fast_io::SonicPolicyKernel*>(pol->kernel.get());
+  if (sonic == nullptr) return 0;
+  sonic->request_yaw_reset();
+  return 1;
+}
+
+int32_t bxi_rt_policy_sonic_get_telemetry(
+    const BxiRtPolicyHandle* pol,
+    BxiRtSonicTelemetryC* out_tel) {
+  if (pol == nullptr || !pol->kernel || out_tel == nullptr) return 0;
+  const auto* sonic =
+      dynamic_cast<const bxi_elf3_fast_io::SonicPolicyKernel*>(pol->kernel.get());
+  if (sonic == nullptr) return 0;
+  bxi_elf3_fast_io::SonicTelemetry tel{};
+  sonic->get_telemetry(&tel);
+  std::memset(out_tel, 0, sizeof(*out_tel));
+  out_tel->inference_sequence = tel.inference_sequence;
+  out_tel->active_frame_index = tel.active_frame_index;
+  out_tel->source = static_cast<uint8_t>(tel.source);
+  out_tel->motion_token_valid = tel.motion_token_valid ? 1 : 0;
+  out_tel->source_blend_active = tel.source_blend_active ? 1 : 0;
+  out_tel->yaw_offset_rad = tel.yaw_offset_rad;
+  out_tel->head_joint_target[0] = tel.head_joint_target[0];
+  out_tel->head_joint_target[1] = tel.head_joint_target[1];
+  std::memcpy(out_tel->motion_token, tel.motion_token, sizeof(out_tel->motion_token));
+  return 1;
+}
+
+/* ------------ Extension: Event-Driven PICO PXREA Reader C API ------------- */
+
+BxiPxreaReaderHandle* bxi_pxrea_reader_create(void) {
+  try {
+    return new BxiPxreaReaderHandle();
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+void bxi_pxrea_reader_destroy(BxiPxreaReaderHandle* reader) {
+  delete reader;
+}
+
+int32_t bxi_pxrea_reader_open(
+    BxiPxreaReaderHandle* reader,
+    const char* sdk_library_path,
+    char* err_buf,
+    size_t err_buf_size) {
+  if (reader == nullptr) {
+    WriteErrorBuffer("null reader handle", err_buf, err_buf_size);
+    return 0;
+  }
+  std::string err;
+  const std::string path = sdk_library_path ? std::string(sdk_library_path) : std::string();
+  if (!reader->reader.open(path, &err)) {
+    WriteErrorBuffer(err, err_buf, err_buf_size);
+    return 0;
+  }
+  return 1;
+}
+
+void bxi_pxrea_reader_close(BxiPxreaReaderHandle* reader) {
+  if (reader != nullptr) {
+    reader->reader.close();
+  }
+}
+
+int32_t bxi_pxrea_reader_is_connected(const BxiPxreaReaderHandle* reader) {
+  if (reader == nullptr) return 0;
+  return reader->reader.is_connected() ? 1 : 0;
+}
+
+int32_t bxi_pxrea_reader_feed_json(
+    BxiPxreaReaderHandle* reader,
+    const char* json_str,
+    int64_t received_mono_ns) {
+  if (reader == nullptr || json_str == nullptr) return 0;
+  return reader->reader.feed_state_json(json_str, received_mono_ns) ? 1 : 0;
+}
+
+int32_t bxi_pxrea_reader_read_latest(
+    const BxiPxreaReaderHandle* reader,
+    BxiPxreaPicoCSample* out_sample) {
+  if (reader == nullptr || out_sample == nullptr) return 0;
+  CopyPxreaSampleToC(reader->reader.read_latest(), out_sample);
+  return 1;
+}
+
+int32_t bxi_pxrea_reader_wait_next(
+    BxiPxreaReaderHandle* reader,
+    uint64_t last_sequence,
+    int32_t timeout_ms,
+    BxiPxreaPicoCSample* out_sample) {
+  if (reader == nullptr || out_sample == nullptr) return 0;
+  bxi_elf3_fast_io::PxreaPicoSample sample{};
+  if (!reader->reader.wait_for_next(last_sequence, timeout_ms, &sample)) {
+    return 0;
+  }
+  CopyPxreaSampleToC(sample, out_sample);
+  return 1;
+}
+
+int32_t bxi_pxrea_reader_send_control_json(
+    BxiPxreaReaderHandle* reader,
+    const char* dev_id,
+    const char* json_str) {
+  if (reader == nullptr) return 0;
+  return reader->reader.send_control_json(dev_id, json_str) ? 1 : 0;
 }
 
 }  // extern "C"

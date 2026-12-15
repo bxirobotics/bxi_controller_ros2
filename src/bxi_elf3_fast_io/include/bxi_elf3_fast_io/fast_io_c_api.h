@@ -18,6 +18,7 @@ typedef struct BxiFastIoHandle BxiFastIoHandle;
 typedef struct BxiRtSchedulerHandle BxiRtSchedulerHandle;
 typedef struct BxiRtPolicyHandle BxiRtPolicyHandle;
 typedef struct BxiRtEngineHandle BxiRtEngineHandle;
+typedef struct BxiPxreaReaderHandle BxiPxreaReaderHandle;
 
 typedef struct BxiFastIoImuSnapshot {
   double quat_xyzw[4];
@@ -117,6 +118,30 @@ BXI_API_EXPORT int32_t bxi_fast_io_publish_cmd(
     int32_t dof,
     int32_t stamp_sec,
     uint32_t stamp_nanosec);
+
+/* Optional zero-GIL CANFD passthrough bridge (opt-in, disabled by default). */
+BXI_API_EXPORT int32_t bxi_fast_io_enable_canfd(
+    BxiFastIoHandle* handle,
+    const char* tx_topic,
+    const char* rx_topic);
+
+BXI_API_EXPORT int32_t bxi_fast_io_send_canfd(
+    BxiFastIoHandle* handle,
+    uint8_t bus,
+    uint32_t can_id,
+    uint8_t flags,
+    const uint8_t* data,
+    uint8_t len);
+
+BXI_API_EXPORT int32_t bxi_fast_io_read_canfd_rx(
+    const BxiFastIoHandle* handle,
+    uint8_t bus,
+    uint32_t* out_can_id,
+    uint8_t* out_flags,
+    uint8_t* out_len,
+    uint8_t out_data64[64],
+    int64_t* out_mono_ns,
+    uint64_t* out_sequence);
 
 /* ---------------- Absolute-Time Scheduler & Ring Stats C API -------------- */
 
@@ -493,6 +518,132 @@ BXI_API_EXPORT int32_t bxi_rt_engine_pop_miss(
 BXI_API_EXPORT void bxi_rt_engine_get_telemetry(
     const BxiRtEngineHandle* eng,
     BxiRtEngineCTelemetry* out_tel);
+
+/* --------------- Extension: Zero-GIL SONIC Teleop Policy API -------------- */
+
+typedef struct BxiRtSonicCConfig {
+  int32_t require_live_reference;
+  int32_t reserved0;
+  double yaw_bias_rad;
+  double live_reference_timeout_s;
+  double source_blend_seconds;
+  float action_clip;
+  float reserved1;
+} BxiRtSonicCConfig;
+
+typedef struct BxiRtSonicReferenceC {
+  float term1_local[720];
+  float root_quat[40];
+  float wrist[60];
+  float head_joint_pos[2];
+  float anchor_quat[4];
+  uint32_t has_anchor_quat;
+  uint32_t reserved1;
+  int64_t frame_index;
+  int64_t received_mono_ns;
+  uint32_t valid;
+  uint32_t reserved0;
+} BxiRtSonicReferenceC;
+
+typedef struct BxiRtSonicTelemetryC {
+  uint64_t inference_sequence;
+  int64_t active_frame_index;
+  uint8_t source;
+  uint8_t motion_token_valid;
+  uint8_t source_blend_active;
+  uint8_t reserved0[5];
+  float yaw_offset_rad;
+  float head_joint_target[2];
+  float motion_token[64];
+} BxiRtSonicTelemetryC;
+
+BXI_API_EXPORT BxiRtPolicyHandle* bxi_rt_policy_create_sonic(
+    int32_t backend_type,
+    const char* model_path,
+    const char* lib_path,
+    int32_t intra_op_threads,
+    int32_t rknn_core_mask,
+    const BxiRtSonicCConfig* cfg,
+    const float* default_pos,
+    const float* kp,
+    const float* kd,
+    const float* action_scale,
+    const BxiRtSonicReferenceC* idle_frame,
+    char* err_buf,
+    size_t err_buf_size);
+
+BXI_API_EXPORT int32_t bxi_rt_policy_sonic_push_reference(
+    BxiRtPolicyHandle* pol,
+    const BxiRtSonicReferenceC* frame);
+
+BXI_API_EXPORT int32_t bxi_rt_policy_sonic_reset_yaw(
+    BxiRtPolicyHandle* pol);
+
+BXI_API_EXPORT int32_t bxi_rt_policy_sonic_get_telemetry(
+    const BxiRtPolicyHandle* pol,
+    BxiRtSonicTelemetryC* out_tel);
+
+/* ------------ Extension: Event-Driven PICO PXREA Reader C API ------------- */
+
+typedef struct BxiPxreaControllerCState {
+  float pose[7];
+  float trigger;
+  float grip;
+  float axis_x;
+  float axis_y;
+  uint8_t primary_button;
+  uint8_t secondary_button;
+  uint8_t menu_button;
+  uint8_t axis_click;
+} BxiPxreaControllerCState;
+
+typedef struct BxiPxreaPicoCSample {
+  int64_t device_timestamp_ns;
+  int64_t received_mono_ns;
+  uint64_t sequence;
+  uint8_t body_available;
+  uint8_t controller_available;
+  uint8_t head_available;
+  uint8_t reserved0;
+  float head_pose[7];
+  float body_poses[24 * 7];
+  BxiPxreaControllerCState left_ctrl;
+  BxiPxreaControllerCState right_ctrl;
+} BxiPxreaPicoCSample;
+
+BXI_API_EXPORT BxiPxreaReaderHandle* bxi_pxrea_reader_create(void);
+BXI_API_EXPORT void bxi_pxrea_reader_destroy(BxiPxreaReaderHandle* reader);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_open(
+    BxiPxreaReaderHandle* reader,
+    const char* sdk_library_path,
+    char* err_buf,
+    size_t err_buf_size);
+
+BXI_API_EXPORT void bxi_pxrea_reader_close(BxiPxreaReaderHandle* reader);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_is_connected(
+    const BxiPxreaReaderHandle* reader);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_feed_json(
+    BxiPxreaReaderHandle* reader,
+    const char* json_str,
+    int64_t received_mono_ns);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_read_latest(
+    const BxiPxreaReaderHandle* reader,
+    BxiPxreaPicoCSample* out_sample);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_wait_next(
+    BxiPxreaReaderHandle* reader,
+    uint64_t last_sequence,
+    int32_t timeout_ms,
+    BxiPxreaPicoCSample* out_sample);
+
+BXI_API_EXPORT int32_t bxi_pxrea_reader_send_control_json(
+    BxiPxreaReaderHandle* reader,
+    const char* dev_id,
+    const char* json_str);
 
 #ifdef __cplusplus
 }
