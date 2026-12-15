@@ -1,6 +1,10 @@
 import numpy as np
 from bxi_example_py_elf3.framework.mod_api.geometry import get_gravity_orientation
-from bxi_example_py_elf3.framework.joints import CompiledJointMap, JointTargetView
+from bxi_example_py_elf3.framework.joints import (
+    CompiledJointMap,
+    JointParameterSet,
+    JointTargetView,
+)
 from .joints import (
     ELF3_ISAAC_PARAMETERS,
     ELF3_LOWER_BODY_JOINTS,
@@ -31,12 +35,14 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         *,
         runtime: InferenceRuntime | None = None,
         backend: str = "auto",
+        default_position: np.ndarray | None = None,
     ):
         """
         初始化策略
 
         Args:
             model: 模型路径或包含多个后端模型的 ModelSpec
+            default_position: 按策略关节顺序排列的参考角度（rad）
 
         Usage:
             ##1.初始化模型
@@ -50,6 +56,16 @@ class HumanoidGaitPolicyLiteIsaaclab(JointPolicy):
         self._runtime = runtime or default_runtime()
         self._policy_name = "amp"
         self._parameters = ELF3_ISAAC_PARAMETERS
+        if default_position is not None:
+            if not np.isfinite(default_position).all():
+                raise ValueError("default_position must contain only finite angles")
+            self._parameters = JointParameterSet.from_arrays(
+                ELF3_ISAAC_PARAMETERS.layout,
+                default_position=default_position,
+                kp=ELF3_ISAAC_PARAMETERS.kp,
+                kd=ELF3_ISAAC_PARAMETERS.kd,
+                action_scale=ELF3_ISAAC_PARAMETERS.action_scale,
+            )
 
         # Initial command vel
         self._command = np.zeros(3, dtype=np.float32)
