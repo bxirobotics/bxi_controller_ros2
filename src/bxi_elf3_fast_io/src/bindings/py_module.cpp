@@ -74,7 +74,10 @@ std::vector<T> Copy1D(
 }
 
 py::array_t<float> MakeNonOwningF32View(float* ptr, int32_t len) {
-  const py::ssize_t n = std::max<int32_t>(0, len);
+  if (ptr == nullptr || len <= 0) {
+    return py::array_t<float>(py::ssize_t{0});
+  }
+  const py::ssize_t n = static_cast<py::ssize_t>(len);
   py::capsule no_free(ptr, [](void*) {});
   return py::array_t<float>({n}, {static_cast<py::ssize_t>(sizeof(float))}, ptr, no_free);
 }
