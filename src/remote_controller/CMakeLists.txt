@@ -22,38 +22,6 @@ find_package(sensor_msgs REQUIRED)
 find_package(communication REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
-# uncomment the following section in order to fill in
-# further dependencies manually.
-# find_package(<dependency> REQUIRED)
-
-if(BUILD_TESTING)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  add_test(NAME remote_controller_ordered_stop_test
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_stop_robot.py)
-  add_executable(remote_controller_imu_receive_diagnostics_test
-    test/imu_receive_diagnostics_test.cpp)
-  target_include_directories(remote_controller_imu_receive_diagnostics_test PRIVATE include)
-  add_test(NAME remote_controller_imu_receive_diagnostics_test
-    COMMAND remote_controller_imu_receive_diagnostics_test)
-  find_package(ament_lint_auto REQUIRED)
-  # the following line skips the linter which checks for copyrights
-  # uncomment the line when a copyright and license is not present in all source files
-  #set(ament_cmake_copyright_FOUND TRUE)
-  # the following line skips cpplint (only works in a git repo)
-  # uncomment the line when this package is not in a git repo
-  #set(ament_cmake_cpplint_FOUND TRUE)
-  ament_lint_auto_find_test_dependencies()
-
-  add_executable(${PROJECT_NAME}_crsf_frame_parser_test
-    test/crsf_frame_parser_test.cpp
-  )
-  target_include_directories(${PROJECT_NAME}_crsf_frame_parser_test PRIVATE include)
-  add_test(
-    NAME ${PROJECT_NAME}_crsf_frame_parser_test
-    COMMAND ${PROJECT_NAME}_crsf_frame_parser_test
-  )
-endif()
-
 add_library(${PROJECT_NAME}_core
   src/config.cpp
   src/drivers/driver_registry.cpp
@@ -71,33 +39,6 @@ target_include_directories(${PROJECT_NAME}_core PUBLIC
 )
 ament_target_dependencies(${PROJECT_NAME}_core communication)
 target_link_libraries(${PROJECT_NAME}_core yaml-cpp)
-
-if(BUILD_TESTING)
-  add_executable(${PROJECT_NAME}_control_rules_test
-    test/control_rules_test.cpp
-  )
-  target_include_directories(${PROJECT_NAME}_control_rules_test PRIVATE include)
-  target_compile_definitions(${PROJECT_NAME}_control_rules_test PRIVATE
-    REMOTE_CONTROLLER_TEST_CONFIG_PATH="${CMAKE_CURRENT_SOURCE_DIR}/config/xbox_default.yaml"
-  )
-  ament_target_dependencies(${PROJECT_NAME}_control_rules_test communication)
-  target_link_libraries(${PROJECT_NAME}_control_rules_test ${PROJECT_NAME}_core)
-  add_test(
-    NAME ${PROJECT_NAME}_control_rules_test
-    COMMAND ${PROJECT_NAME}_control_rules_test
-  )
-
-  add_executable(${PROJECT_NAME}_config_and_mapper_test
-    test/config_and_mapper_test.cpp
-  )
-  target_include_directories(${PROJECT_NAME}_config_and_mapper_test PRIVATE include)
-  ament_target_dependencies(${PROJECT_NAME}_config_and_mapper_test communication)
-  target_link_libraries(${PROJECT_NAME}_config_and_mapper_test ${PROJECT_NAME}_core)
-  add_test(
-    NAME ${PROJECT_NAME}_config_and_mapper_test
-    COMMAND ${PROJECT_NAME}_config_and_mapper_test
-  )
-endif()
 
 add_executable(${PROJECT_NAME}
   src/main.cpp

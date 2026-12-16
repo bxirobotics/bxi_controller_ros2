@@ -51,8 +51,8 @@ jobs:
           fi
           echo "tag_name=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Install ccache
-        run: bash .github/scripts/install-build-deps.sh ccache
+      - name: Install build dependencies
+        run: bash .github/scripts/install-build-deps.sh ccache pybind11-dev
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2

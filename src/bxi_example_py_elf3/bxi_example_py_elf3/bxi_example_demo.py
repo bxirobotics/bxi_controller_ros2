@@ -5,48 +5,29 @@ from bxi_example_py_elf3.framework.platform.cpu_affinity import (
 
 _CPU_AFFINITY_PLAN = bootstrap_process_scheduling()
 
+import json
+import os
+from pathlib import Path
+from threading import Event
+import time
+
+from ament_index_python.packages import get_package_share_directory
+import communication.srv as bxiSrv
+import numpy as np
 import rclpy
-from rclpy.node import Node
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import QoSProfile, qos_profile_sensor_data
-import communication.msg as bxiMsg
-import communication.srv as bxiSrv
-import nav_msgs.msg
-import sensor_msgs.msg
-from threading import Event, Lock
-import numpy as np
-
-import time
-import json
-import math
-import os
-from collections import deque
-from pathlib import Path
+from rclpy.node import Node
 from std_msgs.msg import String
-from ament_index_python.packages import get_package_share_directory
-
-from bxi_example_py_elf3.framework.runtime.state_machine import load_state_machine_config
-from bxi_example_py_elf3.framework.joints import (
-    JointLayout,
-    JointStateBuffer,
-    NamedJointCommandOverride,
-)
-from bxi_example_py_elf3.framework.mod_api import MotorFrame
-from bxi_example_py_elf3.imu_freshness import ImuStampObserver
-from bxi_example_py_elf3.imu_diagnostics import ImuReceiveDiagnostics
-from bxi_example_py_elf3.framework.platform.status import CachedGraphStatusEncoder
-from bxi_example_py_elf3.framework.platform import (
-    NamedJointStateSource,
-    RobotControlRuntime,
-    RobotObservation,
-)
 
 from bxi_example_py_elf3.elf3.fast_io import FastIoBridge
 from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
-from bxi_example_py_elf3.elf3.ros_messages import (
-    make_owner_id, motor_command, robot_reset_request,
-)
+from bxi_example_py_elf3.elf3.ros_messages import make_owner_id, robot_reset_request
+from bxi_example_py_elf3.framework.joints import JointLayout, JointStateBuffer
+from bxi_example_py_elf3.framework.mod_api import MotorFrame
+from bxi_example_py_elf3.framework.platform import RobotControlRuntime, RobotObservation
+from bxi_example_py_elf3.framework.platform.status import CachedGraphStatusEncoder
+from bxi_example_py_elf3.framework.runtime.state_machine import load_state_machine_config
 
 
 class BxiExample(Node):
@@ -56,47 +37,23 @@ class BxiExample(Node):
         self._shutting_down = Event()
         # Context shutdown callbacks must never join workers or log.
         self.context.on_shutdown(self._begin_shutdown)
-        self._imu_diagnostics = ImuReceiveDiagnostics()
 
-        # 加载运行参数
         self.load_files()
-
-        self._motor_override = NamedJointCommandOverride(
-            timeout_sec=self.motor_override_timeout_sec,
-            release_blend_sec=self.motor_override_release_blend_sec,
-        )
-        self._motor_override_last_names: tuple[str, ...] = ()
-        self._motor_override_last_error = ""
-        self._motor_override_waiting_for_joints_warned = False
 
         self.owner_id = make_owner_id(self.get_name())
         self._fast_io: FastIoBridge | None = None
         self._fast_io_layout: JointLayout | None = None
 
-        # 订阅发布ros主题
         self.init_pub_sub()
 
-        # 机器人状态变量(robot states)
-        # Immutable callback sample, ordered as orientation (xyzw), gyro, acceleration.
-        self._imu_sample = ((0.0,) * 4, (0.0,) * 3, (0.0,) * 3)
         self._imu_received = False
-        self._imu_last_received_at = None
+        self._imu_last_received_at: float | None = None
         self._imu_protection_latched = False
-        self._next_imu_protection_err_log = 0.0
-        self._suppressed_imu_protection_errs = 0
-        self._imu_invalid_frame_count = 0
-        self._next_imu_invalid_warning = 0.0
-        self._imu_stamp_observer = ImuStampObserver()
-        self._next_imu_stamp_warning = 0.0
-        self._imu_stamp_warning_count = 0
-        self._imu_startup_started_at = None
+        self._imu_startup_started_at: float | None = None
         self._imu_startup_timeout_logged = False
         self._next_imu_startup_warning = 0.0
         self.raw_cmd_vel = np.zeros(3, dtype=np.float32)
-        self.pending_remote_events = deque()
-        self._joint_source = NamedJointStateSource(dtype=np.float32)
         self._joint_received = False
-        self._bad_joint_state_warned = False
         self._joint_snapshot: JointStateBuffer | None = None
         self._quat_xyzw_snapshot = np.zeros(4, dtype=np.float64)
         self._quat_wxyz_snapshot = np.zeros(4, dtype=np.float64)
@@ -105,7 +62,6 @@ class BxiExample(Node):
         self._cmd_snapshot = np.zeros(3, dtype=np.float32)
         self._observation: RobotObservation | None = None
 
-        # 控制循环初始化
         self._lock_acquired = False
         self.step = 0
         self._second_reset_at = 0.0
@@ -118,19 +74,11 @@ class BxiExample(Node):
             cpu_affinity_plan=cpu_affinity_plan,
             fatal_callback=self._on_control_fatal,
         )
-        # Drop duplicate Python subscriptions when C++ fast_io owns remote & override I/O.
-        native_coord = getattr(self.runtime, "_native_coordinator", None)
-        if native_coord is not None and getattr(native_coord, "_c_remote_active", False):
-            if self.joy_sub is not None:
-                self.destroy_subscription(self.joy_sub)
-                self.joy_sub = None
-            if self.motor_override_sub is not None:
-                self.destroy_subscription(self.motor_override_sub)
-                self.motor_override_sub = None
         self._state_machine_info_encoder = CachedGraphStatusEncoder()
         self.state_machine_info_timer = None
         self.imu_diagnostics_timer = self.create_timer(
-            30.0, self._report_imu_diagnostics,
+            30.0,
+            self._report_imu_diagnostics,
             callback_group=self.status_callback_group,
         )
         if self.state_machine_info_hz > 0.0:
@@ -223,95 +171,34 @@ class BxiExample(Node):
     #                                    ROS话题部分                                   #
     # ---------------------------------------------------------------------------- #
     def init_pub_sub(self):
-        # Keep IMU, joint state, remote, and status callbacks isolated so
-        # high-rate IMU frames never queue behind joint decoding or remote I/O.
-        self.imu_callback_group = MutuallyExclusiveCallbackGroup()
-        self.io_callback_group = MutuallyExclusiveCallbackGroup()
-        self.remote_callback_group = MutuallyExclusiveCallbackGroup()
         self.status_callback_group = MutuallyExclusiveCallbackGroup()
-        qos = QoSProfile(
-            depth=1,
-            durability=qos_profile_sensor_data.durability,
-            reliability=qos_profile_sensor_data.reliability,
-        )
 
-        self._fast_io = FastIoBridge.try_create(
+        self._fast_io = FastIoBridge.create(
             node_name=f"{self.get_name()}_fast_io",
             topic_prefix=self.topic_prefix,
             frame_id=robot_name,
             owner_id=self.owner_id,
         )
-
-        self.act_pub = (
-            None
-            if self._fast_io is not None
-            else self.create_publisher(
-                bxiMsg.ActuatorCmds, self.topic_prefix + "actuators_cmds", qos
-            )
+        self.get_logger().info(
+            f"[RL] 已启用 C++ 快速 I/O 桥接 topic_prefix={self.topic_prefix} "
+            f"io_cpu={self._fast_io.io_cpu}"
         )
+
         state_machine_info_topic = self.state_machine_info_topic or (
             self.topic_prefix + "state_machine_info"
         )
         self.state_machine_info_pub = self.create_publisher(
             String, state_machine_info_topic, 10
         )
-
-        if self._fast_io is not None:
-            self.actuator_sub = None
-            self.imu_sub = None
-            self.get_logger().info(
-                f"[RL] 已启用 C++ 快速 I/O 桥接 lib={self._fast_io.library_path} "
-                f"topic_prefix={self.topic_prefix} io_cpu={self._fast_io.io_cpu}"
-            )
-        else:
-            self.actuator_sub = self.create_subscription(
-                bxiMsg.ActuatorStates,
-                self.topic_prefix + "actuator_states",
-                self._imu_diagnostics.wrap("joints", self.actuator_callback),
-                qos,
-                callback_group=self.io_callback_group,
-            )
-            self.imu_sub = self.create_subscription(
-                sensor_msgs.msg.Imu,
-                self.topic_prefix + "imu_data",
-                self._imu_diagnostics.wrap("imu", self.imu_callback),
-                qos,
-                callback_group=self.imu_callback_group,
-            )
-        self.joy_sub = self.create_subscription(
-            bxiMsg.MotionCommands,
-            "motion_commands",
-            self._imu_diagnostics.wrap("remote", self.joy_callback),
-            qos,
-            callback_group=self.remote_callback_group,
-        )
-        self.motor_override_sub = self.create_subscription(
-            bxiMsg.ActuatorCmds,
-            self.motor_override_topic,
-            self._imu_diagnostics.wrap("override", self.motor_override_callback),
-            qos,
-            callback_group=self.remote_callback_group,
-        )
-
         self.rest_srv = self.create_client(
             bxiSrv.RobotReset, self.topic_prefix + "robot_reset"
-        )
-
-        self.lock_in = Lock()
-
-        self.get_logger().debug(
-            f"[RL] 电机覆写输入已就绪 topic={self.motor_override_topic} "
-            f"timeout={self.motor_override_timeout_sec:.3f}s "
-            f"release_blend={self.motor_override_release_blend_sec:.3f}s "
-            f"allow_in_zero_torque={self.motor_override_allow_in_zero_torque}"
         )
 
     # --------------------------- Runtime 平台适配接口 --------------------------- #
 
     def _sync_fast_io_startup(self) -> bool:
-        fast_io = getattr(self, "_fast_io", None)
-        if fast_io is None:
-            return False
+        fast_io = self._fast_io
+        assert fast_io is not None
         if not self._imu_received:
             received, last_rx = fast_io.snapshot_imu_status()
             if received:
@@ -340,8 +227,7 @@ class BxiExample(Node):
                     raw_cmd_vel=self._cmd_snapshot,
                     linear_acceleration=self._linear_acceleration_snapshot,
                 )
-                with self.lock_in:
-                    self._joint_received = True
+                self._joint_received = True
                 self.get_logger().info(
                     f"[RL] 已通过 C++ 快速 I/O 初始化关节布局 joints={layout.dof_num}"
                 )
@@ -351,8 +237,7 @@ class BxiExample(Node):
         """Perform the ELF3-specific two-stage reset before control starts."""
         if self._shutting_down.is_set() or not self.context.ok():
             return False
-        if getattr(self, "_fast_io", None) is not None:
-            self._sync_fast_io_startup()
+        self._sync_fast_io_startup()
         if self.imu_required and not self._imu_received:
             if self._imu_startup_started_at is None:
                 self._imu_startup_started_at = now
@@ -389,7 +274,7 @@ class BxiExample(Node):
                 f"[RL] 硬件复位完成 step=2 owner={self.owner_id}"
             )
             self.step = 2
-            if self.topic_prefix.find("simulation") != -1:
+            if "simulation" in self.topic_prefix:
                 self.runtime.request_state(
                     "com.bxi.basic_actions/pd_brake", trigger="AutoPdbreak"
                 )
@@ -397,170 +282,44 @@ class BxiExample(Node):
                     "com.bxi.basic_actions/normal", trigger="AutoRelease"
                 )
             return False
-        with self.lock_in:
-            return self._joint_received
+        return self._joint_received
 
     def snapshot_control_inputs(self):
-        """Copy the latest ROS inputs into one coherent framework observation."""
-        fast_io = getattr(self, "_fast_io", None)
-        if fast_io is not None:
-            if self._joint_snapshot is None:
-                self._sync_fast_io_startup()
-            assert self._joint_snapshot is not None and self._observation is not None
-            ts_ns = fast_io.snapshot_joints_into(
-                self._joint_snapshot.position,
-                self._joint_snapshot.velocity,
-            )
-            if ts_ns is not None:
-                self._joint_snapshot.view.timestamp_ns = ts_ns
-            imu_received, last_rx = fast_io.snapshot_imu_into(
-                self._quat_xyzw_snapshot,
-                self._quat_wxyz_snapshot,
-                self._omega_snapshot,
-                self._linear_acceleration_snapshot,
-            )
-            if imu_received:
-                self._imu_received = True
-                self._imu_last_received_at = last_rx
-            with self.lock_in:
-                np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
-                events = (
-                    ()
-                    if self._imu_protection_latched
-                    else tuple(self.pending_remote_events)
-                )
-                self.pending_remote_events.clear()
-            # The native watchdog publishes protection independently of Python.
-            if self.imu_required and getattr(self.runtime, "_native_coordinator", None) is None:
-                BxiExample._evaluate_imu_runtime_safety(
-                    self, self._imu_received, self._imu_last_received_at
-                )
-            if self._imu_protection_latched:
-                events = ()
-            return self._observation, events
-
-        with self.lock_in:
-            latest_joints = self._joint_source.view
-            if self._joint_snapshot is None:
-                self._joint_snapshot = JointStateBuffer(
-                    latest_joints.layout,
-                    dtype=np.float32,
-                )
-                self._observation = RobotObservation(
-                    joints=self._joint_snapshot.view,
-                    quat_xyzw=self._quat_xyzw_snapshot,
-                    quat_wxyz=self._quat_wxyz_snapshot,
-                    omega=self._omega_snapshot,
-                    raw_cmd_vel=self._cmd_snapshot,
-                    linear_acceleration=self._linear_acceleration_snapshot,
-                )
-            self._joint_snapshot.update(
-                latest_joints.position,
-                latest_joints.velocity,
-                timestamp_ns=latest_joints.timestamp_ns,
-            )
-            quat, gyro, acceleration = self._imu_sample
-            imu_state = (self._imu_received, self._imu_last_received_at)
-            np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
-            events = (
-                ()
-                if self._imu_protection_latched
-                else tuple(self.pending_remote_events)
-            )
-            self.pending_remote_events.clear()
-        if self.imu_required:
-            BxiExample._evaluate_imu_runtime_safety(self, *imu_state)
-        if self._imu_protection_latched:
-            events = ()
-        self._quat_xyzw_snapshot[:] = quat
-        self._quat_wxyz_snapshot[:] = quat[3], quat[0], quat[1], quat[2]
-        self._omega_snapshot[:] = gyro
-        self._linear_acceleration_snapshot[:] = acceleration
-        assert self._observation is not None
-        return self._observation, events
-
-    def _check_imu_runtime_safety(self):
-        if self._shutting_down.is_set() or not self.context.ok():
-            return
-        if not self.imu_required:
-            return
-        fast_io = getattr(self, "_fast_io", None)
-        if fast_io is not None:
-            imu_received, last_received_at = fast_io.snapshot_imu_status()
-            if imu_received:
-                self._imu_received = True
-                self._imu_last_received_at = last_received_at
-            BxiExample._evaluate_imu_runtime_safety(
-                self, self._imu_received, self._imu_last_received_at
-            )
-            return
-        with self.lock_in:
-            last_received_at = self._imu_last_received_at
-            imu_received = self._imu_received
-        BxiExample._evaluate_imu_runtime_safety(self, imu_received, last_received_at)
-
-    @staticmethod
-    def _evaluate_imu_runtime_safety(self, imu_received, last_received_at):
-        if self._shutting_down.is_set() or not self.context.ok():
-            return
-        now = time.monotonic()
-        if not imu_received or last_received_at is None:
-            return
-        if not self._imu_protection_latched and (
-            now - last_received_at >= self.imu_runtime_timeout_sec
-        ):
-            if self._shutting_down.is_set() or not self.context.ok():
-                return
-            self._imu_protection_latched = True
-            diag_payload = (
-                self._fast_io.diagnostics_snapshot()
-                if getattr(self, "_fast_io", None) is not None
-                else self._imu_diagnostics.snapshot()
-            )
-            diagnosis = json.dumps(diag_payload, separators=(",", ":"))
-            self.get_logger().error(
-                f"[RL] IMU 数据超时，进入锁定保护态 gap={now - last_received_at:.3f}s "
-                f"limit={self.imu_runtime_timeout_sec:.3f}s imu_receive_diag={diagnosis}"
-            )
-        if (
-            not self._imu_protection_latched
-            or self._shutting_down.is_set()
-            or not self.context.ok()
-        ):
-            return
-        protection_state = "com.bxi.basic_actions/imu_protection"
-        if self.runtime.current_state_name != protection_state:
-            accepted = self.runtime.request_state(
-                protection_state,
-                trigger="imu_timeout",
-                force=True,
-            )
-            if not accepted:
-                next_err = getattr(self, "_next_imu_protection_err_log", 0.0)
-                if now < next_err:
-                    self._suppressed_imu_protection_errs = (
-                        getattr(self, "_suppressed_imu_protection_errs", 0) + 1
-                    )
-                else:
-                    suppressed = getattr(self, "_suppressed_imu_protection_errs", 0)
-                    self._suppressed_imu_protection_errs = 0
-                    self._next_imu_protection_err_log = now + 5.0
-                    self.get_logger().error(
-                        f"[RL] 请求进入锁定 IMU 保护态失败 state={protection_state} "
-                        f"suppressed={suppressed}"
-                    )
+        """Copy the latest C++ FastIoBridge snapshots into one framework observation."""
+        fast_io = self._fast_io
+        assert fast_io is not None
+        if self._joint_snapshot is None:
+            self._sync_fast_io_startup()
+        assert self._joint_snapshot is not None and self._observation is not None
+        ts_ns = fast_io.snapshot_joints_into(
+            self._joint_snapshot.position,
+            self._joint_snapshot.velocity,
+        )
+        if ts_ns is not None:
+            self._joint_snapshot.view.timestamp_ns = ts_ns
+        imu_received, last_rx = fast_io.snapshot_imu_into(
+            self._quat_xyzw_snapshot,
+            self._quat_wxyz_snapshot,
+            self._omega_snapshot,
+            self._linear_acceleration_snapshot,
+        )
+        if imu_received:
+            self._imu_received = True
+            self._imu_last_received_at = last_rx
+        np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
+        return self._observation, ()
 
     def _latch_imu_timeout_from_native(self) -> None:
         if self._shutting_down.is_set() or not self.context.ok():
             return
-        fast_io = getattr(self, "_fast_io", None)
+        fast_io = self._fast_io
+        assert fast_io is not None
         last_received_at = self._imu_last_received_at
-        if fast_io is not None:
-            imu_received, last_rx = fast_io.snapshot_imu_status()
-            if imu_received:
-                self._imu_received = True
-                self._imu_last_received_at = last_rx
-                last_received_at = last_rx
+        imu_received, last_rx = fast_io.snapshot_imu_status()
+        if imu_received:
+            self._imu_received = True
+            self._imu_last_received_at = last_rx
+            last_received_at = last_rx
         if not self._imu_protection_latched:
             self._imu_protection_latched = True
             now = time.monotonic()
@@ -569,12 +328,7 @@ class BxiExample(Node):
                 if last_received_at is not None
                 else self.imu_runtime_timeout_sec
             )
-            diag_payload = (
-                fast_io.diagnostics_snapshot()
-                if fast_io is not None
-                else self._imu_diagnostics.snapshot()
-            )
-            diagnosis = json.dumps(diag_payload, separators=(",", ":"))
+            diagnosis = json.dumps(fast_io.diagnostics_snapshot(), separators=(",", ":"))
             self.get_logger().error(
                 f"[RL] IMU 数据超时，进入锁定保护态 gap={gap:.3f}s "
                 f"limit={self.imu_runtime_timeout_sec:.3f}s imu_receive_diag={diagnosis}"
@@ -589,27 +343,23 @@ class BxiExample(Node):
                 "[RL] 拒绝解除 IMU 保护态，恢复接口未启用 allow_release=false"
             )
             return False
-        fast_io = getattr(self, "_fast_io", None)
-        if fast_io is not None:
-            imu_received, last_rx = fast_io.snapshot_imu_status()
-            if imu_received:
-                with self.lock_in:
-                    self._imu_received = True
-                    self._imu_last_received_at = last_rx
-        with self.lock_in:
-            fresh = (
-                self._imu_last_received_at is not None
-                and time.monotonic() - self._imu_last_received_at
-                < self.imu_runtime_timeout_sec
-            )
+        fast_io = self._fast_io
+        assert fast_io is not None
+        imu_received, last_rx = fast_io.snapshot_imu_status()
+        if imu_received:
+            self._imu_received = True
+            self._imu_last_received_at = last_rx
+        fresh = (
+            self._imu_last_received_at is not None
+            and time.monotonic() - self._imu_last_received_at
+            < self.imu_runtime_timeout_sec
+        )
         if not fresh:
             self.get_logger().warning(
                 "[RL] 拒绝解除 IMU 保护态，IMU 数据仍过期 reason=stale_imu"
             )
             return False
         self._imu_protection_latched = False
-        self._next_imu_protection_err_log = 0.0
-        self._suppressed_imu_protection_errs = 0
         native_coord = getattr(self.runtime, "_native_coordinator", None)
         if native_coord is not None:
             native_coord.clear_imu_protection()
@@ -632,55 +382,31 @@ class BxiExample(Node):
         *,
         state_name: str | None = None,
     ):
-        """Convert a framework motor frame into the ELF3 ROS command message."""
+        """Publish a motor frame directly through C++ FastIoBridge."""
+        del state_name
         if self._shutting_down.is_set() or not self.context.ok():
             return
-        if state_name is None:
-            state_name = self.runtime.current_state_name
-        override_permitted = (
-            not self._imu_protection_latched
-            and state_name != "com.bxi.basic_actions/imu_protection"
-            and (
-                self.motor_override_allow_in_zero_torque
-                or state_name != "com.bxi.basic_actions/zero_torque"
-            )
-        )
-        frame = self._motor_override.apply(
-            frame,
-            now=time.monotonic(),
-            permitted=override_permitted,
-        )
-
-        fast_io = getattr(self, "_fast_io", None)
+        fast_io = self._fast_io
         if fast_io is not None:
-            if not self._shutting_down.is_set() and self.context.ok():
-                # Use the Fast I/O node clock without allocating an rclpy Time.
-                fast_io.publish_cmd(
-                    frame.qpos,
-                    frame.vel,
-                    frame.torque,
-                    frame.kp,
-                    frame.kd,
-                    stamp_sec=-1,
-                    stamp_nanosec=0,
-                )
-            return
-
-        msg = motor_command(
-            frame, self.get_clock().now().to_msg(), owner_id=self.owner_id
-        )
-        if not self._shutting_down.is_set() and self.context.ok():
-            self.act_pub.publish(msg)
+            fast_io.publish_cmd(
+                frame.qpos,
+                frame.vel,
+                frame.torque,
+                frame.kp,
+                frame.kd,
+                stamp_sec=-1,
+                stamp_nanosec=0,
+            )
 
     def _report_imu_diagnostics(self):
-        if (not self.imu_required or self._shutting_down.is_set()
-                or not self.context.ok()):
+        if (
+            not self.imu_required
+            or self._shutting_down.is_set()
+            or not self.context.ok()
+            or self._fast_io is None
+        ):
             return
-        diag_payload = (
-            self._fast_io.diagnostics_snapshot(reset_window=True)
-            if getattr(self, "_fast_io", None) is not None
-            else self._imu_diagnostics.snapshot(reset_window=True)
-        )
+        diag_payload = self._fast_io.diagnostics_snapshot(reset_window=True)
         self.get_logger().debug(
             "[RL] IMU 接收周期诊断 imu_receive_diag="
             + json.dumps(diag_payload, separators=(",", ":"))
@@ -701,7 +427,6 @@ class BxiExample(Node):
                 "step": int(self.step),
             }
         )
-
         msg = String()
         msg.data = encoder.encode(info)
         self.state_machine_info_pub.publish(msg)
@@ -832,169 +557,12 @@ class BxiExample(Node):
         except Exception as exc:
             self.get_logger().warning(f"[RL] 退出时释放硬件锁失败 owner={self.owner_id} err={exc}")
 
-    def actuator_callback(self, msg):
-        self._update_joint_state(msg.name, msg.position, msg.velocity)
-
-    def _update_joint_state(self, names, position, velocity):
-        with self.lock_in:
-            try:
-                latest = self._joint_source.update(
-                    names,
-                    position,
-                    velocity,
-                    timestamp_ns=self.get_clock().now().nanoseconds,
-                )
-            except (TypeError, ValueError) as exc:
-                if not self._bad_joint_state_warned:
-                    self.get_logger().error(f"[RL] 关节状态消息非法 err={exc}")
-                    self._bad_joint_state_warned = True
-                return
-
-            if not self._joint_received:
-                self.get_logger().info(
-                    f"[RL] 已从消息初始化关节布局 joints={latest.layout.dof_num}"
-                )
-            self._joint_received = True
-            self._bad_joint_state_warned = False
-
-    def joy_callback(self, msg):
-        events = self.runtime.extract_remote_events(msg, sync_only=self.step < 2)
-        with self.lock_in:
-            self.raw_cmd_vel[:] = (
-                msg.vel_des.x,
-                msg.vel_des.y,
-                msg.yawdot_des,
-            )
-            self.pending_remote_events.extend(events)
-
-    def motor_override_callback(self, msg):
-        """Validate and atomically replace the final named-joint override."""
-        names = tuple(msg.actuators_name)
-        if not names:
-            if msg.pos or msg.kp or msg.kd or msg.vel or msg.torque:
-                self._warn_motor_override(
-                    "empty actuators_name disables override only when all command "
-                    "arrays are also empty"
-                )
-                return
-            self._motor_override.clear()
-            if self._motor_override_last_names:
-                self.get_logger().info("[RL] 收到电机覆写释放请求")
-            self._motor_override_last_names = ()
-            self._motor_override_last_error = ""
-            return
-
-        with self.lock_in:
-            if not self._joint_received:
-                if not self._motor_override_waiting_for_joints_warned:
-                    self.get_logger().warning(
-                        "[RL] 关节布局未初始化，忽略电机覆写指令"
-                    )
-                    self._motor_override_waiting_for_joints_warned = True
-                return
-            robot_layout = (
-                self._fast_io_layout
-                if self._fast_io is not None and self._fast_io_layout is not None
-                else self._joint_source.view.layout
-            )
-
-        try:
-            submitted_names = self._motor_override.submit(
-                robot_layout,
-                names,
-                msg.pos,
-                msg.kp,
-                msg.kd,
-                vel=msg.vel if msg.vel else None,
-                torque=msg.torque if msg.torque else None,
-                received_at=time.monotonic(),
-            )
-        except (TypeError, ValueError) as exc:
-            self._warn_motor_override(str(exc))
-            return
-
-        self._motor_override_last_error = ""
-        self._motor_override_waiting_for_joints_warned = False
-        if submitted_names != self._motor_override_last_names:
-            self.get_logger().info(
-                f"[RL] 电机覆写已生效 joints={submitted_names}"
-            )
-            self._motor_override_last_names = submitted_names
-
-    def _warn_motor_override(self, message: str):
-        if message == self._motor_override_last_error:
-            return
-        self._motor_override_last_error = message
-        self.get_logger().warning(f"[RL] 忽略非法电机覆写指令 detail={message}")
-
-    def imu_callback(self, msg):
-        if self.imu_required:
-            stamp_status, stamp_age_ms = self._imu_stamp_observer.observe(msg.header.stamp)
-            if stamp_status != "fresh":
-                self._imu_stamp_warning_count += 1
-                now = time.monotonic()
-                if now >= self._next_imu_stamp_warning:
-                    self._next_imu_stamp_warning = now + 5.0
-                    age_str = "n/a" if stamp_age_ms is None else f"{stamp_age_ms:.1f}"
-                    self.get_logger().warning(
-                        f"[RL] IMU 时间戳异常 status={stamp_status} "
-                        f"transport_age_ms={age_str} count={self._imu_stamp_warning_count}"
-                    )
-        quat = msg.orientation
-        avel = msg.angular_velocity
-        acceleration = msg.linear_acceleration
-        x, y, z, w = quat.x, quat.y, quat.z, quat.w
-        gyro = (avel.x, avel.y, avel.z)
-        accel = (acceleration.x, acceleration.y, acceleration.z)
-        quaternion_norm = math.sqrt(w * w + x * x + y * y + z * z)
-        if not (
-            0.9 <= quaternion_norm <= 1.1
-            and all(map(math.isfinite, gyro))
-            and all(map(math.isfinite, accel))
-        ):
-            self._imu_diagnostics.rejected()
-            now = time.monotonic()
-            with self.lock_in:
-                self._imu_invalid_frame_count += 1
-                invalid_count = self._imu_invalid_frame_count
-                should_log = now >= self._next_imu_invalid_warning
-                if should_log:
-                    self._next_imu_invalid_warning = now + 5.0
-            if should_log:
-                self.get_logger().warning(
-                    f"[RL] 丢弃异常 IMU 帧 quat_norm={quaternion_norm:.6f} count={invalid_count}"
-                )
-            return
-
-        self._imu_diagnostics.phase("imu", "wait_input_lock")
-        lock_started_ns = time.monotonic_ns()
-        with self.lock_in:
-            lock_wait_ns = time.monotonic_ns() - lock_started_ns
-            self._imu_sample = ((x, y, z, w), gyro, accel)
-            first_frame = not self._imu_received
-            self._imu_received = True
-            self._imu_last_received_at = time.monotonic()
-        self._imu_diagnostics.accepted(lock_wait_ns)
-        if first_frame:
-            started_at = getattr(self, "_imu_startup_started_at", None)
-            wait_suffix = (
-                f" wait_ms={(time.monotonic() - started_at) * 1000.0:.0f}"
-                if started_at is not None
-                else ""
-            )
-            self.get_logger().info(
-                f"[RL] 收到首帧 IMU 数据 topic={self.topic_prefix}imu_data{wait_suffix}"
-            )
-
 
 def main(args=None):
     rclpy.init(args=args)
     node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
 
-    # High-rate sensor I/O runs in C++ (0-GIL) when fast_io is active, so the
-    # Python executor only services low-rate remote/mod callbacks.
-    executor_threads = 2 if node._fast_io is not None else 4
-    executor = MultiThreadedExecutor(num_threads=executor_threads)
+    executor = MultiThreadedExecutor(num_threads=2)
     try:
         executor.add_node(node)
         node.runtime.attach_executor(executor)
@@ -1007,8 +575,6 @@ def main(args=None):
         finally:
             executor.shutdown()
 
-    # rclpy's signal handler may already have shut down the context before
-    # executor.spin() returns. A second shutdown raises RuntimeError.
     if rclpy.ok():
         rclpy.shutdown()
 

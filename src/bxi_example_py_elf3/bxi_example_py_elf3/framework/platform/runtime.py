@@ -1,4 +1,4 @@
-"""Framework-owned control-loop orchestration independent of ROS timers."""
+"""Framework-owned control-loop orchestration driven by the C++ RT engine."""
 
 from __future__ import annotations
 
@@ -15,24 +15,19 @@ from rclpy.logging import get_logger
 
 from bxi_example_py_elf3.framework.joints import JointCommandDefaults
 from bxi_example_py_elf3.framework.mod_api import TransitionSpec
-
 from bxi_example_py_elf3.framework.runtime._schema import log_at
-from bxi_example_py_elf3.framework.runtime.control_scheduler import (
-    ControlCycleResult,
-    ControlScheduler,
-)
 from bxi_example_py_elf3.framework.runtime.controller import RobotControlFramework
 from bxi_example_py_elf3.framework.runtime.logging import LoggingConfig, ScopedLoggers
 from bxi_example_py_elf3.framework.runtime.mod_nodes import ExecutorLike
 from bxi_example_py_elf3.framework.runtime.native_engine import NativeControlCoordinator
 from .api import ControlPlatformAdapter
-from .cpu_usage import SystemCpuUsage
 from .config import ControlRuntimeConfig
 from .cpu_affinity import CpuAffinityPlan
+from .cpu_usage import SystemCpuUsage
 
 
 class RobotControlRuntime:
-    """Own the framework, deterministic scheduler and background supervision."""
+    """Own the framework, C++ RT engine coordinator, and background supervision."""
 
     def __init__(
         self,
@@ -65,12 +60,9 @@ class RobotControlRuntime:
         self._logger = self.loggers.framework("runtime")
         self._external_fatal_callback = fatal_callback
         self._framework_lock = Lock()
-        # The edge adapter owns only immutable mappings and previous button
-        # values. Never make sensor delivery wait for the control/inference lock.
         self._remote_event_lock = Lock()
         self._stop_event = Event()
         self._maintenance_thread: Thread | None = None
-        self._deadline_miss_queue: SimpleQueue[dict[str, object]] = SimpleQueue()
         self._pending_deadline_summary: dict[str, object] | None = None
         self._last_deadline_warning_at = 0.0
         self._cpu_usage = SystemCpuUsage()
@@ -98,40 +90,36 @@ class RobotControlRuntime:
             control_period=self.config.period_sec,
             cpu_affinity_plan=self.cpu_affinity_plan,
         )
-        self.scheduler = ControlScheduler(
-            self._run_control_cycle,
-            period_sec=self.config.period_sec,
-            compute_budget_sec=self.config.compute_budget_sec,
-            deadline_tolerance_sec=self.config.deadline_tolerance_sec,
-            cpu_affinity=control_cpus,
-            realtime_priority=self.config.realtime_priority,
-            logger=self.loggers.framework("scheduler"),
-            fatal_callback=self._on_control_fatal,
-            deadline_miss_callback=self._enqueue_deadline_miss,
-        )
-        self._native_coordinator = NativeControlCoordinator.try_create(
-            runtime=self,
-            fast_io=getattr(platform, "_fast_io", None),
-            control_cpus=control_cpus,
+        fast_io = getattr(platform, "_fast_io", None)
+        if fast_io is None:
+            raise RuntimeError(
+                "C++ FastIoBridge is required for RobotControlRuntime (no Python fallback)"
+            )
+        self._native_coordinator: NativeControlCoordinator | None = (
+            NativeControlCoordinator(
+                runtime=self,
+                fast_io=fast_io,
+                control_cpus=control_cpus,
+            )
         )
         self.framework._native_coordinator = self._native_coordinator
         self._transition_logs: SimpleQueue[str] = SimpleQueue()
-        if self._native_coordinator is not None:
-            # rclpy discovers caller locations with inspect and filesystem I/O.
-            # Keep transition INFO output off the control thread.
-            self.framework.state_machine.transition_info = self._transition_logs.put
+        # Keep transition INFO formatting/I/O off the control thread.
+        self.framework.state_machine.transition_info = self._transition_logs.put
         self._log("debug", f"[RL] CPU 亲和性规划完成 detail={self.cpu_affinity_plan.describe()}")
         self.framework.log_startup()
 
     @property
     def is_running(self) -> bool:
-        if self._native_coordinator is not None:
-            return self._started and self._native_coordinator.is_running
-        return self._started and self.scheduler.is_running
+        return (
+            self._started
+            and self._native_coordinator is not None
+            and self._native_coordinator.is_running
+        )
 
     @property
     def period_sec(self) -> float:
-        return self.scheduler.period_sec
+        return self.framework.desired_control_period
 
     @property
     def current_state_name(self) -> str:
@@ -140,20 +128,17 @@ class RobotControlRuntime:
             return self.framework.current_state_name
 
     def start(self) -> None:
-        if self._closed:
+        if self._closed or self._native_coordinator is None:
             raise RuntimeError("RobotControlRuntime is closed")
         if self._started:
             return
 
         self._stop_event.clear()
-        self._cpu_usage = SystemCpuUsage()  # Exclude stopped time on restart.
-        # Freeze long-lived startup objects (ROS2/numpy/models/mods) out of
-        # Gen-2 GC traversal to eliminate ~20ms periodic stop-the-world pauses.
+        self._cpu_usage = SystemCpuUsage()
         gc.collect()
         if hasattr(gc, "freeze"):
             gc.freeze()
-        original_interval = sys.getswitchinterval()
-        self._original_python_switch_interval = original_interval
+        self._original_python_switch_interval = sys.getswitchinterval()
         sys.setswitchinterval(self.config.python_switch_interval_sec)
         maintenance_thread = Thread(
             target=self._maintenance_loop,
@@ -163,22 +148,16 @@ class RobotControlRuntime:
         self._maintenance_thread = maintenance_thread
         try:
             maintenance_thread.start()
-            if self._native_coordinator is not None:
-                self._native_coordinator.start()
-                self._log(
-                    "info",
-                    f"[RL] C++ 零 GIL 实时控制引擎已启动 period_ms={self.config.period_sec * 1000.0:.2f} "
-                    f"budget_ms={self.config.compute_budget_sec * 1000.0:.2f}",
-                )
-            else:
-                self.scheduler.start()
+            self._native_coordinator.start()
+            self._log(
+                "info",
+                f"[RL] C++ 零 GIL 实时控制引擎已启动 period_ms={self.config.period_sec * 1000.0:.2f} "
+                f"budget_ms={self.config.compute_budget_sec * 1000.0:.2f}",
+            )
             self._started = True
         except BaseException:
             self._stop_event.set()
-            if self._native_coordinator is not None:
-                self._native_coordinator.stop()
-            else:
-                self.scheduler.stop()
+            self._native_coordinator.stop()
             self._join_maintenance_thread()
             self._restore_python_switch_interval()
             if hasattr(gc, "unfreeze"):
@@ -190,7 +169,6 @@ class RobotControlRuntime:
         self._stop_event.set()
         if self._native_coordinator is not None:
             self._native_coordinator.request_stop()
-        self.scheduler.request_stop()
 
     def stop(self) -> None:
         self.request_stop()
@@ -198,7 +176,6 @@ class RobotControlRuntime:
         try:
             if self._native_coordinator is not None:
                 self._native_coordinator.stop()
-            self.scheduler.stop()
         except Exception as exc:
             first_error = exc
 
@@ -266,73 +243,36 @@ class RobotControlRuntime:
         force: bool = False,
     ) -> bool:
         coord = self._native_coordinator
-        if coord is not None:
-            return coord.request_state(
-                state_name, trigger=trigger, transition=transition, delay=delay, force=force
-            )
-        with self._framework_lock:
-            return self.framework.request_state(
-                state_name,
-                trigger=trigger,
-                transition=transition,
-                delay=delay,
-                force=force,
-            )
+        if coord is None:
+            return False
+        return coord.request_state(
+            state_name,
+            trigger=trigger,
+            transition=transition,
+            delay=delay,
+            force=force,
+        )
 
     def snapshot(self, *, include_graph: bool = False) -> dict[str, object] | None:
         """Allow one control period to find a safe window for a fresh snapshot."""
-        # A periodic status timer can land in the same guard window every tick.
+        coord = self._native_coordinator
+        if coord is None:
+            return None
         if not self._wait_for_maintenance_window(self.period_sec):
             return None
         if not self._framework_lock.acquire(blocking=False):
             return None
         try:
-            if self._native_coordinator is not None:
-                self._native_coordinator.sync_telemetry_to_framework()
+            coord.sync_telemetry_to_framework()
             info = self.framework.snapshot(include_graph=include_graph)
-            info["control_timing"] = (
-                self._native_coordinator.status_snapshot()
-                if self._native_coordinator is not None
-                else self.scheduler.status_snapshot()
-            )
+            info["control_timing"] = coord.status_snapshot()
         finally:
             self._framework_lock.release()
         info["events"] = list(self._last_control_events)
         return info
 
-    def _run_control_cycle(self) -> ControlCycleResult:
-        if self._stop_event.is_set():
-            return ControlCycleResult(state="stopping", active=False)
-        if not self._platform.startup_step(time.monotonic()):
-            return ControlCycleResult(state="startup", active=False)
-
-        observation, events = self._platform.snapshot_control_inputs()
-        if self._stop_event.is_set():
-            return ControlCycleResult(state="stopping", active=False)
-        events = tuple(events)
-        self._last_control_events = events
-
-        with self._framework_lock:
-            if self._stop_event.is_set():
-                return ControlCycleResult(state="stopping", active=False)
-            cycle_period_sec = self.scheduler.period_sec
-            frame = self.framework.update(
-                observation,
-                events,
-                cycle_period_sec,
-            )
-            state_name = self.framework.current_state_name
-            next_period_sec = self.framework.desired_control_period
-
-        if frame is not None and not self._stop_event.is_set():
-            self._platform.publish_motor_frame(frame, state_name=state_name)
-        return ControlCycleResult(
-            state=state_name,
-            next_period_sec=next_period_sec,
-        )
-
     def _maintenance_loop(self) -> None:
-        self._cpu_usage.sample()  # Baseline before the first maintenance wait.
+        self._cpu_usage.sample()
         period_sec = 1.0 / self.config.maintenance_hz
         next_maintenance_at = time.monotonic() + period_sec
         next_statistics_at = time.monotonic() + self.config.statistics_interval_sec
@@ -374,23 +314,12 @@ class RobotControlRuntime:
                 return
             self.loggers.framework("state_machine").info(message)
 
-    def _enqueue_deadline_miss(self, miss: dict[str, object]) -> None:
-        # Wake-only misses remain in scheduler statistics, but do not trigger
-        # warning I/O or pollute a later completion-deadline warning summary.
-        if float(miss["finish_late_ms"]) <= self.config.deadline_tolerance_sec * 1000.0:
-            return
-        self._deadline_miss_queue.put(dict(miss))
-
     def _drain_deadline_misses(self) -> None:
+        coord = self._native_coordinator
+        if coord is None:
+            return
         tolerance_ms = self.config.deadline_tolerance_sec * 1000.0
-        if self._native_coordinator is not None:
-            for miss in self._native_coordinator.drain_completion_misses():
-                self._merge_deadline_miss(miss, tolerance_ms=tolerance_ms)
-        while True:
-            try:
-                miss = self._deadline_miss_queue.get_nowait()
-            except Empty:
-                break
+        for miss in coord.drain_completion_misses():
             self._merge_deadline_miss(miss, tolerance_ms=tolerance_ms)
 
         summary = self._pending_deadline_summary
@@ -427,7 +356,6 @@ class RobotControlRuntime:
         *,
         tolerance_ms: float,
     ) -> None:
-        """Merge hot-path timing events without doing log I/O per cycle."""
         wake_late_ms = float(miss["wake_late_ms"])
         cycle_ms = float(miss["cycle_ms"])
         finish_late_ms = float(miss["finish_late_ms"])
@@ -478,20 +406,15 @@ class RobotControlRuntime:
 
     def _wait_for_maintenance_window(self, timeout_sec: float) -> bool:
         coord = self._native_coordinator
-        if coord is not None and not coord.uses_python_cycle:
-            # Steady-state C++ 50 Hz loop runs lock-free outside Python; maintenance is safe immediately.
+        if coord is None:
+            return False
+        if not coord.uses_python_cycle:
             return not self._stop_event.is_set()
         wait_deadline = time.monotonic() + max(0.0, timeout_sec)
         while True:
             if self._stop_event.is_set():
                 return False
-            wait_sec = (
-                coord.maintenance_wait_sec(self.config.maintenance_guard_sec)
-                if coord is not None
-                else self.scheduler.maintenance_wait_sec(
-                    self.config.maintenance_guard_sec
-                )
-            )
+            wait_sec = coord.maintenance_wait_sec(self.config.maintenance_guard_sec)
             if wait_sec <= 0.0:
                 return True
             remaining = wait_deadline - time.monotonic()
@@ -501,30 +424,23 @@ class RobotControlRuntime:
                 return False
 
     def _report_control_timing(self) -> None:
-        timing = (
-            self._native_coordinator.timing_snapshot(reset_window=True)
-            if self._native_coordinator is not None
-            else self.scheduler.timing_snapshot(reset_window=True)
-        )
+        coord = self._native_coordinator
+        if coord is None:
+            return
+        timing = coord.timing_snapshot(reset_window=True)
         total_cycles = int(timing["total_cycles"])
         total_budget_overruns = int(timing["total_budget_overruns"])
         total_misses = int(timing["total_deadline_misses"])
         total_skipped = int(timing["total_skipped_periods"])
-        cycles_since_report = max(
-            0,
-            total_cycles - self._last_reported_total_cycles,
-        )
+        cycles_since_report = max(0, total_cycles - self._last_reported_total_cycles)
         budget_overruns_since_report = max(
-            0,
-            total_budget_overruns - self._last_reported_total_budget_overruns,
+            0, total_budget_overruns - self._last_reported_total_budget_overruns
         )
         misses_since_report = max(
-            0,
-            total_misses - self._last_reported_total_deadline_misses,
+            0, total_misses - self._last_reported_total_deadline_misses
         )
         skipped_since_report = max(
-            0,
-            total_skipped - self._last_reported_total_skipped_periods,
+            0, total_skipped - self._last_reported_total_skipped_periods
         )
         wake = timing["wake_late_ms"]
         cycle = timing["cycle_ms"]

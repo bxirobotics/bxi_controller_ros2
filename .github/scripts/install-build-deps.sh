@@ -20,4 +20,4 @@ for attempt in 1 2 3; do
   sleep "$delay"
 done
 
-sudo apt-get -o Acquire::Retries=3 install -y "$@"
+sudo apt-get -o Acquire::Retries=3 install -y pybind11-dev "$@"

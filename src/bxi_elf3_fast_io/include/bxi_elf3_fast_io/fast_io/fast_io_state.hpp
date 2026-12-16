@@ -13,13 +13,34 @@
 #include <unordered_set>
 #include <vector>
 
-#include "bxi_elf3_fast_io/fast_io_c_api.h"
-#include "bxi_elf3_fast_io/rt_triple_buffer.hpp"
+#include "bxi_elf3_fast_io/rt_engine/rt_triple_buffer.hpp"
 
 namespace bxi_elf3_fast_io {
 
 static constexpr size_t kMaxFastIoDof = 64;
 static constexpr size_t kMotionCommandSlots = 21;  // mode + btn_1..10 + axis_1..10
+
+struct ImuSnapshot {
+  double quat_xyzw[4]{0.0, 0.0, 0.0, 0.0};
+  double gyro[3]{0.0, 0.0, 0.0};
+  double accel[3]{0.0, 0.0, 0.0};
+  int64_t stamp_ns = 0;
+  int64_t last_rx_mono_ns = 0;
+  bool received = false;
+};
+
+struct FastIoDiagnostics {
+  uint64_t joint_rx_count = 0;
+  uint64_t joint_invalid_count = 0;
+  uint64_t imu_rx_count = 0;
+  uint64_t imu_accepted_count = 0;
+  uint64_t imu_rejected_count = 0;
+  int64_t last_imu_entry_mono_ns = 0;
+  int64_t last_imu_accept_mono_ns = 0;
+  int64_t max_imu_gap_ns = 0;
+  double last_imu_header_age_ms = 0.0;
+  bool has_imu_header_age = false;
+};
 
 struct JointSnapshotSlot {
   std::array<float, kMaxFastIoDof> pos{};
@@ -397,13 +418,6 @@ class FastIoState {
       for (size_t i = 0; i < n; ++i) {
         canonical_index_[canonical_names_[i]] = i;
       }
-      joined_names_.clear();
-      for (size_t i = 0; i < n; ++i) {
-        if (i > 0) {
-          joined_names_.push_back('\n');
-        }
-        joined_names_.append(canonical_names_[i]);
-      }
       last_incoming_names_ = names;
       incoming_is_identity_ = true;
       incoming_remap_.resize(n);
@@ -507,7 +521,7 @@ class FastIoState {
     }
 
     // Raw passthrough: NO renormalization of quaternion or filtering of gyro/accel.
-    BxiFastIoImuSnapshot sample{};
+    ImuSnapshot sample{};
     sample.quat_xyzw[0] = qx;
     sample.quat_xyzw[1] = qy;
     sample.quat_xyzw[2] = qz;
@@ -520,7 +534,7 @@ class FastIoState {
     sample.accel[2] = az;
     sample.stamp_ns = stamp_ns;
     sample.last_rx_mono_ns = mono_now_ns;
-    sample.received = 1;
+    sample.received = true;
 
     imu_snapshots_.publish(sample);
     imu_accepted_count_.fetch_add(1, std::memory_order_relaxed);
@@ -591,19 +605,6 @@ class FastIoState {
     return canonical_names_;
   }
 
-  int32_t copy_joint_names(char* out_buf, size_t buf_size) const noexcept {
-    if (!joint_ready_.load(std::memory_order_acquire)) {
-      return 0;
-    }
-    const size_t len = joined_names_.size();
-    if (out_buf == nullptr || buf_size < len + 1) {
-      return -static_cast<int32_t>(len + 1);
-    }
-    std::memcpy(out_buf, joined_names_.data(), len);
-    out_buf[len] = '\0';
-    return static_cast<int32_t>(len);
-  }
-
   int32_t snapshot_joints(
       float* out_pos,
       float* out_vel,
@@ -663,23 +664,23 @@ class FastIoState {
     return 1;
   }
 
-  bool try_snapshot_imu(BxiFastIoImuSnapshot* out_imu) const noexcept {
+  bool try_snapshot_imu(ImuSnapshot* out_imu) const noexcept {
     return imu_snapshots_.read(out_imu);
   }
 
-  void snapshot_imu(BxiFastIoImuSnapshot* out_imu) const noexcept {
+  void snapshot_imu(ImuSnapshot* out_imu) const noexcept {
     if (out_imu == nullptr) {
       return;
     }
-    BxiFastIoImuSnapshot slot{};
+    ImuSnapshot slot{};
     if (imu_snapshots_.read(&slot)) {
       *out_imu = slot;
     } else {
-      std::memset(out_imu, 0, sizeof(*out_imu));
+      *out_imu = ImuSnapshot{};
     }
   }
 
-  void get_diagnostics(BxiFastIoDiagnostics* out_diag, bool reset_window) noexcept {
+  void get_diagnostics(FastIoDiagnostics* out_diag, bool reset_window) noexcept {
     if (out_diag == nullptr) {
       return;
     }
@@ -703,14 +704,13 @@ class FastIoState {
           max_imu_gap_ns_.load(std::memory_order_relaxed);
     }
     const bool has_age = has_imu_header_age_.load(std::memory_order_acquire);
-    out_diag->has_imu_header_age = has_age ? 1 : 0;
+    out_diag->has_imu_header_age = has_age;
     out_diag->last_imu_header_age_ms =
         has_age
             ? static_cast<double>(
                   last_imu_header_age_ns_.load(std::memory_order_relaxed)) /
                   1e6
             : 0.0;
-    std::memset(out_diag->reserved, 0, sizeof(out_diag->reserved));
   }
 
  private:
@@ -724,7 +724,6 @@ class FastIoState {
   // Immutable once `joint_ready_` transitions to true:
   std::vector<std::string> canonical_names_;
   std::unordered_map<std::string, size_t> canonical_index_;
-  std::string joined_names_;
 
   // Writer-private remap cache:
   std::vector<std::string> last_incoming_names_;
@@ -734,7 +733,7 @@ class FastIoState {
 
   // Wait-free SPMC latest-value buffers for zero-lock readers:
   LatestSnapshotBuffer<JointSnapshotSlot, 16> joint_snapshots_;
-  LatestSnapshotBuffer<BxiFastIoImuSnapshot, 16> imu_snapshots_;
+  LatestSnapshotBuffer<ImuSnapshot, 16> imu_snapshots_;
   LatestSnapshotBuffer<MotionCommandSample, 16> motion_cmd_snapshots_;
   int32_t last_slots_[kMotionCommandSlots]{};
   SpscRingQueue<MotionCommandSample, 128> motion_cmd_edge_queue_;

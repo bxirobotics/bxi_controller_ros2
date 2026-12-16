@@ -11,10 +11,10 @@
 #include <string>
 #include <vector>
 
-#include "bxi_elf3_fast_io/fast_io_state.hpp"
-#include "bxi_elf3_fast_io/rt_policy_kernels.hpp"
-#include "bxi_elf3_fast_io/rt_scheduler.hpp"
-#include "bxi_elf3_fast_io/rt_triple_buffer.hpp"
+#include "bxi_elf3_fast_io/fast_io/fast_io_state.hpp"
+#include "bxi_elf3_fast_io/rt_engine/rt_policy_kernels.hpp"
+#include "bxi_elf3_fast_io/rt_engine/rt_scheduler.hpp"
+#include "bxi_elf3_fast_io/rt_engine/rt_triple_buffer.hpp"
 
 namespace bxi_elf3_fast_io {
 
@@ -335,7 +335,7 @@ class RtControlEngine {
   std::vector<float> policy_dq_scratch_;
   std::vector<float> policy_target_scratch_;
   std::vector<float> blend_velocity_scratch_;
-  BxiFastIoImuSnapshot cur_imu_{};
+  ImuSnapshot cur_imu_{};
   double cur_quat_wxyz_[4]{1.0, 0.0, 0.0, 0.0};
   float cur_raw_cmd_[3]{0.0f, 0.0f, 0.0f};
   float cur_resolved_cmd_[3]{0.0f, 0.0f, 0.0f};

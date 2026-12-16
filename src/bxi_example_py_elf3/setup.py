@@ -246,7 +246,6 @@ setup(
     maintainer_email="popsay@163.com",
     description="TODO: Package description",
     license="TODO: License declaration",
-    tests_require=["pytest"],
     cmdclass=command_classes,
     entry_points={
         "console_scripts": [
