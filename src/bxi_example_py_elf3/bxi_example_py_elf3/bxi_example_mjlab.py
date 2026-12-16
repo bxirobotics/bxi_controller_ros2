@@ -15,19 +15,28 @@ from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
 
 from bxi_example_py_elf3.elf3.fast_io import FastIoBridge
-from bxi_example_py_elf3.elf3.model import ELF3_BODY_JOINTS, ROBOT_NAME as robot_name
+from bxi_example_py_elf3.elf3.model import (
+    ELF3_BODY_JOINTS,
+    ELF3_COMMAND_DEFAULTS,
+    ROBOT_NAME as robot_name,
+)
 from bxi_example_py_elf3.elf3.ros_messages import (
     make_owner_id,
     robot_reset_request,
     simulation_reset_request,
 )
+from bxi_example_py_elf3.framework.joints import (
+    CompiledCommandBinding,
+    CompiledJointMap,
+    JointLayout,
+    JointParameterSet,
+    JointStateBuffer,
+)
+from bxi_example_py_elf3.framework.mod_api import MotorFrame
 from bxi_example_py_elf3.framework.runtime.native_engine import (
     create_normal_kernel,
     resolve_native_model,
 )
-
-dof_num = ELF3_BODY_JOINTS.dof_num
-joint_name = ELF3_BODY_JOINTS.names
 
 
 def quaternion_to_euler_array(quat):
@@ -113,35 +122,34 @@ class BxiExample(Node):
             f"io_cpu={self._fast_io.io_cpu}"
         )
 
-        self.num_action = dof_num
-        self.num_obs = 96
-
         model_info = resolve_native_model(self.onnx_file)
         metadata = model_info.metadata
         self.get_logger().debug(
             f"[RL] 已加载 ONNX 模型元数据 keys={','.join(sorted(metadata.keys()))}"
         )
-        self.joint_names = metadata["joint_names"]
-        self.joint_stiffness = np.asarray(
-            ast.literal_eval(metadata["joint_stiffness"]), dtype=np.float32
+        model_layout = JointLayout.create(
+            tuple(name.strip() for name in metadata["joint_names"].split(",")),
+            label="MJLab policy",
         )
-        self.joint_damping = np.asarray(
-            ast.literal_eval(metadata["joint_damping"]), dtype=np.float32
+        params = JointParameterSet.from_arrays(
+            model_layout,
+            default_position=ast.literal_eval(metadata["default_joint_pos"]),
+            kp=ast.literal_eval(metadata["joint_stiffness"]),
+            kd=ast.literal_eval(metadata["joint_damping"]),
+            action_scale=ast.literal_eval(metadata["action_scale"]),
         )
-        self.action_scale = np.asarray(
-            ast.literal_eval(metadata["action_scale"]), dtype=np.float32
+        self._model_cmd = MotorFrame(
+            model_layout, params.default_position.copy(), params.kp, params.kd
         )
-        self.default_joint_pos = np.asarray(
-            ast.literal_eval(metadata["default_joint_pos"]), dtype=np.float32
-        )
+        self._robot_cmd = None
 
         started = time.perf_counter()
         self._policy = create_normal_kernel(
             model_info,
-            self.default_joint_pos,
-            self.joint_stiffness,
-            self.joint_damping,
-            self.action_scale,
+            params.default_position,
+            params.kp,
+            params.kd,
+            params.action_scale,
         )
         dur_ms = (time.perf_counter() - started) * 1000.0
         self.get_logger().info(
@@ -149,27 +157,25 @@ class BxiExample(Node):
             f"backend={self._policy.backend_label} dur_ms={dur_ms:.1f}"
         )
 
-        self.qpos = np.zeros(self.num_action, dtype=np.float32)
-        self.qvel = np.zeros(self.num_action, dtype=np.float32)
+        self.qpos = np.zeros(model_layout.dof_num, dtype=np.float32)
+        self.qvel = np.zeros(model_layout.dof_num, dtype=np.float32)
         self.omega = np.zeros(3, dtype=np.float64)
         self.quat_xyzw = np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float64)
         self.quat_wxyz = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
         self.linear_accel = np.zeros(3, dtype=np.float64)
         self.cmd_vel = np.zeros(3, dtype=np.float32)
-        self.target_q = np.zeros(self.num_action, dtype=np.float32)
-        self._zeros = np.zeros(self.num_action, dtype=np.float32)
 
         # Warm up the native kernel once without advancing policy state.
         self._policy.reset(
-            self.default_joint_pos,
-            self._zeros,
+            params.default_position,
+            self.qvel,
             self.quat_wxyz,
             self.omega,
             self.cmd_vel,
         )
         self._policy.step_into(
-            self.default_joint_pos,
-            self._zeros,
+            params.default_position,
+            self.qvel,
             self.quat_wxyz,
             self.omega,
             self.cmd_vel,
@@ -177,7 +183,7 @@ class BxiExample(Node):
             0.02,
             False,
             False,
-            self.target_q,
+            np.empty_like(self.qpos),
             None,
         )
 
@@ -205,6 +211,29 @@ class BxiExample(Node):
                 self.get_logger().warning(f"[RL] 清理 C++ 快速 I/O 失败 err={exc}")
         return super().destroy_node()
 
+    def _bind_joint_layout(self, names):
+        # FastIO 保留反馈帧的完整顺序，推理核只使用模型声明的关节。
+        robot = JointLayout.create(names, label="FastIO feedback")
+        model = self._model_cmd.layout
+        self._observation_map = CompiledJointMap.compile(robot, model)
+        self._command_map = CompiledCommandBinding(model, robot, ELF3_COMMAND_DEFAULTS)
+        self._robot_state = JointStateBuffer(robot, dtype=np.float32)
+        self._robot_cmd = MotorFrame.empty(robot)
+
+    def _stop_control(self, reason):
+        self._emergency_stopped = True
+        self.get_logger().fatal(f"[RL] {reason}，停止控制并释放硬件锁")
+        self.timer.cancel()
+        if self._robot_cmd is not None:
+            zeros = np.zeros_like(self._robot_cmd.qpos)
+            try:
+                if not self._fast_io.publish_cmd(zeros, zeros, zeros, zeros, zeros):
+                    self.get_logger().warning("[RL] 发送零力矩命令失败")
+            except Exception as exc:
+                self.get_logger().warning(f"[RL] 发送零力矩命令失败 err={exc}")
+        self.release_hardware_lock(timeout_sec=1.5)
+        rclpy.try_shutdown()
+
     def timer_callback(self):
         if self.step == 0:
             if not self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
@@ -213,42 +242,49 @@ class BxiExample(Node):
             self._lock_acquired = True
             self.get_logger().info(f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}")
             self.step = 1
+            self._joint_wait_started = time.monotonic()
             return
-        if self.step == 1 and self.loop_count >= (10.0 / self.dt):
-            if not self.robot_reset(2, True):
-                rclpy.try_shutdown()
+        if self._robot_cmd is None:
+            names = self._fast_io.read_joint_names()
+            if not names:
+                # 在 15s 启动租期内给软启动保留 10s。
+                if time.monotonic() - self._joint_wait_started >= 5.0:
+                    self._stop_control("等待关节反馈超时")
                 return
+            try:
+                self._bind_joint_layout(names)
+            except ValueError as exc:
+                self._stop_control(f"关节配置不匹配 err={exc}")
+                return
+
+        finish_startup = self.step == 1 and self.loop_count >= (10.0 / self.dt)
+        if finish_startup and not self.robot_reset(2, True):
+            self._stop_control("硬件复位失败")
+            return
+        if self.step == 2 or finish_startup:
+            state = self._robot_state
+            if self._fast_io.snapshot_joints_into(state.position, state.velocity) is None:
+                self._stop_control("读取关节反馈失败")
+                return
+            self._observation_map.map_into(state.position, self.qpos)
+            self._observation_map.map_into(state.velocity, self.qvel)
+            self._fast_io.snapshot_imu_into(
+                self.quat_xyzw, self.quat_wxyz, self.omega, self.linear_accel
+            )
+
+        if finish_startup:
             self.get_logger().info(
                 f"[RL] 硬件复位完成，进入控制态 step=2 owner={self.owner_id}"
             )
             self.loop_count = 0
             self.step = 2
-            self._fast_io.snapshot_joints_into(self.qpos, self.qvel)
-            self._fast_io.snapshot_imu_into(
-                self.quat_xyzw, self.quat_wxyz, self.omega, self.linear_accel
-            )
             self._policy.reset(
                 self.qpos, self.qvel, self.quat_wxyz, self.omega, self.cmd_vel
             )
             self.reset_inference_timeout_monitor()
             return
 
-        if self.step == 1:
-            soft_start = min(1.0, self.loop_count / (1.0 / self.dt))
-            soft_joint_kp = self.joint_stiffness * np.float32(soft_start)
-            self._fast_io.publish_cmd(
-                self.default_joint_pos,
-                self._zeros,
-                self._zeros,
-                soft_joint_kp,
-                self.joint_damping,
-            )
-
-        elif self.step == 2:
-            self._fast_io.snapshot_joints_into(self.qpos, self.qvel)
-            self._fast_io.snapshot_imu_into(
-                self.quat_xyzw, self.quat_wxyz, self.omega, self.linear_accel
-            )
+        if self.step == 2:
             motion = self._fast_io.snapshot_motion()
             if motion is not None:
                 vel = motion.vel_des
@@ -262,27 +298,10 @@ class BxiExample(Node):
                 roll_deg = math.degrees(float(eu_ang[0]))
                 pitch_deg = math.degrees(float(eu_ang[1]))
                 limit_deg = math.degrees(limit_rad)
-                self._emergency_stopped = True
-                self.get_logger().fatal(
-                    f"[RL] 机身倾角超限，触发急停并释放硬件锁 "
+                self._stop_control(
+                    f"机身倾角超限，触发急停 "
                     f"roll={roll_deg:.1f} pitch={pitch_deg:.1f} limit={limit_deg:.1f}"
                 )
-                try:
-                    self._fast_io.publish_cmd(
-                        self._zeros,
-                        self._zeros,
-                        self._zeros,
-                        self._zeros,
-                        self._zeros,
-                    )
-                except Exception:
-                    pass
-                try:
-                    self.timer.cancel()
-                except Exception:
-                    pass
-                self.release_hardware_lock(timeout_sec=1.5)
-                rclpy.try_shutdown()
                 return
 
             self._policy.step_into(
@@ -295,18 +314,17 @@ class BxiExample(Node):
                 self.dt,
                 True,
                 True,
-                self.target_q,
+                self._model_cmd.qpos,
                 None,
             )
             self.check_inference_frame_timeout()
-            self._fast_io.publish_cmd(
-                self.target_q,
-                self._zeros,
-                self._zeros,
-                self.joint_stiffness,
-                self.joint_damping,
-            )
-
+        cmd = self._robot_cmd
+        self._command_map.resolve_into(self._model_cmd, cmd)
+        if self.step == 1:
+            cmd.kp[:] *= min(1.0, self.loop_count * self.dt)
+        if not self._fast_io.publish_cmd(cmd.qpos, cmd.vel, cmd.torque, cmd.kp, cmd.kd):
+            self._stop_control("发送关节命令失败")
+            return
         self.loop_count += 1
 
     def robot_reset(self, reset_step, release, *, lease_timeout_ms=0, timeout_sec=2.0):
