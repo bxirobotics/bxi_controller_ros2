@@ -125,6 +125,14 @@ sudo -H /opt/bxi/bxi_rl_controller_ros2_example/deploy_environment.sh
 运行时会优先尝试同名 RKNN，失败时回退 ONNX；确认日志中的 `selected_backend=rknn`。
 CI 的 ARM64 runner 负责转换、契约验证和打包，板端推理精度与实机动作仍需单独验收。
 
+RK3588 主控默认 8 核实时亲和性（配合 `/etc/bxi/rt_pinning.env` 与 `elf3_state_machine.yaml`）：
+- `CPU 4`（A76 大核）：RL 控制与推理 `bxi-control`（`SCHED_FIFO 90`，`cpu_affinity: [4]`）
+- `CPU 5`（A76 大核，同 Cluster 1）：C++ 零 GIL 传感器接收 `bxi-fast-io`（`BXI_FAST_IO_CPU=5`，与 CPU 4 共享缓存、零杂活干扰）
+- `CPU 3`（A55 小核）：IMU 专核（`irq/103` `FIFO 85` + `bxi-imu-reader` `FIFO 80`）
+- `CPU 2`（A55 小核）：PCIe CANFD 接收轮询（`BXI_PCI_RX_CPU=2`）
+- `CPU 7`（A76 大核）：1 kHz 硬件主循环（`BXI_HW_CONTROL_CPU=7`，`FIFO 85`）
+- `CPU 0, 1, 6`：全局杂活池（含 RL Python 后台 `BXI_EXAMPLE_BG_CPU=6`、语音、网关、诊断）
+
 在已安装 `rknn-toolkit2==2.3.2` 的 Python 3.10 环境中，可独立运行或复查转换：
 
 ```bash
