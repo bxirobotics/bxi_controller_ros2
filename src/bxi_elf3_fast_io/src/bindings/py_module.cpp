@@ -337,16 +337,13 @@ class PyPolicyKernel {
       const F64In& omega,
       const py::object& cmd_vel_obj) {
     if (!kernel_) return;
-    if (joint_pos.ndim() != 1 || joint_vel.ndim() != 1 ||
-        joint_pos.shape(0) != joint_vel.shape(0)) {
-      throw std::invalid_argument("joint_pos and joint_vel must be 1D with matching length");
-    }
+    const size_t dof = kernel_->action_dof();
     const double* q_ptr = RequireRead1D(quat_wxyz, 4, "quat_wxyz");
     const double* w_ptr = RequireRead1D(omega, 3, "omega");
 
     RtObservationInput obs{};
-    obs.joint_pos = joint_pos.data();
-    obs.joint_vel = joint_vel.data();
+    obs.joint_pos = RequireRead1D(joint_pos, dof, "joint_pos");
+    obs.joint_vel = RequireRead1D(joint_vel, dof, "joint_vel");
     std::memcpy(obs.quat_wxyz, q_ptr, 4 * sizeof(double));
     std::memcpy(obs.omega, w_ptr, 3 * sizeof(double));
 
@@ -383,16 +380,13 @@ class PyPolicyKernel {
     if (!kernel_) {
       throw std::runtime_error("PolicyKernel is null");
     }
-    if (joint_pos.ndim() != 1 || joint_vel.ndim() != 1 ||
-        joint_pos.shape(0) != joint_vel.shape(0)) {
-      throw std::invalid_argument("joint_pos and joint_vel must be 1D with matching length");
-    }
+    const size_t dof = kernel_->action_dof();
     const double* q_ptr = RequireRead1D(quat_wxyz, 4, "quat_wxyz");
     const double* w_ptr = RequireRead1D(omega, 3, "omega");
 
     RtObservationInput obs{};
-    obs.joint_pos = joint_pos.data();
-    obs.joint_vel = joint_vel.data();
+    obs.joint_pos = RequireRead1D(joint_pos, dof, "joint_pos");
+    obs.joint_vel = RequireRead1D(joint_vel, dof, "joint_vel");
     std::memcpy(obs.quat_wxyz, q_ptr, 4 * sizeof(double));
     std::memcpy(obs.omega, w_ptr, 3 * sizeof(double));
 
@@ -408,7 +402,6 @@ class PyPolicyKernel {
       obs.base_lin_vel = RequireRead1D(lin_keep, 3, "base_lin_vel");
     }
 
-    const size_t dof = kernel_->action_dof();
     float* dst_target = RequireWritable1D(out_target_pos, dof, "out_target_pos");
     float* dst_est = nullptr;
     py::array_t<float> est_keep;
