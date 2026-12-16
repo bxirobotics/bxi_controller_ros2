@@ -16,6 +16,7 @@ def generate_launch_description():
                 executable="bxi_example_py_elf3_mjlab",
                 name="bxi_example_py_elf3_mjlab",
                 output="screen",
+                output_format="{line}",
                 parameters=[
                     {"/topic_prefix": "hardware/"},
                     {"/onnx_file": onnx_file},

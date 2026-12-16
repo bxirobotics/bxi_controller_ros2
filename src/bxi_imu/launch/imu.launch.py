@@ -100,6 +100,7 @@ def generate_launch_description():
                 executable="imu_node",
                 name="imu_node",
                 output="screen",
+                output_format="{line}",
                 parameters=[
                     {
                         "driver": LaunchConfiguration("driver"),

@@ -100,6 +100,7 @@ def _camera_node(context):
             package="bxi_depth_camera",
             executable="cameras",
             output="screen",
+            output_format="{line}",
             emulate_tty=True,
             parameters=parameter_sources,
         )

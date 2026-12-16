@@ -25,6 +25,7 @@ def generate_launch_description():
                 executable="bxi_example_py_elf3_demo",
                 name="bxi_example_py_elf3_demo",
                 output="screen",
+                output_format="{line}",
                 parameters=[
                     {"/topic_prefix": "hardware/"},
                     {"/state_machine_config": state_machine_config},

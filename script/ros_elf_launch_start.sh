@@ -14,7 +14,7 @@ else
         ln -sfn "$LOG_DATE" /var/log/bxi_log/current 2>/dev/null || true
         export ROS_LOG_DIR="$ROS_DIR"
         if [ -z "${RCUTILS_CONSOLE_OUTPUT_FORMAT:-}" ]; then
-            export RCUTILS_CONSOLE_OUTPUT_FORMAT='[{severity}] [{time}] [{name}] {message}'
+            export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
         fi
         export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
         LOG_FILE="${LOG_DIR}/remote_controller_${LOG_TIME}_remote.log"

@@ -18,6 +18,7 @@ def generate_launch_description():
                 executable="bxi_bms",
                 name="bxi_bms",
                 output="screen",
+                output_format="{line}",
                 emulate_tty=True,
             ),
             Node(
@@ -25,6 +26,7 @@ def generate_launch_description():
                 executable="bxi_example_bms",
                 name="bxi_example_bms",
                 output="screen",
+                output_format="{line}",
                 emulate_tty=True,
                 condition=IfCondition(LaunchConfiguration("launch_example")),
             ),
