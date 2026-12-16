@@ -34,6 +34,14 @@
 #include <vector>
 #include <regex>
 
+#if defined(__linux__)
+#include <cerrno>
+#include <cstring>
+#include <pthread.h>
+#include <sched.h>
+#include <unistd.h>
+#endif
+
 #include <rclcpp/rclcpp.hpp>
 
 #include "bxi_imu/imu_backend.hpp"
@@ -71,6 +79,8 @@ public:
     imu_timeout_multiplier_ = declare_parameter<double>("imu_timeout_multiplier", 1.5);
     imu_freshness_mode_ = declare_parameter<std::string>("imu_freshness_mode", "observe");
     imu_freshness_lag_limit_ms_ = declare_parameter<double>("imu_freshness_lag_limit_ms", 100.0);
+    reader_cpu_ = declare_parameter<int>("reader_cpu", 3);
+    reader_rt_priority_ = declare_parameter<int>("reader_rt_priority", 80);
     if (imu_freshness_mode_ != "observe" && imu_freshness_mode_ != "enforce") {
       RCLCPP_WARN(get_logger(), "[HW] IMU 新鲜度模式非法，回退默认 mode=%s fallback=observe",
         imu_freshness_mode_.c_str());
@@ -458,8 +468,49 @@ private:
       probe_min_frames_, attempted);
   }
 
+  void configure_reader_thread_scheduling()
+  {
+#if defined(__linux__)
+    (void)pthread_setname_np(pthread_self(), "bxi-imu-reader");
+    bool affinity_applied = false;
+    bool rt_applied = false;
+    const long cpu_count = ::sysconf(_SC_NPROCESSORS_ONLN);
+    if (reader_cpu_ >= 0 && cpu_count > reader_cpu_) {
+      cpu_set_t mask;
+      CPU_ZERO(&mask);
+      CPU_SET(reader_cpu_, &mask);
+      const int rc = pthread_setaffinity_np(pthread_self(), sizeof(mask), &mask);
+      if (rc == 0) {
+        affinity_applied = true;
+      } else {
+        RCLCPP_WARN(
+          get_logger(), "[HW] IMU 读线程绑核失败 cpu=%d err=%s",
+          reader_cpu_, std::strerror(rc));
+      }
+    }
+    if (reader_rt_priority_ > 0) {
+      struct sched_param sp {};
+      sp.sched_priority = reader_rt_priority_;
+      const int rc = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+      if (rc == 0) {
+        rt_applied = true;
+      } else {
+        RCLCPP_WARN(
+          get_logger(), "[HW] IMU 读线程实时调度降级 prio=%d err=%s",
+          reader_rt_priority_, std::strerror(rc));
+      }
+    }
+    if (affinity_applied || rt_applied) {
+      RCLCPP_INFO(
+        get_logger(), "[HW] IMU 读线程实时配置生效 thread=bxi-imu-reader cpu=%d prio=%d",
+        affinity_applied ? reader_cpu_ : -1, rt_applied ? reader_rt_priority_ : 0);
+    }
+#endif
+  }
+
   void read_loop()
   {
+    configure_reader_thread_scheduling();
     while (rclcpp::ok() && running_) {
       ImuSample sample;
       const bool sample_received = backend_->read(sample);
@@ -1159,6 +1210,8 @@ private:
   double imu_timeout_multiplier_{1.5};
   std::string imu_freshness_mode_{"observe"};
   double imu_freshness_lag_limit_ms_{100.0};
+  int reader_cpu_{3};
+  int reader_rt_priority_{80};
   rclcpp::Clock diagnostic_clock_{RCL_STEADY_TIME};
   SampleFreshness freshness_;
   SampleFreshness frame_freshness_;
