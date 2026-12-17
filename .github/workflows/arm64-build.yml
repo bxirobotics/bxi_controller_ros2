@@ -1,16 +1,19 @@
-name: ARM64 Build and Release
+# 注意：ARM64 正式发布已统一合并至 .github/workflows/auto_release.yml
+# （prepare -> build-x86_64 & build-arm64 -> release 三段式汇聚发布），
+# 以消除双 Workflow 竞争导致的 GitHub App Webhook 丢 arm64 资产与 Tag 分裂。
+# 本 Workflow 已禁用自动 push 触发且不再创建 GitHub Release / 推送下载站，
+# 仅保留手动 workflow_dispatch 用于单独验证 ARM64/RKNN 构建产物。
+name: ARM64 Build Verification (Manual)
 
 on:
-  push:
-    branches: ["main"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.sha }}
-  cancel-in-progress: false
+  group: arm64-verify-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   ROBOT_MODEL: ELF3
@@ -19,7 +22,7 @@ env:
   BXI_ROS2_REF: arm64
 
 jobs:
-  build-and-release:
+  build-arm64-verify:
     runs-on: ubuntu-24.04-arm
     container:
       image: ghcr.io/sloretz/ros:humble-desktop-full
@@ -33,24 +36,6 @@ jobs:
 
       - name: Mark Workspace as Safe Git Directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Generate Version Tag
-        run: |
-          git fetch --force --tags
-          VERSION="$(git tag --points-at "$GITHUB_SHA" --sort=-creatordate | head -n1)"
-          if [ -z "${VERSION}" ]; then
-            TIME_TAG=$(date +'%y%m%d')
-            BASE_TAG="v${TIME_TAG}"
-            VERSION="${BASE_TAG}"
-            if git tag -l "${BASE_TAG}" | grep -qx "${BASE_TAG}"; then
-              SUFFIX=1
-              while git tag -l "${BASE_TAG}-${SUFFIX}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
-                SUFFIX=$((SUFFIX + 1))
-              done
-              VERSION="${BASE_TAG}-${SUFFIX}"
-            fi
-          fi
-          echo "tag_name=${VERSION}" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
         run: bash .github/scripts/install-build-deps.sh ccache python3-pip pybind11-dev
@@ -118,100 +103,48 @@ jobs:
 
       - name: Stage Runtime Dependency Installer
         run: |
-          bash -n deploy_environment.sh
+          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
           install -m 0755 deploy_environment.sh \
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \
             "${PACKAGE_TARGET_PATH}/requirement.txt"
+          install -d "${PACKAGE_TARGET_PATH}/scripts"
+          install -m 0755 scripts/postinstall.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          install -m 0755 scripts/healthcheck.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
           test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
 
-      - name: Write Package Metadata
+      - name: Write Package Metadata and Package Verification Artifact
         run: |
-          printf '%s\n' "${{ env.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
+          TAG="v$(date -u +'%y%m%d')-verify"
+          printf '%s\n' "${TAG}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
           chmod 444 "${PACKAGE_TARGET_PATH}/.version"
-
-      - name: Package Artifact
-        run: |
-          ARTIFACT="${PACKAGE_NAME}_${{ env.tag_name }}.tar.gz"
-          tar --exclude='*.build.lock' -czvf "${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/deploy_environment.sh"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/requirement.txt"
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          ARTIFACT="${PACKAGE_NAME}_${TAG}_arm64.tar.gz"
+          tar --exclude='*.build.lock' -czf "${GITHUB_WORKSPACE}/dist/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
           MODEL_ROOT="${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
           MODEL_COUNT="$(find "$MODEL_ROOT" -type f -name '*.onnx' | wc -l)"
           test "$MODEL_COUNT" -gt 0
-          test "$(tar -tzf "${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
-          test "$(tar -tzf "${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/runtime/rknn/librknnrt.so"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/runtime/rknn/LICENSE"
-          sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256"
+          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
+          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
+          (
+            cd "${GITHUB_WORKSPACE}/dist"
+            sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256"
+            sha256sum -c "${ARTIFACT}.sha256"
+          )
 
-      - name: Prepare Release Artifact
-        run: |
-          RELEASE_ARTIFACT="${PACKAGE_NAME}_${{ env.tag_name }}_arm64.tar.gz"
-          cp "${PACKAGE_NAME}_${{ env.tag_name }}.tar.gz" "${RELEASE_ARTIFACT}"
-          sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
-
-      - name: Upload Build Artifact
+      - name: Upload Verification Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bxi_rl_controller_ros2_example_arm64_package
+          name: bxi_rl_controller_ros2_example_arm64_verify
           path: |
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_arm64.tar.gz
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_arm64.tar.gz.sha256
-          retention-days: 7
-
-      - name: SCP Upload Package Files
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz,bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz.sha256
-          target: ${{ secrets.DEPLOY_PATH }}/arm64/${{ env.PACKAGE_NAME }}
-
-      - name: Keep the three newest download versions
-        shell: bash
-        env:
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-        run: |
-          bash .github/scripts/prune-downloads.sh "arm64/bxi_rl_controller_ros2_example" bxi_rl_controller_ros2_example_ .tar.gz
-
-      - name: Stage Deployment Scripts
-        run: |
-          bash -n script/usr_pro.sh script/test_pro.sh
-          install -Dm 0755 script/usr_pro.sh deployment-scripts/bxi_ws/usr_pro.sh
-          install -Dm 0755 script/test_pro.sh deployment-scripts/robot_test/test_pro.sh
-
-      - name: SCP Upload Deployment Scripts
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: deployment-scripts/bxi_ws/usr_pro.sh,deployment-scripts/robot_test/test_pro.sh
-          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
-          strip_components: 1
-          overwrite: true
-
-      - name: Create GitHub Release
-        if: github.event_name != 'pull_request'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.tag_name }}
-          name: "Release ${{ env.tag_name }}"
-          files: |
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_arm64.tar.gz
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_arm64.tar.gz.sha256
-          generate_release_notes: true
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

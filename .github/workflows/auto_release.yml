@@ -1,4 +1,4 @@
-name: X86 Build and Release
+name: Auto Build and Release
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.sha }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -18,7 +18,37 @@ env:
   PACKAGE_TARGET_PATH: /opt/bxi/bxi_rl_controller_ros2_example
 
 jobs:
-  build-and-release:
+  prepare:
+    runs-on: ubuntu-22.04
+    outputs:
+      tag_name: ${{ steps.version.outputs.tag_name }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Generate Version Tag
+        id: version
+        shell: bash
+        run: |
+          git fetch --force --tags
+          VERSION="$(git tag --points-at "$GITHUB_SHA" --sort=-creatordate | head -n1)"
+          if [ -z "${VERSION}" ]; then
+            BASE_TAG="v$(date -u +'%y%m%d')"
+            VERSION="${BASE_TAG}"
+            if git tag -l "${BASE_TAG}" | grep -qx "${BASE_TAG}"; then
+              SUFFIX=1
+              while git tag -l "${BASE_TAG}-${SUFFIX}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
+                SUFFIX=$((SUFFIX + 1))
+              done
+              VERSION="${BASE_TAG}-${SUFFIX}"
+            fi
+          fi
+          echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-x86_64:
+    needs: prepare
     runs-on: ubuntu-22.04
     container:
       image: ghcr.io/sloretz/ros:humble-desktop-full
@@ -33,33 +63,15 @@ jobs:
       - name: Mark Workspace as Safe Git Directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Generate Version Tag
-        run: |
-          git fetch --force --tags
-          VERSION="$(git tag --points-at "$GITHUB_SHA" --sort=-creatordate | head -n1)"
-          if [ -z "${VERSION}" ]; then
-            TIME_TAG=$(date +'%y%m%d')
-            BASE_TAG="v${TIME_TAG}"
-            VERSION="${BASE_TAG}"
-            if git tag -l "${BASE_TAG}" | grep -qx "${BASE_TAG}"; then
-              SUFFIX=1
-              while git tag -l "${BASE_TAG}-${SUFFIX}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
-                SUFFIX=$((SUFFIX + 1))
-              done
-              VERSION="${BASE_TAG}-${SUFFIX}"
-            fi
-          fi
-          echo "tag_name=${VERSION}" >> "$GITHUB_ENV"
-
       - name: Install build dependencies
         run: bash .github/scripts/install-build-deps.sh ccache pybind11-dev
 
       - name: Setup ccache
         uses: hendrikmuhs/ccache-action@v1.2
         with:
-          key: ${{ runner.os }}-ccache-${{ github.ref }}
+          key: ${{ runner.os }}-x86_64-ccache-${{ github.ref }}
           restore-keys: |
-            ${{ runner.os }}-ccache-
+            ${{ runner.os }}-x86_64-ccache-
 
       - name: Fetch bxi_ros2_pkg
         run: |
@@ -83,57 +95,310 @@ jobs:
 
       - name: Stage Runtime Dependency Installer
         run: |
-          bash -n deploy_environment.sh
+          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
           install -m 0755 deploy_environment.sh \
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \
             "${PACKAGE_TARGET_PATH}/requirement.txt"
+          install -d "${PACKAGE_TARGET_PATH}/scripts"
+          install -m 0755 scripts/postinstall.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          install -m 0755 scripts/healthcheck.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
           test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
 
       - name: Write Package Metadata
         run: |
-          printf '%s\n' "${{ env.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
+          printf '%s\n' "${{ needs.prepare.outputs.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
           chmod 444 "${PACKAGE_TARGET_PATH}/.version"
 
       - name: Package Artifact
         run: |
-          ARTIFACT="${PACKAGE_NAME}_${{ env.tag_name }}.tar.gz"
-          tar -czvf "${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
+          TAG="${{ needs.prepare.outputs.tag_name }}"
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          RELEASE_ARTIFACT="${PACKAGE_NAME}_${TAG}_x86_64.tar.gz"
+          tar -czf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
             "${PACKAGE_NAME}/deploy_environment.sh"
-          tar -tzf "${ARTIFACT}" | grep -Fx \
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/scripts/postinstall.sh"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/scripts/healthcheck.sh"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
             "${PACKAGE_NAME}/requirement.txt"
-          sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256"
-
-      - name: Prepare Release Artifact
-        run: |
-          RELEASE_ARTIFACT="${PACKAGE_NAME}_${{ env.tag_name }}_amd64.tar.gz"
-          cp "${PACKAGE_NAME}_${{ env.tag_name }}.tar.gz" "${RELEASE_ARTIFACT}"
-          sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
+          (
+            cd "${GITHUB_WORKSPACE}/dist"
+            sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
+            sha256sum -c "${RELEASE_ARTIFACT}.sha256"
+          )
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: bxi_rl_controller_ros2_example_package
+          name: bxi_rl_controller_ros2_example_x86_64
           path: |
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_amd64.tar.gz
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_amd64.tar.gz.sha256
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
           retention-days: 7
 
-      - name: SCP Upload Package Files
+  build-arm64:
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: ghcr.io/sloretz/ros:humble-desktop-full
+    env:
+      BXI_ROS2_REF: arm64
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Mark Workspace as Safe Git Directory
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Install build dependencies
+        run: bash .github/scripts/install-build-deps.sh ccache python3-pip pybind11-dev
+
+      - name: Setup ccache
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ runner.os }}-arm64-ccache-${{ github.ref }}
+          restore-keys: |
+            ${{ runner.os }}-arm64-ccache-
+
+      - name: Fetch bxi_ros2_pkg
+        run: |
+          mkdir -p /opt/bxi
+          git clone --depth 1 --branch "$BXI_ROS2_REF" \
+            https://github.com/bxirobotics/bxi_ros2_pkg.git /opt/bxi/bxi_ros2_pkg
+
+      - name: Build Controller Package
+        run: |
+          bash -c "
+            set -e
+            source /opt/ros/humble/setup.bash
+            source /opt/bxi/bxi_ros2_pkg/setup.bash
+            mkdir -p ${PACKAGE_TARGET_PATH}
+            colcon build --merge-install --install-base ${PACKAGE_TARGET_PATH} --cmake-args \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
+              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+              -Wall -Wextra -Wpedantic
+          "
+
+      - name: Install RKNN Conversion Tools
+        run: |
+          python3 -m pip install --no-cache-dir torch==2.4.0
+          python3 -m pip install --no-cache-dir \
+            rknn-toolkit2==2.3.2 \
+            onnx==1.16.1 numpy==1.26.4 \
+            onnxruntime==1.23.2 opencv-python==4.10.0.84
+
+      - name: Build RK3588 Models
+        run: |
+          python3 tools/build_rknn_release.py \
+            --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
+          python3 tools/build_rknn_release.py \
+            --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" --check
+
+      - name: Bundle RKNN Lite and Native Runtime
+        run: |
+          RKNN_DIR="${PACKAGE_TARGET_PATH}/runtime/rknn"
+          mkdir -p "$RKNN_DIR"
+          python3 -m pip download --no-deps --only-binary=:all: \
+            --dest "$RKNN_DIR" rknn-toolkit-lite2==2.3.2
+          curl --http1.1 -fsSL --retry 3 --connect-timeout 20 --max-time 120 \
+            --speed-time 30 --speed-limit 1024 \
+            https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so \
+            -o "$RKNN_DIR/librknnrt.so"
+          curl --http1.1 -fsSL --retry 3 --connect-timeout 20 --max-time 120 \
+            --speed-time 30 --speed-limit 1024 \
+            https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/LICENSE \
+            -o "$RKNN_DIR/LICENSE"
+          cd "$RKNN_DIR"
+          echo 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8  librknnrt.so' | sha256sum -c -
+          echo '821e80c95e6838308c133915660b1a6ae78bb8d079b2cbbd46a02dae61192d33  rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl' | sha256sum -c -
+
+      - name: Stage Runtime Dependency Installer
+        run: |
+          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
+          install -m 0755 deploy_environment.sh \
+            "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
+          install -m 0644 requirement.txt \
+            "${PACKAGE_TARGET_PATH}/requirement.txt"
+          install -d "${PACKAGE_TARGET_PATH}/scripts"
+          install -m 0755 scripts/postinstall.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          install -m 0755 scripts/healthcheck.sh \
+            "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
+          "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
+          test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
+          test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
+
+      - name: Write Package Metadata
+        run: |
+          printf '%s\n' "${{ needs.prepare.outputs.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
+          chmod 444 "${PACKAGE_TARGET_PATH}/.version"
+
+      - name: Package Artifact
+        run: |
+          TAG="${{ needs.prepare.outputs.tag_name }}"
+          mkdir -p "${GITHUB_WORKSPACE}/dist"
+          RELEASE_ARTIFACT="${PACKAGE_NAME}_${TAG}_arm64.tar.gz"
+          tar --exclude='*.build.lock' -czf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/deploy_environment.sh"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/scripts/postinstall.sh"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/scripts/healthcheck.sh"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/requirement.txt"
+          MODEL_ROOT="${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
+          MODEL_COUNT="$(find "$MODEL_ROOT" -type f -name '*.onnx' | wc -l)"
+          test "$MODEL_COUNT" -gt 0
+          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
+          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/runtime/rknn/librknnrt.so"
+          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
+            "${PACKAGE_NAME}/runtime/rknn/LICENSE"
+          (
+            cd "${GITHUB_WORKSPACE}/dist"
+            sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
+            sha256sum -c "${RELEASE_ARTIFACT}.sha256"
+          )
+
+      - name: Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bxi_rl_controller_ros2_example_arm64
+          path: |
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  release:
+    needs: [prepare, build-x86_64, build-arm64]
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Build Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Verify All Artifacts and Checksums
+        run: |
+          TAG="${{ needs.prepare.outputs.tag_name }}"
+          cd dist
+          for arch in x86_64 arm64; do
+            f="${PACKAGE_NAME}_${TAG}_${arch}.tar.gz"
+            test -f "${f}" || { echo "Missing artifact: ${f}" >&2; exit 1; }
+            test -f "${f}.sha256" || { echo "Missing checksum: ${f}.sha256" >&2; exit 1; }
+            grep -Eq "^[0-9a-f]{64}  ${f}$" "${f}.sha256" \
+              || { echo "Invalid sha256 format in ${f}.sha256" >&2; exit 1; }
+            sha256sum -c "${f}.sha256"
+          done
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag_name }}
+          name: "Release ${{ needs.prepare.outputs.tag_name }}"
+          target_commitish: ${{ github.sha }}
+          files: |
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz.sha256
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
+            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
+          generate_release_notes: true
+
+      - name: Optional OTA 2.0 Ingest Fallback
+        continue-on-error: true
+        env:
+          BXI_OTA_INGEST_URL: ${{ secrets.BXI_OTA_INGEST_URL }}
+          BXI_OTA_INGEST_TOKEN: ${{ secrets.BXI_OTA_INGEST_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag_name }}
+        run: |
+          if [ -z "${BXI_OTA_INGEST_URL:-}" ] || [ -z "${BXI_OTA_INGEST_TOKEN:-}" ]; then
+            echo "OTA ingest secrets not configured; relying on GitHub App Webhook."
+            exit 0
+          fi
+          ENDPOINT="${BXI_OTA_INGEST_URL%/}"
+          case "${ENDPOINT}" in
+            */api/webhooks/ota/ingest) ;;
+            *) ENDPOINT="${ENDPOINT}/api/webhooks/ota/ingest" ;;
+          esac
+          ingest_one() {
+            local plat="$1" arch="$2" file="$3"
+            local sha size url payload
+            sha="$(awk '{print $1}' "dist/${file}.sha256")"
+            size="$(stat -c%s "dist/${file}")"
+            url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${file}"
+            payload="$(python3 -c 'import json,sys; print(json.dumps({"packageName":"bxi_rl_controller_ros2_example","version":sys.argv[1],"targetModel":"elf3","platform":sys.argv[2],"arch":sys.argv[3],"url":sys.argv[4],"sha256":sys.argv[5],"sizeBytes":int(sys.argv[6]),"source":sys.argv[7]}))' \
+              "${TAG}" "${plat}" "${arch}" "${url}" "${sha}" "${size}" "github-actions:${GITHUB_REPOSITORY}")"
+            curl -fsS --retry 3 -X POST "${ENDPOINT}" \
+              -H "Content-Type: application/json" \
+              -H "X-Bxi-Ingest-Token: ${BXI_OTA_INGEST_TOKEN}" \
+              -d "${payload}"
+            echo ""
+          }
+          ingest_one "x86_64" "x86_64" "${PACKAGE_NAME}_${TAG}_x86_64.tar.gz"
+          ingest_one "rk3588" "arm64" "${PACKAGE_NAME}_${TAG}_arm64.tar.gz"
+
+      - name: Prepare Legacy Download Site Archives
+        id: legacy_ssh
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          if [ -z "${SSH_HOST:-}" ] || [ -z "${DEPLOY_PATH:-}" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          TAG="${{ needs.prepare.outputs.tag_name }}"
+          mkdir -p legacy/x86_64 legacy/arm64
+          cp "dist/${PACKAGE_NAME}_${TAG}_x86_64.tar.gz" "legacy/x86_64/${PACKAGE_NAME}_${TAG}.tar.gz"
+          cp "dist/${PACKAGE_NAME}_${TAG}_arm64.tar.gz" "legacy/arm64/${PACKAGE_NAME}_${TAG}.tar.gz"
+          (cd legacy/x86_64 && sha256sum "${PACKAGE_NAME}_${TAG}.tar.gz" > "${PACKAGE_NAME}_${TAG}.tar.gz.sha256")
+          (cd legacy/arm64 && sha256sum "${PACKAGE_NAME}_${TAG}.tar.gz" > "${PACKAGE_NAME}_${TAG}.tar.gz.sha256")
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+
+      - name: SCP Upload Legacy x86_64 Package
+        if: steps.legacy_ssh.outputs.enabled == 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USERNAME }}
           key: ${{ secrets.SSH_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
-          source: bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz,bxi_rl_controller_ros2_example_${{ env.tag_name }}.tar.gz.sha256
+          source: "legacy/x86_64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz,legacy/x86_64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz.sha256"
           target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
+          strip_components: 2
 
-      - name: Keep the three newest download versions
-        shell: bash
+      - name: Keep three newest legacy x86_64 versions
+        if: steps.legacy_ssh.outputs.enabled == 'true'
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           SSH_HOST: ${{ secrets.SSH_HOST }}
@@ -143,14 +408,37 @@ jobs:
         run: |
           bash .github/scripts/prune-downloads.sh "bxi_rl_controller_ros2_example" bxi_rl_controller_ros2_example_ .tar.gz
 
+      - name: SCP Upload Legacy arm64 Package
+        if: steps.legacy_ssh.outputs.enabled == 'true'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          source: "legacy/arm64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz,legacy/arm64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz.sha256"
+          target: ${{ secrets.DEPLOY_PATH }}/arm64/${{ env.PACKAGE_NAME }}
+          strip_components: 2
+
+      - name: Keep three newest legacy arm64 versions
+        if: steps.legacy_ssh.outputs.enabled == 'true'
+        env:
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
+          SSH_KEY: ${{ secrets.SSH_KEY }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+        run: |
+          bash .github/scripts/prune-downloads.sh "arm64/bxi_rl_controller_ros2_example" bxi_rl_controller_ros2_example_ .tar.gz
+
       - name: Package Source Archive
-        if: github.ref == 'refs/heads/main'
+        if: steps.legacy_ssh.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
         run: |
           git archive --format=tar.gz --prefix="${PACKAGE_NAME}/" \
             --output="${PACKAGE_NAME}.tar.gz" HEAD
 
       - name: SCP Upload Source Archive
-        if: github.ref == 'refs/heads/main'
+        if: steps.legacy_ssh.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -162,12 +450,14 @@ jobs:
           overwrite: true
 
       - name: Stage Deployment Scripts
+        if: steps.legacy_ssh.outputs.enabled == 'true'
         run: |
           bash -n script/usr_pro.sh script/test_pro.sh
           install -Dm 0755 script/usr_pro.sh deployment-scripts/bxi_ws/usr_pro.sh
           install -Dm 0755 script/test_pro.sh deployment-scripts/robot_test/test_pro.sh
 
       - name: SCP Upload Deployment Scripts
+        if: steps.legacy_ssh.outputs.enabled == 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -178,13 +468,3 @@ jobs:
           target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
           strip_components: 1
           overwrite: true
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.tag_name }}
-          name: "Release ${{ env.tag_name }}"
-          files: |
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_amd64.tar.gz
-            bxi_rl_controller_ros2_example_${{ env.tag_name }}_amd64.tar.gz.sha256
-          generate_release_notes: true

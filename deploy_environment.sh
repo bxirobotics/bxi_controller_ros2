@@ -117,6 +117,49 @@ check_environment() {
     fi
 }
 
+requirements_installed_status() {
+    # 返回 0 表示 requirement.txt 中全部包均满足精确版本；
+    # 返回 10 表示全部包已安装（版本有差异，离线时可降级放行避免回滚）；
+    # 返回 1 表示存在缺失包，必须联网安装。
+    "$PYTHON_EXECUTABLE" - "$REQUIREMENTS_FILE" <<'PY'
+import importlib.metadata as md
+import re
+import sys
+from pathlib import Path
+
+req_path = Path(sys.argv[1])
+exact_ok = True
+missing = []
+mismatched = []
+
+for raw_line in req_path.read_text(encoding='utf-8').splitlines():
+    line = raw_line.split('#', 1)[0].strip()
+    if not line or line.startswith('-'):
+        continue
+    m = re.match(r'^([A-Za-z0-9_.-]+)\s*(?:==\s*([^\s;]+))?', line)
+    if not m:
+        continue
+    pkg_name, want_ver = m.group(1), m.group(2)
+    try:
+        inst_ver = md.version(pkg_name)
+    except md.PackageNotFoundError:
+        missing.append(pkg_name)
+        exact_ok = False
+        continue
+    if want_ver and inst_ver != want_ver:
+        mismatched.append(f'{pkg_name}({inst_ver}!={want_ver})')
+        exact_ok = False
+
+if missing:
+    print(f'[Sys] 缺少 Python 依赖包: {", ".join(missing)}', file=sys.stderr)
+    sys.exit(1)
+if not exact_ok:
+    print(f'[Sys] Python 依赖已安装但版本存在差异: {", ".join(mismatched)}', file=sys.stderr)
+    sys.exit(10)
+sys.exit(0)
+PY
+}
+
 echo "Python:       $PYTHON_EXECUTABLE"
 echo "Requirements: $REQUIREMENTS_FILE"
 
@@ -126,10 +169,24 @@ if [[ "$CHECK_ONLY" == true ]]; then
     exit 0
 fi
 
-"$PYTHON_EXECUTABLE" -m pip install --upgrade -r "$REQUIREMENTS_FILE" --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
+req_rc=0
+requirements_installed_status || req_rc=$?
+if [[ "$req_rc" -eq 0 ]]; then
+    echo "[Sys] requirement.txt 全部 Python 依赖版本已满足，跳过在线 pip install"
+else
+    if ! "$PYTHON_EXECUTABLE" -m pip install --upgrade -r "$REQUIREMENTS_FILE" \
+            --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"; then
+        if [[ "$req_rc" -eq 10 ]]; then
+            echo "[Sys] WARN: 在线 pip upgrade 失败（可能处于离线环境），现有已装依赖完整，继续完成部署" >&2
+        else
+            echo "[Sys] ERROR: 离线或网络异常且缺少必需 Python 依赖，部署失败" >&2
+            exit 1
+        fi
+    fi
+fi
+
 if [[ "$INSTALL_RKNN" == true ]]; then
-    "$PYTHON_EXECUTABLE" -m pip install "${RKNN_WHEELS[0]}" \
-        --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"
+    "$PYTHON_EXECUTABLE" -m pip install --no-index --no-deps --force-reinstall "${RKNN_WHEELS[0]}"
     install -m 0644 "${RKNN_DIR}/librknnrt.so" /usr/lib/librknnrt.so
     ldconfig
 fi
