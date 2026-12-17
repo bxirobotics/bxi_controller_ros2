@@ -2,6 +2,7 @@
 #include "bxi_elf3_fast_io/rt_engine/rt_scheduler.hpp"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -60,6 +61,33 @@ void PinCurrentThreadIfRequested(int cpu) {
   (void)pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 #else
   (void)cpu;
+#endif
+}
+
+void ApplyRealtimePriorityFromEnv(const char* env_name) {
+#ifdef __linux__
+  const char* raw = std::getenv(env_name);
+  if (raw == nullptr || raw[0] == '\0') {
+    return;
+  }
+  char* end = nullptr;
+  const long parsed = std::strtol(raw, &end, 10);
+  if (end == raw || parsed <= 0) {
+    return;
+  }
+  const int min_prio = sched_get_priority_min(SCHED_FIFO);
+  const int max_prio = sched_get_priority_max(SCHED_FIFO);
+  if (min_prio < 0 || max_prio < 0) {
+    return;
+  }
+  int prio = static_cast<int>(parsed);
+  if (prio < min_prio) prio = min_prio;
+  if (prio > max_prio) prio = max_prio;
+  struct sched_param param {};
+  param.sched_priority = prio;
+  (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
+#else
+  (void)env_name;
 #endif
 }
 
@@ -180,6 +208,7 @@ FastIoBridge::FastIoBridge(
 
   impl->spin_thread = std::thread([raw]() {
     PinCurrentThreadIfRequested(raw->io_cpu);
+    ApplyRealtimePriorityFromEnv("BXI_FAST_IO_RT_PRIO");
 #ifdef __linux__
     (void)pthread_setname_np(pthread_self(), "bxi-fast-io");
 #endif
