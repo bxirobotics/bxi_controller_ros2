@@ -204,7 +204,7 @@ def prepare_worker_log_paths(log_root: str | None = None) -> tuple[Path | None, 
                     tmp_link.unlink()
             except OSError:
                 pass
-        return control_dir / f"rl_controller_{ts}_elf.log", ros_dir
+        return control_dir / "rl_controller_rl.log", ros_dir
     except OSError:
         return None, None
 

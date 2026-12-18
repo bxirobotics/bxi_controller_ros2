@@ -4,10 +4,9 @@ set -euo pipefail
 if [ -r /etc/bxi/log_helper.sh ]; then
     # shellcheck disable=SC1091
     source /etc/bxi/log_helper.sh
-    bxi_setup_log control bxi_rl_manager rl
+    bxi_setup_log control rl_controller rl daily
 else
     LOG_DATE="$(date +%Y-%m-%d)"
-    LOG_TIME="$(date +%H-%M-%S)"
     LOG_DIR="/var/log/bxi_log/${LOG_DATE}/control"
     ROS_DIR="/var/log/bxi_log/${LOG_DATE}/ros"
     if mkdir -p "$LOG_DIR" "$ROS_DIR" 2>/dev/null && [ -w "$LOG_DIR" ]; then
@@ -17,8 +16,8 @@ else
             export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
         fi
         export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
-        LOG_FILE="${LOG_DIR}/bxi_rl_manager_${LOG_TIME}_rl.log"
-        touch "$LOG_FILE" 2>/dev/null && chmod 0644 "$LOG_FILE" 2>/dev/null || true
+        LOG_FILE="${LOG_DIR}/rl_controller_rl.log"
+        touch "$LOG_FILE" 2>/dev/null && chmod 0664 "$LOG_FILE" 2>/dev/null || true
         exec > >(tee -a "$LOG_FILE") 2>&1
     fi
 fi
