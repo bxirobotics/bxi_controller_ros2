@@ -1,0 +1,15 @@
+[Unit]
+Description=BXI Depth Camera Manager (Compute Board)
+After=local-fs.target network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=bxi
+EnvironmentFile=-/etc/bxi/dds.env
+ExecStart=/usr/bin/bash /opt/bxi/bxi_rl_controller_ros2_example/script/bxi_camera_start.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

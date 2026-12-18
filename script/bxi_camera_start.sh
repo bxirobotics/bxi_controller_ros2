@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ -r /etc/bxi/log_helper.sh ]; then
+    # shellcheck disable=SC1091
+    source /etc/bxi/log_helper.sh
+    bxi_setup_log camera bxi_camera camera
+else
+    LOG_ROOT="${BXI_LOG_ROOT:-/var/log/bxi_log}"
+    LOG_DATE="$(date +%Y-%m-%d)"
+    LOG_TIME="$(date +%H-%M-%S)"
+    LOG_DIR="${LOG_ROOT}/${LOG_DATE}/camera"
+    ROS_DIR="${LOG_ROOT}/${LOG_DATE}/ros"
+    if mkdir -p "$LOG_DIR" "$ROS_DIR" 2>/dev/null && [ -w "$LOG_DIR" ]; then
+        ln -sfn "$LOG_DATE" "${LOG_ROOT}/current" 2>/dev/null || true
+        export ROS_LOG_DIR="$ROS_DIR"
+        if [ -z "${RCUTILS_CONSOLE_OUTPUT_FORMAT:-}" ]; then
+            export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
+        fi
+        export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
+        LOG_FILE="${LOG_DIR}/bxi_camera_${LOG_TIME}_camera.log"
+        touch "$LOG_FILE" 2>/dev/null && chmod 0644 "$LOG_FILE" 2>/dev/null || true
+        exec > >(tee -a "$LOG_FILE") 2>&1
+    fi
+fi
+
+printf '%s [INFO] [Sys] 启动深度相机常驻服务 node=depth_camera_manager\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')"
+
+OPT_ROOT="${BXI_OPT_ROOT:-/opt/bxi}"
+set +u
+source /opt/ros/humble/setup.bash
+if [ -r "${OPT_ROOT}/bxi_ros2_pkg/setup.bash" ]; then
+    source "${OPT_ROOT}/bxi_ros2_pkg/setup.bash"
+fi
+source "${OPT_ROOT}/bxi_rl_controller_ros2_example/setup.bash"
+set -u
+
+exec ros2 launch bxi_depth_camera cameras.launch.py "$@"
