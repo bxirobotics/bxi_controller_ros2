@@ -96,7 +96,7 @@ void InputDeviceManager::configure_locked(const RemoteConfig &config)
     }
 
     if (candidates_.empty()) {
-        log(LogLevel::kWarn, "未配置可用输入设备，遥控保持安全停机状态");
+        log(LogLevel::kWarn, "未配置可用输入设备，遥控保持零速待命状态");
     }
 }
 
@@ -320,6 +320,11 @@ bool InputDeviceManager::tick()
         const std::lock_guard<std::mutex> guard(state_lock_);
         if (running_index_ >= 0) {
             Candidate &running = *candidates_[running_index_];
+            // CRSF 驱动已自行判定超时，链路质量归零时无需再等待下一轮设备扫描。
+            if (running_ready_ && running.driver->availability_handles_loss_timeout() &&
+                !running.driver->is_available()) {
+                running.available = false;
+            }
             if (!running.available) {
                 if (running.unavailable_since == std::chrono::steady_clock::time_point{}) {
                     running.unavailable_since = now;
@@ -387,7 +392,7 @@ bool InputDeviceManager::tick()
             fallback = best_ready_candidate_locked(now);
         }
         if (fallback < 0) {
-            log(LogLevel::kWarn, "当前无可用遥控输入设备，已切回安全停机状态");
+            log(LogLevel::kWarn, "当前无可用遥控输入设备，已持续下发零速保持站立（不触发下电）");
         }
         return require_safe_output(fallback);
     }

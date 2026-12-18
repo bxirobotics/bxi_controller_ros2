@@ -1,6 +1,6 @@
 from bxi_example_py_elf3.policies import DanceMotionPolicyGravityIsaaclab
-from bxi_example_py_elf3.framework.mod_api import ResourceHandle
-from bxi_example_py_elf3.framework.mod_api import MotionReplayState
+from bxi_rl_framework.mod_api import ResourceHandle
+from bxi_rl_framework.mod_api import MotionReplayState
 
 
 class BackFlipState(MotionReplayState[DanceMotionPolicyGravityIsaaclab]):

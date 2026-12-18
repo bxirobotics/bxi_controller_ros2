@@ -1,0 +1,771 @@
+"""Core lifecycle state machine and supervised process manager for the RL controller.
+
+Kept free of direct rclpy imports so unit tests can verify every state
+transition, cancellation race, OTA guard, external lock conflict, and
+graceful process-group shutdown without requiring a live ROS graph.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import threading
+import time
+import uuid
+from typing import Any, Callable, Protocol
+
+
+PRODUCTION_SOURCE = "production"
+DEFAULT_PACKAGE_NAME = "bxi_example_py_elf3"
+DEFAULT_LAUNCH_FILE = "example_demo_hw.launch.py"
+DEFAULT_OPT_ROOT = "/opt/bxi"
+DEFAULT_DATA_DIR = "/var/lib/bxi"
+DEFAULT_LOG_ROOT = "/var/log/bxi_log"
+DEFAULT_OTA_LOCK_FILE = "/run/bxi/ota_active.lock"
+DEFAULT_ROS_SETUP = "/opt/ros/humble/setup.bash"
+
+_PACKAGE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+_LAUNCH_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.launch\.py$")
+_BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_DIAGNOSTIC_BLOCKING_MASK = 0x2000
+_DIAGNOSTIC_RESERVED_MASK = 0x1000
+_DDS_ENV_KEYS = (
+    "ROS_DOMAIN_ID",
+    "ROS_LOCALHOST_ONLY",
+    "RMW_IMPLEMENTATION",
+    "CYCLONEDDS_URI",
+)
+
+
+def is_valid_diagnostic_code(code: int) -> bool:
+    return (
+        isinstance(code, int)
+        and 0 <= code <= 0xFFFF
+        and (code & _DIAGNOSTIC_RESERVED_MASK) == 0
+        and (code & 0x0FE0) != 0
+        and (code & 0x001F) != 0
+    )
+
+
+def is_blocking_diagnostic_code(code: int) -> bool:
+    return is_valid_diagnostic_code(code) and (code & _DIAGNOSTIC_BLOCKING_MASK) != 0
+
+
+def acquire_runtime_lock():
+    """Hold a shared lock through worker exit. OTA takes the exclusive lock."""
+    import fcntl
+
+    path = Path(os.environ.get("BXI_OTA_ACTIVE_LOCK_FILE", "").strip() or DEFAULT_OTA_LOCK_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.open("a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        raise
+    return lock
+
+
+@dataclass(frozen=True, slots=True)
+class RlSelection:
+    """Resolved controller source (production vs workspace branch) and launch file."""
+
+    source: str
+    launch_file: str
+    setup_path: Path | None
+    package_name: str = DEFAULT_PACKAGE_NAME
+
+
+def load_rl_selection(
+    *,
+    conf_path: Path | None = None,
+    opt_root: Path | None = None,
+    workspace_dir: Path | None = None,
+    default_launch: str = DEFAULT_LAUNCH_FILE,
+    default_package: str | None = None,
+) -> RlSelection:
+    """Read /var/lib/bxi/rl_controller.conf with strict validation and safe fallback."""
+    resolved_opt = Path(
+        opt_root or os.environ.get("BXI_OPT_ROOT", "").strip() or DEFAULT_OPT_ROOT
+    )
+    resolved_data = Path(os.environ.get("BXI_DATA_DIR", "").strip() or DEFAULT_DATA_DIR)
+    resolved_conf = conf_path or (resolved_data / "rl_controller.conf")
+    resolved_ws = Path(
+        workspace_dir
+        or os.environ.get("BXI_RL_WORKSPACE_DIR", "").strip()
+        or (resolved_opt / "sourcecode" / "bxi_rl_controller_ros2_example")
+    )
+
+    branch = PRODUCTION_SOURCE
+    env_pkg = (default_package or os.environ.get("BXI_RL_CONTROLLER_PACKAGE", "")).strip()
+    resolved_default_pkg = (
+        env_pkg if _PACKAGE_NAME_RE.fullmatch(env_pkg) else DEFAULT_PACKAGE_NAME
+    )
+    package_name = resolved_default_pkg
+    if not _LAUNCH_NAME_RE.fullmatch(default_launch):
+        default_launch = DEFAULT_LAUNCH_FILE
+    launch_file = default_launch
+
+    if resolved_conf.is_file():
+        try:
+            for raw_line in resolved_conf.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                key, sep, value = line.partition("=")
+                if not sep:
+                    continue
+                key = key.strip()
+                value = value.strip()
+                if key == "branch":
+                    branch = value if _BRANCH_SAFE_RE.fullmatch(value) else ""
+                elif key == "launch":
+                    launch_file = value if _LAUNCH_NAME_RE.fullmatch(value) else default_launch
+                elif key == "package":
+                    package_name = (
+                        value if _PACKAGE_NAME_RE.fullmatch(value) else resolved_default_pkg
+                    )
+        except (OSError, UnicodeError):
+            branch, launch_file, package_name = (
+                PRODUCTION_SOURCE,
+                default_launch,
+                resolved_default_pkg,
+            )
+
+    prod = Path(
+        os.environ.get("BXI_RL_CONTROLLER_ROOT", "").strip()
+        or (resolved_opt / "bxi_rl_controller_ros2_example")
+    )
+    prod_setup = prod / "setup.bash"
+    launch_path = Path("share") / package_name / "launch" / launch_file
+    if not branch:
+        launch_file = default_launch
+        package_name = resolved_default_pkg
+    elif branch != PRODUCTION_SOURCE:
+        install = resolved_ws / "install"
+        git = ["git", "-c", f"safe.directory={resolved_ws}", "-C", str(resolved_ws)]
+        try:
+            marker = (install / ".bxi_build_commit").read_text().strip()
+            current_branch = subprocess.check_output(
+                [*git, "symbolic-ref", "--short", "HEAD"],
+                text=True, timeout=2, stderr=subprocess.DEVNULL,
+            ).strip()
+            commit = subprocess.check_output(
+                [*git, "rev-parse", "HEAD"], text=True, timeout=2, stderr=subprocess.DEVNULL,
+            ).strip()
+            if (current_branch == branch and commit == marker and (install / "setup.bash").is_file()
+                    and (install / launch_path).is_file()):
+                return RlSelection(branch, launch_file, install / "setup.bash", package_name)
+        except (OSError, subprocess.SubprocessError, UnicodeError):
+            pass
+        launch_file = default_launch
+        package_name = resolved_default_pkg
+    elif not (prod / launch_path).is_file():
+        launch_file = default_launch
+        package_name = resolved_default_pkg
+    return RlSelection(
+        source=PRODUCTION_SOURCE,
+        launch_file=launch_file,
+        setup_path=prod_setup if prod_setup.is_file() else None,
+        package_name=package_name,
+    )
+
+
+def prepare_worker_log_paths(log_root: str | None = None) -> tuple[Path | None, Path | None]:
+    """Ensure /var/log/bxi_log/<YYYY-MM-DD>/{control,ros} and current symlink exist."""
+    root_str = (
+        (log_root or os.environ.get("BXI_LOG_ROOT", "").strip()).rstrip("/")
+        or DEFAULT_LOG_ROOT
+    )
+    root = Path(root_str)
+    now = datetime.now()
+    day = now.strftime("%Y-%m-%d")
+    ts = now.strftime("%H-%M-%S")
+    control_dir = root / day / "control"
+    ros_dir = root / day / "ros"
+    try:
+        control_dir.mkdir(parents=True, exist_ok=True)
+        ros_dir.mkdir(parents=True, exist_ok=True)
+        tmp_link = root / f".current.tmp.{os.getpid()}"
+        try:
+            if tmp_link.is_symlink() or tmp_link.exists():
+                tmp_link.unlink()
+            os.symlink(day, tmp_link)
+            os.replace(tmp_link, root / "current")
+        except OSError:
+            try:
+                if tmp_link.is_symlink() or tmp_link.exists():
+                    tmp_link.unlink()
+            except OSError:
+                pass
+        return control_dir / f"rl_controller_{ts}_elf.log", ros_dir
+    except OSError:
+        return None, None
+
+
+class ManagedWorker(Protocol):
+    """Minimal process handle interface for testability."""
+
+    @property
+    def pid(self) -> int: ...
+
+    def poll(self) -> int | None: ...
+
+    def send_signal(self, sig: int) -> None: ...
+
+    def wait(self, timeout: float | None = None) -> int: ...
+
+    def close(self) -> None: ...
+
+
+class SubprocessManagedWorker:
+    """Own one RL worker process group (start_new_session=True) and its log file."""
+
+    def __init__(
+        self,
+        argv: list[str],
+        *,
+        env: dict[str, str],
+        log_path: Path | None = None,
+    ) -> None:
+        self._log_file = None
+        stdout_target: Any = subprocess.DEVNULL
+        stderr_target: Any = subprocess.STDOUT
+        if log_path is not None:
+            try:
+                self._log_file = open(log_path, "ab", buffering=0)
+                stdout_target = self._log_file
+            except OSError:
+                self._log_file = None
+        self._proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=stdout_target,
+            stderr=stderr_target,
+            env=env,
+            start_new_session=True,
+        )
+
+    @property
+    def pid(self) -> int:
+        return int(self._proc.pid)
+
+    def poll(self) -> int | None:
+        rc = self._proc.poll()
+        if rc is not None:
+            # A launch parent can exit before the worker finishes its reset RPC.
+            try:
+                os.killpg(self.pid, 0)
+            except ProcessLookupError:
+                return rc
+        return None
+
+    def send_signal(self, sig: int) -> None:
+        try:
+            os.killpg(self.pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def wait(self, timeout: float | None = None) -> int:
+        deadline = None if timeout is None else time.monotonic() + timeout
+        rc = self._proc.wait(timeout=timeout)
+        while self.poll() is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(self._proc.args, timeout)
+            time.sleep(0.05)
+        return rc
+
+    def close(self) -> None:
+        fh = self._log_file
+        self._log_file = None
+        if fh is not None:
+            try:
+                fh.close()
+            except OSError:
+                pass
+
+
+def build_worker_launch_spec(
+    selection: RlSelection,
+    *,
+    base_env: dict[str, str] | None = None,
+    opt_root: str | None = None,
+    log_root: str | None = None,
+) -> tuple[list[str], dict[str, str], Path | None]:
+    """Build argv + env for launching the selected RL launch file cleanly."""
+    env = dict(os.environ if base_env is None else base_env)
+    log_path, ros_dir = prepare_worker_log_paths(log_root=log_root)
+    if ros_dir is not None:
+        env["ROS_LOG_DIR"] = str(ros_dir)
+    env.setdefault(
+        "RCUTILS_CONSOLE_OUTPUT_FORMAT",
+        "{date_time_with_ms} [{severity}] [{name}] {message}",
+    )
+    env.setdefault("RCUTILS_COLORIZED_OUTPUT", "0")
+
+    # Workspace branch needs its own overlay sourced without clobbering DDS env.
+    if selection.source != PRODUCTION_SOURCE and selection.setup_path is not None:
+        resolved_opt = (
+            (opt_root or os.environ.get("BXI_OPT_ROOT", "").strip()).rstrip("/")
+            or DEFAULT_OPT_ROOT
+        )
+        bxi_pkg_setup = f"{resolved_opt}/bxi_ros2_pkg/setup.bash"
+        # Preserve DDS variables exactly as inherited (including unset ROS_DOMAIN_ID).
+        saved = {k: env[k] for k in _DDS_ENV_KEYS if k in env}
+        restore_lines = []
+        for k in _DDS_ENV_KEYS:
+            if k in saved:
+                escaped = saved[k].replace("'", "'\\''")
+                restore_lines.append(f"export {k}='{escaped}'")
+            else:
+                restore_lines.append(f"unset {k}")
+        setup_cmd = (
+            f"set +u; "
+            f"[ -r '{DEFAULT_ROS_SETUP}' ] && source '{DEFAULT_ROS_SETUP}'; "
+            f"[ -r '{bxi_pkg_setup}' ] && source '{bxi_pkg_setup}'; "
+            f"source '{selection.setup_path}' || exit 1; "
+            f"{'; '.join(restore_lines)}; "
+            f"set -u; "
+            f"exec ros2 launch '{selection.package_name}' '{selection.launch_file}'"
+        )
+        return ["bash", "-c", setup_cmd], env, log_path
+
+    # Production uses the already-sourced environment directly without extra bash hop.
+    return ["ros2", "launch", selection.package_name, selection.launch_file], env, log_path
+
+
+class RlLifecycleController:
+    """Thread-safe supervisor turning RL worker start/stop into an atomic RPC."""
+
+    def __init__(
+        self,
+        *,
+        spawn_worker: Callable[[RlSelection], ManagedWorker] | None = None,
+        selection_loader: Callable[[], RlSelection] | None = None,
+        ota_active_check: Callable[[], bool] | None = None,
+        on_status_changed: Callable[[dict[str, Any]], None] | None = None,
+        start_timeout_sec: float = 25.0,
+        stop_grace_sec: float = 17.0,
+        default_launch: str = DEFAULT_LAUNCH_FILE,
+        default_package: str | None = None,
+        log_info: Callable[[str], None] | None = None,
+        log_warn: Callable[[str], None] | None = None,
+        log_error: Callable[[str], None] | None = None,
+    ) -> None:
+        self._default_launch = default_launch
+        self._default_package = default_package
+        self._selection_loader = selection_loader or (
+            lambda: load_rl_selection(
+                default_launch=self._default_launch,
+                default_package=self._default_package,
+            )
+        )
+        self._spawn_worker = spawn_worker or self._default_spawn_worker
+        self._ota_active_check = ota_active_check
+        self._runtime_lock = None
+        self._on_status_changed = on_status_changed or (lambda _s: None)
+        self._start_timeout_sec = max(3.0, float(start_timeout_sec))
+        self._stop_grace_sec = max(0.5, float(stop_grace_sec))
+        self._log_info = log_info or (lambda _m: None)
+        self._log_warn = log_warn or (lambda _m: None)
+        self._log_error = log_error or (lambda _m: None)
+
+        self._lock = threading.Lock()
+        self._owner_changed = threading.Condition(self._lock)
+        self._state = "idle"
+        self._code = "ok"
+        self._message = "RL 控制器待机中"
+        self._source = PRODUCTION_SOURCE
+        self._launch = default_launch
+        self._active_owner = ""
+        self._fault: dict[str, Any] | None = None
+        self._generation = 0
+        self._worker: ManagedWorker | None = None
+        self._start_started_ns = 0
+
+        self._worker_id = ""
+        self._ready_owner = ""
+        self._cancel_start_event = threading.Event()
+        self._start_done_event = threading.Event()
+        self._start_done_event.set()
+        self._shutdown_requested = False
+
+    def _default_spawn_worker(self, selection: RlSelection) -> ManagedWorker:
+        argv, env, log_path = build_worker_launch_spec(selection)
+        env["BXI_RL_WORKER_ID"] = self._worker_id
+        return SubprocessManagedWorker(argv, env=env, log_path=log_path)
+
+    def status_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return self._build_status_locked()
+
+    def _build_status_locked(self) -> dict[str, Any]:
+        return {
+            "state": self._state,
+            "running": self._state == "running",
+            "busy": self._state in ("starting", "stopping"),
+            "code": self._code,
+            "message": self._message,
+            "source": self._source,
+            "launch": self._launch,
+            "active_owner": self._active_owner,
+            "pid": self._worker.pid if self._worker is not None else 0,
+            "fault": self._fault,
+            "generation": self._generation,
+            "ts_ms": int(time.time() * 1000),
+        }
+
+    def _emit_status(self, snapshot: dict[str, Any]) -> None:
+        try:
+            self._on_status_changed(snapshot)
+        except Exception as exc:
+            self._log_warn(f"[RL] 发布运行状态回调异常 err={exc}")
+
+    def on_control_owner(self, owner_id: str) -> None:
+        cleaned = (owner_id or "").strip()
+        snap = None
+        with self._lock:
+            if cleaned != self._active_owner:
+                self._active_owner = cleaned
+                self._owner_changed.notify_all()
+                snap = self._build_status_locked()
+        if snap is not None:
+            self._emit_status(snap)
+
+    def on_worker_ready(self, worker_id: str, owner: str) -> None:
+        with self._lock:
+            if self._state == "starting" and worker_id == self._worker_id:
+                self._ready_owner = owner
+
+    def _owner_held_locked(self) -> bool:
+        # Step 1 acquires ownership before the first motor frame. Older workspace
+        # workers may not include the launch id, so wait for explicit release too.
+        if not self._active_owner:
+            return False
+        return (not self._ready_owner or self._active_owner == self._ready_owner
+                or self._active_owner.endswith(":" + self._worker_id))
+
+    def _clear_worker_locked(self) -> None:
+        if self._worker is not None:
+            self._worker.close()
+            self._worker = None
+        if self._runtime_lock is not None:
+            self._runtime_lock.close()
+            self._runtime_lock = None
+
+    def on_diagnostic_event(self, fault: dict[str, Any], published_ns: int) -> None:
+        code = fault.get("code")
+        if not isinstance(code, int) or not is_blocking_diagnostic_code(code):
+            return
+        with self._lock:
+            if self._state != "starting":
+                return
+            if self._start_started_ns and published_ns and published_ns < self._start_started_ns:
+                return
+            self._fault = dict(fault)
+
+    def set_active(self, enable: bool) -> dict[str, Any]:
+        if enable:
+            return self._start()
+        return self._stop(reason="service_request")
+
+    def _start(self) -> dict[str, Any]:
+        with self._lock:
+            if self._shutdown_requested:
+                return {
+                    "success": False,
+                    "code": "rl.shutting_down",
+                    "state": self._state,
+                    "message": "RL 管理服务正在退出",
+                    "fault": None,
+                    "generation": self._generation,
+                }
+            if self._state == "running" and self._worker is not None and self._worker.poll() is None:
+                return {
+                    "success": True,
+                    "code": "ok",
+                    "state": "running",
+                    "message": "RL 控制器已在运行",
+                    "source": self._source,
+                    "launch": self._launch,
+                    "pid": self._worker.pid,
+                    "fault": None,
+                    "generation": self._generation,
+                }
+            if self._state in ("starting", "stopping") or self._worker is not None:
+                return {
+                    "success": False,
+                    "code": "rl.busy",
+                    "state": self._state,
+                    "message": f"RL 控制器当前正处于 {self._state} 状态，请稍后重试",
+                    "fault": self._fault,
+                    "generation": self._generation,
+                }
+            if self._active_owner and self._worker is None:
+                owner = self._active_owner
+                self._log_warn(
+                    f"[RL] 拒绝启动 RL 控制器，硬件控制权已被外部程序占用 active_owner={owner}"
+                )
+                return {
+                    "success": False,
+                    "code": "rl.locked_by_other",
+                    "state": "idle",
+                    "active_owner": owner,
+                    "message": f"硬件控制权已被其他程序占用 ({owner})",
+                    "fault": None,
+                    "generation": self._generation,
+                }
+
+            selection = self._selection_loader()
+            try:
+                if self._ota_active_check is None:
+                    self._runtime_lock = acquire_runtime_lock()
+                elif self._ota_active_check():
+                    raise BlockingIOError
+            except OSError as exc:
+                busy = isinstance(exc, BlockingIOError)
+                self._log_warn(f"[RL] 无法获取 OTA 互斥锁，拒绝启动 err={exc}")
+                return {
+                    "success": False, "state": self._state, "generation": self._generation,
+                    "code": "ota.task_running" if busy else "rl.lock_unavailable",
+                    "message": "系统正在升级或准备重启" if busy else "无法检查 OTA 互斥锁",
+                    "fault": None,
+                }
+            self._generation += 1
+            generation = self._generation
+            self._state = "starting"
+            self._code = "starting"
+            self._message = "正在并行上电并加载 RL 控制器"
+            self._source = selection.source
+            self._launch = selection.launch_file
+            self._fault = None
+            self._start_started_ns = time.time_ns()
+            self._worker_id = uuid.uuid4().hex
+            self._ready_owner = ""
+            self._cancel_start_event.clear()
+            self._start_done_event = threading.Event()
+            snap = self._build_status_locked()
+
+        self._emit_status(snap)
+        self._log_info(
+            f"[RL] 收到启动请求，拉起受管控制器 source={selection.source} "
+            f"launch={selection.launch_file} gen={generation}"
+        )
+
+        worker = None
+        rc = None
+        try:
+            if not self._cancel_start_event.is_set():
+                worker = self._spawn_worker(selection)
+            with self._lock:
+                self._worker = worker
+                snap = self._build_status_locked()
+            self._emit_status(snap)
+            deadline = time.monotonic() + self._start_timeout_sec
+            while True:
+                # Stop and readiness commit under the same lock. Never wait for process exit here.
+                with self._lock:
+                    rc = worker.poll() if worker is not None else None
+                    if self._cancel_start_event.is_set() or self._shutdown_requested:
+                        code, message = "rl.start_cancelled", "RL 启动已取消"
+                    elif self._fault is not None:
+                        code, message = "robot.startup.diagnostic", "硬件诊断阻断启动"
+                    elif rc is not None:
+                        code, message = "rl.worker_exited", f"RL 控制器提前退出 (exit_code={rc})"
+                    elif time.monotonic() >= deadline:
+                        code, message = "robot.startup.timeout", "机器人启动超时"
+                    elif self._ready_owner and self._ready_owner == self._active_owner:
+                        self._state = "running"
+                        self._code = "ok"
+                        self._message = "RL 控制器已就绪"
+                        self._start_done_event.set()
+                        snap = self._build_status_locked()
+                        code = "ok"
+                    else:
+                        code = ""
+                if code:
+                    break
+                self._cancel_start_event.wait(0.05)
+        except Exception as exc:
+            code, message = "robot.startup.cmd_failed", f"拉起 RL 控制器失败: {exc}"
+
+        if code == "ok":
+            self._emit_status(snap)
+            return {"success": True, **snap}
+
+        clean = worker is None or self._terminate_worker(worker, reason=code)
+        with self._lock:
+            clean = clean and (worker is None or not self._owner_held_locked())
+            if clean:
+                self._clear_worker_locked()
+            else:
+                code, message = "robot.stop.cmd_failed", "无法确认控制器退出并释锁，禁止重复启动"
+            self._state = "idle" if code == "rl.start_cancelled" else "fault"
+            self._code = code
+            self._message = message
+            self._start_done_event.set()
+            snap = self._build_status_locked()
+        self._emit_status(snap)
+        self._log_warn(f"[RL] 启动中止 code={code} detail={message}")
+        return {"success": False, **snap, "exit_code": rc}
+
+    def _stop(self, *, reason: str) -> dict[str, Any]:
+        wait_for_start = None
+        worker: ManagedWorker | None = None
+        with self._lock:
+            if self._state == "starting":
+                self._cancel_start_event.set()
+                wait_for_start = self._start_done_event
+            elif self._state == "idle" and self._worker is None:
+                return {"success": True, **self._build_status_locked(), "code": "ok"}
+            elif self._state == "stopping":
+                return {
+                    "success": False,
+                    "code": "rl.busy",
+                    "state": "stopping",
+                    "message": "RL 控制器正在停止中",
+                    "fault": None,
+                    "generation": self._generation,
+                }
+            else:
+                self._state = "stopping"
+                self._code = "stopping"
+                self._message = "正在优雅停止 RL 控制器并下电释锁"
+                worker = self._worker
+                snap = self._build_status_locked()
+
+        if wait_for_start is not None:
+            self._log_info(f"[RL] 正在取消启动 reason={reason}")
+            wait_for_start.wait(timeout=self._stop_grace_sec + 5.0)
+            snap = self.status_snapshot()
+            if snap["state"] == "idle":
+                return {**snap, "success": True, "code": "ok", "message": "已取消启动"}
+            return {**snap, "success": False}
+
+        self._emit_status(snap)
+        clean = worker is None or self._terminate_worker(worker, reason=reason)
+        with self._lock:
+            clean = clean and (worker is None or not self._owner_held_locked())
+            if clean:
+                self._clear_worker_locked()
+                self._state = "idle"
+                self._code = "ok"
+                self._message = "RL 控制器已停止"
+                self._fault = None
+            else:
+                self._state = "fault"
+                self._code = "robot.stop.cmd_failed"
+                self._message = "未能确认控制器退出并释放硬件锁"
+            snap = self._build_status_locked()
+        self._emit_status(snap)
+        return {"success": clean, **snap}
+
+    def poll_health(self) -> None:
+        """Detect unexpected worker crashes while in running state."""
+        snap = None
+        exited_rc = None
+        exited_pid = 0
+        with self._lock:
+            if self._state in ("running", "fault") and self._worker is not None:
+                rc = self._worker.poll()
+                if rc is not None:
+                    exited_rc = rc
+                    exited_pid = self._worker.pid
+                    if self._owner_held_locked():
+                        if self._state == "fault":
+                            return
+                        self._state = "fault"
+                        self._code = "rl.unexpected_exit"
+                        self._message = "控制器已退出，等待硬件释锁"
+                    else:
+                        self._clear_worker_locked()
+                        self._state = "fault" if rc != 0 else "idle"
+                        self._code = "rl.unexpected_exit" if rc != 0 else "ok"
+                        self._message = f"RL 控制器退出 (exit_code={rc})"
+                    snap = self._build_status_locked()
+        if snap is not None:
+            if exited_rc or snap["state"] == "fault":
+                self._log_error(
+                    f"[RL] 受管控制器运行中意外退出 pid={exited_pid} rc={exited_rc}"
+                )
+            else:
+                self._log_info(f"[RL] 受管控制器已正常退出 pid={exited_pid}")
+            self._emit_status(snap)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._shutdown_requested = True
+            self._cancel_start_event.set()
+        self._stop(reason="manager_shutdown")
+
+    def _terminate_worker(self, worker: ManagedWorker, *, reason: str) -> bool:
+        if not self._stop_process(worker, reason):
+            return False
+        with self._owner_changed:
+            return self._owner_changed.wait_for(
+                lambda: not self._owner_held_locked(),
+                timeout=0.5,
+            )
+
+    def _stop_process(self, worker: ManagedWorker, reason: str) -> bool:
+        try:
+            if worker.poll() is not None:
+                return True
+            worker.send_signal(signal.SIGINT)
+            try:
+                worker.wait(timeout=self._stop_grace_sec)
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+
+            self._log_warn(
+                f"[RL] 受管控制器 SIGINT 未退出，升级 SIGTERM pid={worker.pid} reason={reason}"
+            )
+            worker.send_signal(signal.SIGTERM)
+            try:
+                worker.wait(timeout=2.0)
+                return True
+            except subprocess.TimeoutExpired:
+                pass
+
+            self._log_error(
+                f"[RL] 受管控制器 SIGTERM 未退出，兜底 SIGKILL pid={worker.pid} reason={reason}"
+            )
+            if hasattr(signal, "SIGKILL"):
+                worker.send_signal(signal.SIGKILL)
+            else:
+                worker.send_signal(signal.SIGTERM)
+            try:
+                worker.wait(timeout=2.0)
+                return True
+            except subprocess.TimeoutExpired:
+                return worker.poll() is not None
+        except OSError as exc:
+            self._log_error(f"[RL] 停止控制器失败 pid={worker.pid} err={exc}")
+            return worker.poll() is not None
+
+
+def encode_json_payload(payload: dict[str, Any]) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+__all__ = [
+    "DEFAULT_LAUNCH_FILE",
+    "PRODUCTION_SOURCE",
+    "ManagedWorker",
+    "RlLifecycleController",
+    "RlSelection",
+    "SubprocessManagedWorker",
+    "build_worker_launch_spec",
+    "encode_json_payload",
+    "is_blocking_diagnostic_code",
+    "is_valid_diagnostic_code",
+    "load_rl_selection",
+    "prepare_worker_log_paths",
+]

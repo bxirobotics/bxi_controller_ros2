@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from bxi_example_py_elf3.policies import DanceMotionPolicyGravityIsaaclabV3
-from bxi_example_py_elf3.framework.mod_api import ResourceHandle
-from bxi_example_py_elf3.framework.mod_api import MotionReplayState
+from bxi_rl_framework.mod_api import ResourceHandle
+from bxi_rl_framework.mod_api import MotionReplayState
 
 
 PD_BRAKE_STATE = "com.bxi.basic_actions/pd_brake"

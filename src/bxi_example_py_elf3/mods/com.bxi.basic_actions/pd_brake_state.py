@@ -3,16 +3,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from bxi_example_py_elf3.policies import HumanoidGaitPolicyLiteIsaaclab
-from bxi_example_py_elf3.framework.mod_api import ResourceHandle
-from bxi_example_py_elf3.framework.mod_api import RobotControlState
-from bxi_example_py_elf3.framework.mod_api.transition import (
+from bxi_rl_framework.mod_api import ResourceHandle
+from bxi_rl_framework.mod_api import RobotControlState
+from bxi_rl_framework.mod_api.transition import (
     EntryFrameProvider,
     MotorFrame,
     RunningFrameProvider,
 )
 
 if TYPE_CHECKING:
-    from bxi_example_py_elf3.framework.mod_api import RobotControlContext
+    from bxi_rl_framework.mod_api import RobotControlContext
 
 
 class PdBrakeState(RobotControlState, EntryFrameProvider, RunningFrameProvider):

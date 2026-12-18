@@ -10,6 +10,8 @@
 | `deploy_device_links.sh` | 安装设备规则和链接助手，备份移出旧规则、重载 udev 并启用 IMU 开机扫描。 |
 | `deploy_autostart.sh` | 备份并替换旧服务配置，安装、启用并重启 ROS 服务。 |
 | `ros_elf_launch.service` | ROS 遥控器开机自启动的 systemd 服务模板。 |
+| `bxi-rl-controller.service` | 常驻运控管理器，按请求启停 Worker。 |
+| `stage_runtime.sh` | 把两套服务文件及启动脚本装入指定的 colcon 安装目录。 |
 | `bxi-battle-dragon-link` | 创建和维护 Battle Dragon 手柄的固定设备链接。 |
 | `bxi-imu-link` | 按 udev 标记扫描 IMU，维护唯一的 `/dev/ttyIMU` 链接。 |
 | `bxi-imu-link.service` | 开机扫描已有 IMU，在 ROS 遥控服务之前运行。 |
@@ -41,7 +43,7 @@ usr/test 内部通过
 `BXI_AUTOSTART_MODE=prepare/start` 分别在构建前安装 unit、构建后启动服务。
 usr/test沿用旧入口的内置密码自动完成sudo验证，并将提权函数传给子Bash脚本，
 构建后再次提权也无需手动输入；会替换工程、规则和服务，入口保留5秒取消窗口。
-旧工程归档到 `/home/bxi/bxi_archive/`，下载暂存到 `/home/bxi/.cache/bxi-build/deploy/`。
+源码部署会将构建产物安装到 `/opt/bxi/bxi_rl_controller_ros2_example`。旧工程、原安装目录和两个服务的配置归档到 `/home/bxi/bxi_archive/`，启动失败时恢复。下载暂存到 `/home/bxi/.cache/bxi-build/deploy/`。
 
 AMD64、ARM64 和测试分支发布 CI 将两个入口覆盖上传到下载站的
 `bxi_ws/usr_pro.sh`、`robot_test/test_pro.sh`。IMU 依赖 `udevadm`、`flock` 和 systemd；

@@ -1,6 +1,6 @@
 """Joint contracts shared by the ELF3 controllers."""
 
-from bxi_example_py_elf3.framework.joints import JointCommandDefaults, JointDefault, JointLayout
+from bxi_rl_framework.joints import JointCommandDefaults, JointDefault, JointLayout
 
 ROBOT_NAME = "elf3"
 

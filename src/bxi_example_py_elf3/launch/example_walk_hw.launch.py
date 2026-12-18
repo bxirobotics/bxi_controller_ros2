@@ -22,6 +22,7 @@ def generate_launch_description():
                     {"/onnx_file": onnx_file},
                 ],
                 emulate_tty=True,
+                sigkill_timeout="18.0",
             ),
         ]
     )

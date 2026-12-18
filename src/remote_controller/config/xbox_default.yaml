@@ -913,22 +913,19 @@ outputs:
         - button.y_event
 
 
-#自定义命令
+# 系统启停动作：统一通过常驻 RL 生命周期管理服务（bxi-rl-controller.service）控制，
+# 由服务端单点互斥，与 App Wi-Fi / BLE 网关共享同一真相源，不再硬编码 shell 命令或本地假锁。
 system:
   start:
-    # hardware_elf3、bxi_imu、bxi_bms 与 bxi-voice 均已由 systemd 开机常驻，
-    # 此处仅拉起 RL 控制器（通过独占式 /hardware/robot_reset 申请硬件控制权）。
-    - 'mkdir -p "/var/log/bxi_log/$(date +%Y-%m-%d)/control" "/var/log/bxi_log/$(date +%Y-%m-%d)/ros" && ln -sfn "$(date +%Y-%m-%d)" /var/log/bxi_log/current'
-    - 'ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py > "/var/log/bxi_log/$(date +%Y-%m-%d)/control/rl_controller_$(date +%H-%M-%S)_elf.log" 2>&1 &'
+    service: /rl/runtime/set_active
+    type: set_bool
+    value: true
+    timeout_ms: 30000
   stop:
-    # 仅停止 RL 控制器，保持常驻硬件/IMU/BMS/语音服务运行。
-    - 'bash "$(ros2 pkg prefix remote_controller)/share/remote_controller/scripts/stop_robot.sh"'
-
-#互斥定义，只能acquire一次，但是可以release多次
-system_mutexes:
-  robot_process:
-    acquire: start
-    release: stop
+    service: /rl/runtime/set_active
+    type: set_bool
+    value: false
+    timeout_ms: 25000
 
 #重置摇杆的滤波器
 system_reset_motion_after:

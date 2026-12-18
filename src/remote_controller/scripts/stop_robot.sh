@@ -1,12 +1,27 @@
 #!/usr/bin/env bash
-# Stop only the RL controller processes. Resident systemd services
-# (hardware_elf3, bxi_imu, bxi_bms, bxi-voice) stay running continuously.
+# Stop only the RL controller worker processes. Resident systemd services
+# (hardware_elf3, bxi_imu, bxi_bms, bxi-voice, bxi-rl-controller) stay running continuously.
 set -u
 
-control_pattern='[r]os2 launch bxi_example_py_elf3 |[b]xi_example_py_elf3_demo|[b]xi_example_py_elf3_mjlab'
+control_pattern='[b]xi_example_py_elf3_demo|[b]xi_example_py_elf3_mjlab'
 
 log_info() { printf '%s [INFO] [Sys] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$*"; }
 log_error() { printf '%s [ERROR] [Sys] %s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$*" >&2; }
+
+if [ "${BXI_STOP_SKIP_SERVICE:-0}" != "1" ] && command -v ros2 >/dev/null 2>&1; then
+  log_info "尝试通过常驻 RL 服务优雅停止 service=/rl/runtime/set_active"
+  if result="$(timeout 25s ros2 service call /rl/runtime/set_active std_srvs/srv/SetBool "{data: false}")"; then
+    if [[ "$result" != *"SetBool_Response(success=True,"* ]]; then
+      log_error '管理器未确认停机成功'
+      exit 1
+    fi
+    pgrep -f "$control_pattern" >/dev/null
+    if [[ $? == 1 ]]; then
+      log_info 'RL 控制器已通过常驻服务优雅停止，常驻服务保持运行'
+      exit 0
+    fi
+  fi
+fi
 
 wait_group() {
   local pattern="$1" attempts="$2" i status

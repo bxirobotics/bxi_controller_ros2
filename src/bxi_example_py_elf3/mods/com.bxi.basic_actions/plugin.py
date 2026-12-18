@@ -3,7 +3,7 @@ from bxi_example_py_elf3.policies import (
     DanceMotionPolicyGravityIsaaclabV3,
     NormalMotionPolicyMjlab,
 )
-from bxi_example_py_elf3.framework.mod_api import (
+from bxi_rl_framework.mod_api import (
     ModDefinition,
     ModLoadContext,
     ResourceKey,

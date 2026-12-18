@@ -12,6 +12,7 @@
   <depend>rclcpp</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>communication</depend>
   <depend>yaml-cpp</depend>
   <exec_depend>ament_index_python</exec_depend>

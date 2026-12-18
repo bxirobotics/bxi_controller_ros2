@@ -9,15 +9,16 @@ from communication.srv import RobotReset, SimulationReset
 from numpy.typing import NDArray
 from numpy import float32
 
-from bxi_example_py_elf3.framework.joints import JointLayout
-from bxi_example_py_elf3.framework.mod_api import MotorFrame
+from bxi_rl_framework.joints import JointLayout
+from bxi_rl_framework.mod_api import MotorFrame
 from .model import ROBOT_NAME
 
 
 def make_owner_id(node_name: str) -> str:
     """Build a cross-host unique ownership identifier for exclusive hardware reset."""
     host = socket.gethostname().strip() or "unknown"
-    return f"{host}:{node_name}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
+    unique_id = os.environ.get("BXI_RL_WORKER_ID") or uuid.uuid4().hex
+    return f"{host}:{node_name}:{os.getpid()}:{unique_id}"
 
 
 def _field_bytes(values: NDArray[float32]) -> memoryview | bytes:

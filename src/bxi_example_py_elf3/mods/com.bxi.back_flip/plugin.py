@@ -1,5 +1,5 @@
 from bxi_example_py_elf3.policies import DanceMotionPolicyGravityIsaaclab
-from bxi_example_py_elf3.framework.mod_api import (
+from bxi_rl_framework.mod_api import (
     ModDefinition,
     ModLoadContext,
     ResourceKey,

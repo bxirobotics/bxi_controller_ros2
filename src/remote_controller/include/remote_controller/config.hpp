@@ -170,10 +170,11 @@ struct InputSelectionConfig {
     int promote_stable_ms = 500;
 };
 
-struct SystemMutexConfig {
-    std::string name;
-    std::string acquire;
-    std::string release;
+struct SystemServiceActionConfig {
+    std::string service;
+    std::string type = "set_bool";
+    bool value = false;
+    int timeout_ms = 30000;
 };
 
 struct RemoteConfig {
@@ -189,8 +190,7 @@ struct RemoteConfig {
     std::vector<AnalogOutputConfig> analog_outputs;
     std::vector<Binding> bindings;
     KeyboardConfig keyboard;
-    std::map<std::string, std::vector<std::string>> system_commands;
-    std::vector<SystemMutexConfig> system_mutexes;
+    std::map<std::string, SystemServiceActionConfig> system_services;
     std::set<std::string> reset_motion_after_system;
     std::vector<ConfigDiagnostic> diagnostics;
 };

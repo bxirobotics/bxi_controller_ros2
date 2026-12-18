@@ -3,16 +3,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 import numpy as np
 
-from bxi_example_py_elf3.framework.mod_api import RobotControlState
+from bxi_rl_framework.mod_api import RobotControlState
 from bxi_example_py_elf3.policies.joints import ELF3_POLICY_JOINTS
-from bxi_example_py_elf3.framework.mod_api.transition import (
+from bxi_rl_framework.mod_api.transition import (
     EntryFrameProvider,
     MotorFrame,
     RunningFrameProvider,
 )
 
 if TYPE_CHECKING:
-    from bxi_example_py_elf3.framework.mod_api import RobotControlContext
+    from bxi_rl_framework.mod_api import RobotControlContext
 
 
 class InitialPosState(RobotControlState, EntryFrameProvider, RunningFrameProvider):

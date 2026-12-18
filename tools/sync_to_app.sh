@@ -15,5 +15,7 @@ colcon build --merge-install --install-base "$staging_dir" --cmake-args \
     -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     -Wall -Wextra -Wpedantic
 
+bash script/stage_runtime.sh "$staging_dir"
+
 sudo rm -rf -- "$target_dir"
 sudo mv -- "$staging_dir" "$target_dir"

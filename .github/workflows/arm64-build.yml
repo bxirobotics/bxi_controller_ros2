@@ -103,7 +103,10 @@ jobs:
 
       - name: Stage Runtime Dependency Installer
         run: |
-          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
+          for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
+            bash -n "$script"
+          done
+          bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
           install -m 0755 deploy_environment.sh \
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \

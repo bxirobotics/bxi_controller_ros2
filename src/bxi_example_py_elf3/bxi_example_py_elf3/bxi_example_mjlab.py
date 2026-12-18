@@ -22,18 +22,18 @@ from bxi_example_py_elf3.elf3.model import (
 )
 from bxi_example_py_elf3.elf3.ros_messages import (
     make_owner_id,
-    robot_reset_request,
     simulation_reset_request,
 )
-from bxi_example_py_elf3.framework.joints import (
+from bxi_example_py_elf3.elf3.worker import init_worker, release_hardware, reset_hardware, spin_worker
+from bxi_rl_framework.joints import (
     CompiledCommandBinding,
     CompiledJointMap,
     JointLayout,
     JointParameterSet,
     JointStateBuffer,
 )
-from bxi_example_py_elf3.framework.mod_api import MotorFrame
-from bxi_example_py_elf3.framework.runtime.native_engine import (
+from bxi_rl_framework.mod_api import MotorFrame
+from bxi_rl_framework.runtime.native_engine import (
     create_normal_kernel,
     resolve_native_model,
 )
@@ -62,8 +62,9 @@ def quaternion_to_euler_array(quat):
 
 
 class BxiExample(Node):
-    def __init__(self):
+    def __init__(self, cancel_event: Event):
         super().__init__("bxi_example_py")
+        self._startup_cancel_event = cancel_event
 
         self.declare_parameter("/topic_prefix", "default_value")
         self.topic_prefix = (
@@ -95,9 +96,6 @@ class BxiExample(Node):
             self.topic_prefix + "touch_sensor",
             self.touch_callback,
             qos,
-        )
-        self.rest_srv = self.create_client(
-            bxiSrv.RobotReset, self.topic_prefix + "robot_reset"
         )
         self.sim_rest_srv = self.create_client(
             bxiSrv.SimulationReset, self.topic_prefix + "sim_reset"
@@ -231,15 +229,18 @@ class BxiExample(Node):
                     self.get_logger().warning("[RL] 发送零力矩命令失败")
             except Exception as exc:
                 self.get_logger().warning(f"[RL] 发送零力矩命令失败 err={exc}")
-        self.release_hardware_lock(timeout_sec=1.5)
-        rclpy.try_shutdown()
+        self._startup_cancel_event.set()
 
     def timer_callback(self):
+        if self._startup_cancel_event.is_set():
+            return
         if self.step == 0:
-            if not self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
-                rclpy.try_shutdown()
+            result = reset_hardware(self, 1, timeout=10.0)
+            self._lock_acquired = result.success or result.outcome_unknown
+            if not result.success:
+                self._emergency_stopped = True
+                self._startup_cancel_event.set()
                 return
-            self._lock_acquired = True
             self.get_logger().info(f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}")
             self.step = 1
             self._joint_wait_started = time.monotonic()
@@ -258,7 +259,7 @@ class BxiExample(Node):
                 return
 
         finish_startup = self.step == 1 and self.loop_count >= (10.0 / self.dt)
-        if finish_startup and not self.robot_reset(2, True):
+        if finish_startup and not reset_hardware(self, 2, timeout=2.0).success:
             self._stop_control("硬件复位失败")
             return
         if self.step == 2 or finish_startup:
@@ -327,118 +328,6 @@ class BxiExample(Node):
             return
         self.loop_count += 1
 
-    def robot_reset(self, reset_step, release, *, lease_timeout_ms=0, timeout_sec=2.0):
-        req = robot_reset_request(
-            reset_step,
-            release,
-            owner_id=self.owner_id,
-            lease_timeout_ms=lease_timeout_ms,
-        )
-
-        wait_started = time.monotonic()
-        next_wait_log = 0.0
-        while not self.rest_srv.wait_for_service(timeout_sec=0.5):
-            if not rclpy.ok():
-                return False
-            now = time.monotonic()
-            if now >= next_wait_log:
-                elapsed = now - wait_started
-                if elapsed >= 10.0:
-                    self.get_logger().warning(
-                        f"[RL] 硬件复位服务长时间不可用，继续等待 "
-                        f"service={self.topic_prefix}robot_reset elapsed={elapsed:.1f}s"
-                    )
-                else:
-                    self.get_logger().info(
-                        f"[RL] 等待硬件复位服务就绪 service={self.topic_prefix}robot_reset"
-                    )
-                next_wait_log = now + 5.0
-
-        call_started = time.monotonic()
-        done = Event()
-        future = self.rest_srv.call_async(req)
-        future.add_done_callback(lambda _f: done.set())
-        if not done.wait(timeout=timeout_sec):
-            dur_ms = (time.monotonic() - call_started) * 1000.0
-            self.get_logger().error(
-                f"[RL] 硬件复位请求超时 step={reset_step} owner={self.owner_id} "
-                f"timeout={timeout_sec:.1f}s dur_ms={dur_ms:.0f}"
-            )
-            return False
-        dur_ms = (time.monotonic() - call_started) * 1000.0
-        try:
-            response = future.result()
-        except Exception as exc:
-            self.get_logger().error(
-                f"[RL] 硬件复位调用失败 step={reset_step} owner={self.owner_id} "
-                f"dur_ms={dur_ms:.0f} err={exc}"
-            )
-            return False
-        if response is None or not response.is_success:
-            active = getattr(response, "active_owner_id", "") if response else ""
-            msg = getattr(response, "message", "") if response else "empty response"
-            error_code = getattr(response, "error_code", -1) if response else -1
-            if "\n" in msg:
-                self.get_logger().error(
-                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
-                    f"owner={self.owner_id} active_owner={active!r} dur_ms={dur_ms:.0f}\n{msg}"
-                )
-            else:
-                self.get_logger().error(
-                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
-                    f"owner={self.owner_id} active_owner={active!r} dur_ms={dur_ms:.0f} detail={msg}"
-                )
-            self._lock_acquired = False
-            return False
-
-        msg = getattr(response, "message", "")
-        if msg:
-            if "\n" in msg:
-                self.get_logger().info(
-                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f}\n{msg}"
-                )
-            else:
-                self.get_logger().info(
-                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f} detail={msg}"
-                )
-        return True
-
-    def release_hardware_lock(self, timeout_sec=3.0):
-        if not self._lock_acquired:
-            return
-        self._lock_acquired = False
-        if not self.context.ok() or not self.rest_srv.service_is_ready():
-            self.get_logger().warning(
-                f"[RL] 退出时跳过释放硬件锁，复位服务不可用 owner={self.owner_id}"
-            )
-            return
-        req = robot_reset_request(0, False, owner_id=self.owner_id)
-        started = time.monotonic()
-        done = Event()
-        try:
-            future = self.rest_srv.call_async(req)
-            future.add_done_callback(lambda _f: done.set())
-            if not done.wait(timeout=timeout_sec):
-                self.get_logger().warning(
-                    f"[RL] 退出释放硬件锁超时 owner={self.owner_id} timeout={timeout_sec:.1f}s"
-                )
-                return
-            response = future.result()
-            dur_ms = (time.monotonic() - started) * 1000.0
-            if response is not None and not response.is_success:
-                self.get_logger().warning(
-                    f"[RL] 退出释放硬件锁被拒绝 owner={self.owner_id} "
-                    f"code={getattr(response, 'error_code', -1)} dur_ms={dur_ms:.0f}"
-                )
-                return
-            self.get_logger().info(
-                f"[RL] 退出已释放硬件锁 owner={self.owner_id} dur_ms={dur_ms:.0f}"
-            )
-        except Exception as exc:
-            self.get_logger().warning(
-                f"[RL] 退出时释放硬件锁失败 owner={self.owner_id} err={exc}"
-            )
-
     def sim_robot_reset(self):
         req = simulation_reset_request(ELF3_BODY_JOINTS)
 
@@ -504,23 +393,21 @@ class BxiExample(Node):
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = BxiExample()
-
+    cancel = init_worker(args)
+    node = BxiExample(cancel)
     executor = MultiThreadedExecutor(num_threads=2)
     executor.add_node(node)
-
-    emergency_stopped = False
     try:
-        executor.spin()
+        spin_worker(node, executor, cancel)
     finally:
-        emergency_stopped = bool(getattr(node, "_emergency_stopped", False))
-        node.release_hardware_lock()
+        cancel.set()
+        node.timer.cancel()
         executor.shutdown()
+        emergency_stopped = node._emergency_stopped
+        if node._lock_acquired and not release_hardware(node):
+            emergency_stopped = True
         node.destroy_node()
-
-    if rclpy.ok():
-        rclpy.shutdown()
+        rclpy.try_shutdown()
     if emergency_stopped:
         sys.exit(1)
 

@@ -16,16 +16,29 @@ class CrsfFrameParser {
 public:
     static constexpr std::uint8_t kSyncByte = 0xC8;
     static constexpr std::uint8_t kReceiverAddress = 0xEE;
+    static constexpr std::uint8_t kLinkStatisticsFrameType = 0x14;
     static constexpr std::uint8_t kRcChannelsPackedFrameType = 0x16;
     static constexpr std::size_t kChannelCount = 16;
+    static constexpr std::size_t kLinkStatisticsPayloadSize = 10;
     static constexpr std::size_t kRcChannelsPayloadSize = 22;
     static constexpr std::size_t kMaxFrameLength = 64;
 
+    struct LinkStatistics {
+        std::uint8_t uplink_rssi_1 = 0;
+        std::uint8_t uplink_rssi_2 = 0;
+        std::uint8_t uplink_link_quality = 0;
+        std::int8_t uplink_snr = 0;
+    };
+
     using Channels = std::array<std::uint16_t, kChannelCount>;
     using ChannelsHandler = std::function<void(const Channels &)>;
+    using LinkStatisticsHandler = std::function<void(const LinkStatistics &)>;
 
-    explicit CrsfFrameParser(ChannelsHandler channels_handler = ChannelsHandler())
-        : channels_handler_(std::move(channels_handler))
+    explicit CrsfFrameParser(
+        ChannelsHandler channels_handler = ChannelsHandler(),
+        LinkStatisticsHandler link_stats_handler = LinkStatisticsHandler())
+        : channels_handler_(std::move(channels_handler)),
+          link_stats_handler_(std::move(link_stats_handler))
     {
     }
 
@@ -92,6 +105,7 @@ public:
 private:
     std::vector<std::uint8_t> buffer_;
     ChannelsHandler channels_handler_;
+    LinkStatisticsHandler link_stats_handler_;
 
     static bool is_frame_address(std::uint8_t value)
     {
@@ -148,6 +162,15 @@ private:
                 if (decode_rc_channels(payload, payload_size, channels)) {
                     channels_handler_(channels);
                 }
+            } else if (frame_type == kLinkStatisticsFrameType &&
+                       link_stats_handler_ &&
+                       payload_size >= kLinkStatisticsPayloadSize) {
+                LinkStatistics stats{};
+                stats.uplink_rssi_1 = payload[0];
+                stats.uplink_rssi_2 = payload[1];
+                stats.uplink_link_quality = payload[2];
+                stats.uplink_snr = static_cast<std::int8_t>(payload[3]);
+                link_stats_handler_(stats);
             }
             buffer_.erase(buffer_.begin(), buffer_.begin() + total_size);
         }

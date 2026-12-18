@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from bxi_example_py_elf3.policies import HumanoidGaitPolicyLiteIsaaclab
 from bxi_example_py_elf3.policies.joints import ELF3_POLICY_JOINTS
-from bxi_example_py_elf3.framework.mod_api import (
+from bxi_rl_framework.mod_api import (
     EntryFrameProvider,
     JointCommandComposer,
     JointCommandLayer,
@@ -19,7 +19,7 @@ from bxi_example_py_elf3.framework.mod_api import (
 )
 
 if TYPE_CHECKING:
-    from bxi_example_py_elf3.framework.mod_api import RobotControlContext
+    from bxi_rl_framework.mod_api import RobotControlContext
 
 
 HELLO_WAVE_JOINTS = JointLayout(

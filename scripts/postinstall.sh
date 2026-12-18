@@ -17,6 +17,14 @@ else
     bash "${ROOT}/deploy_environment.sh" --python /usr/bin/python3
 fi
 
+unit=bxi-rl-controller.service
+test -x "${ROOT}/lib/bxi_rl_framework/bxi_rl_manager"
+test -x "${ROOT}/script/bxi_rl_controller_start.sh"
+install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
+systemctl daemon-reload
+systemctl enable "$unit"
+systemctl is-enabled --quiet "$unit"
+
 sync
 if [ -r "${ROOT}/.version" ]; then
     install -d -m 0755 "$(dirname "${STAMP}")"

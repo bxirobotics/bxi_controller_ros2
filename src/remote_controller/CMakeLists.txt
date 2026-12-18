@@ -19,6 +19,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(communication REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
@@ -44,7 +45,7 @@ add_executable(${PROJECT_NAME}
   src/main.cpp
 )
 target_include_directories(${PROJECT_NAME} PRIVATE include)
-ament_target_dependencies(${PROJECT_NAME} rclcpp communication)
+ament_target_dependencies(${PROJECT_NAME} rclcpp std_srvs communication)
 target_link_libraries(${PROJECT_NAME} ${PROJECT_NAME}_core)
 
 install(TARGETS ${PROJECT_NAME}_core ${PROJECT_NAME}

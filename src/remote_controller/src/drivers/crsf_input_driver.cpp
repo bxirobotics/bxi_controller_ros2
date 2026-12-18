@@ -208,12 +208,20 @@ public:
           baud_rate_(option_int(config_, "baud_rate", kDefaultBaudRate, "baudrate")),
           channel_min_(option_int(config_, "channel_min", kDefaultChannelMin)),
           channel_max_(option_int(config_, "channel_max", kDefaultChannelMax)),
-          probe_parser_([this](const CrsfFrameParser::Channels &channels) {
-              handle_probe_frame(channels);
-          }),
-          active_parser_([this](const CrsfFrameParser::Channels &channels) {
-              handle_active_frame(channels);
-          })
+          probe_parser_(
+              [this](const CrsfFrameParser::Channels &channels) {
+                  handle_probe_frame(channels);
+              },
+              [this](const CrsfFrameParser::LinkStatistics &stats) {
+                  handle_link_statistics(stats);
+              }),
+          active_parser_(
+              [this](const CrsfFrameParser::Channels &channels) {
+                  handle_active_frame(channels);
+              },
+              [this](const CrsfFrameParser::LinkStatistics &stats) {
+                  handle_link_statistics(stats);
+              })
     {
         if (config_.device.empty()) {
             throw std::runtime_error("CRSF input '" + config_.name + "' has no device path");
@@ -346,6 +354,7 @@ private:
     std::atomic<bool> probe_open_{false};
     std::atomic<bool> ready_{false};
     std::atomic<std::int64_t> last_valid_frame_ns_{0};
+    std::atomic<bool> link_lost_by_stats_{false};
     std::array<double, CrsfFrameParser::kChannelCount> debug_channels_{};
     XboxElrsState debug_xbox_state_{};
     bool has_debug_channels_ = false;
@@ -617,8 +626,31 @@ private:
         return std::max(-1.0, std::min(1.0, normalized));
     }
 
+    void handle_link_statistics(const CrsfFrameParser::LinkStatistics &stats)
+    {
+        const bool lost = stats.uplink_link_quality == 0;
+        const bool prev_lost = link_lost_by_stats_.exchange(lost);
+        if (lost && !prev_lost) {
+            last_valid_frame_ns_ = 0;
+            log(
+                LogLevel::kWarn,
+                "CRSF 射频链路质量归零，屏蔽接收机 Failsafe 通道帧并等待归零站立 device=" +
+                config_.name);
+        } else if (!lost && prev_lost) {
+            log(
+                LogLevel::kInfo,
+                "CRSF 射频链路质量恢复 device=" + config_.name +
+                " lq=" + std::to_string(static_cast<unsigned int>(stats.uplink_link_quality)));
+        }
+    }
+
     void handle_active_frame(const CrsfFrameParser::Channels &channels)
     {
+        if (link_lost_by_stats_.load()) {
+            // 链路质量为 0 时接收机可能持续输出 Failsafe 通道值；丢弃不消费，
+            // 让上层触发断连安全零速保持站立，防止误触按键导致下电或零力矩摔倒。
+            return;
+        }
         record_valid_frame();
         const XboxElrsState xbox_state = decode_xbox_elrs_state(channels);
         cache_debug_channels(channels, xbox_state);
@@ -686,6 +718,9 @@ private:
 
     void handle_probe_frame(const CrsfFrameParser::Channels &channels)
     {
+        if (link_lost_by_stats_.load()) {
+            return;
+        }
         record_valid_frame();
         cache_debug_channels(channels, decode_xbox_elrs_state(channels));
     }

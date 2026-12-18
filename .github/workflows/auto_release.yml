@@ -95,7 +95,10 @@ jobs:
 
       - name: Stage Runtime Dependency Installer
         run: |
-          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
+          for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
+            bash -n "$script"
+          done
+          bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
           install -m 0755 deploy_environment.sh \
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \
@@ -231,7 +234,10 @@ jobs:
 
       - name: Stage Runtime Dependency Installer
         run: |
-          bash -n deploy_environment.sh scripts/postinstall.sh scripts/healthcheck.sh
+          for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
+            bash -n "$script"
+          done
+          bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
           install -m 0755 deploy_environment.sh \
             "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt \
@@ -321,51 +327,19 @@ jobs:
             sha256sum -c "${f}.sha256"
           done
 
-      - name: Create GitHub Release
+      - name: Create Draft GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag_name }}
           name: "Release ${{ needs.prepare.outputs.tag_name }}"
           target_commitish: ${{ github.sha }}
+          draft: true
           files: |
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz.sha256
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
           generate_release_notes: true
-
-      - name: Optional OTA 2.0 Ingest Fallback
-        continue-on-error: true
-        env:
-          BXI_OTA_INGEST_URL: ${{ secrets.BXI_OTA_INGEST_URL }}
-          BXI_OTA_INGEST_TOKEN: ${{ secrets.BXI_OTA_INGEST_TOKEN }}
-          TAG: ${{ needs.prepare.outputs.tag_name }}
-        run: |
-          if [ -z "${BXI_OTA_INGEST_URL:-}" ] || [ -z "${BXI_OTA_INGEST_TOKEN:-}" ]; then
-            echo "OTA ingest secrets not configured; relying on GitHub App Webhook."
-            exit 0
-          fi
-          ENDPOINT="${BXI_OTA_INGEST_URL%/}"
-          case "${ENDPOINT}" in
-            */api/webhooks/ota/ingest) ;;
-            *) ENDPOINT="${ENDPOINT}/api/webhooks/ota/ingest" ;;
-          esac
-          ingest_one() {
-            local plat="$1" arch="$2" file="$3"
-            local sha size url payload
-            sha="$(awk '{print $1}' "dist/${file}.sha256")"
-            size="$(stat -c%s "dist/${file}")"
-            url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${file}"
-            payload="$(python3 -c 'import json,sys; print(json.dumps({"packageName":"bxi_rl_controller_ros2_example","version":sys.argv[1],"targetModel":"elf3","platform":sys.argv[2],"arch":sys.argv[3],"url":sys.argv[4],"sha256":sys.argv[5],"sizeBytes":int(sys.argv[6]),"source":sys.argv[7]}))' \
-              "${TAG}" "${plat}" "${arch}" "${url}" "${sha}" "${size}" "github-actions:${GITHUB_REPOSITORY}")"
-            curl -fsS --retry 3 -X POST "${ENDPOINT}" \
-              -H "Content-Type: application/json" \
-              -H "X-Bxi-Ingest-Token: ${BXI_OTA_INGEST_TOKEN}" \
-              -d "${payload}"
-            echo ""
-          }
-          ingest_one "x86_64" "x86_64" "${PACKAGE_NAME}_${TAG}_x86_64.tar.gz"
-          ingest_one "rk3588" "arm64" "${PACKAGE_NAME}_${TAG}_arm64.tar.gz"
 
       - name: Prepare Legacy Download Site Archives
         id: legacy_ssh
@@ -468,3 +442,23 @@ jobs:
           target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
           strip_components: 1
           overwrite: true
+
+  ota-sign-and-ingest:
+    needs: [prepare, release]
+    uses: bxirobotics/bxi_rc_web/.github/workflows/reusable-ota-sign-ingest.yml@main
+    with:
+      tag_name: ${{ needs.prepare.outputs.tag_name }}
+      artifact_pattern: "bxi_rl_controller_ros2_example_*"
+      upload_to_release: true
+      publish_draft_release: true
+      specs_json: |
+        [
+          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"x86_64","arch":"x86_64","signModel":"elf3","allowPostinstall":true},
+          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"rk3588","arch":"arm64","signModel":"elf3","allowPostinstall":true}
+        ]
+    secrets:
+      BXI_OTA_SIGN_PRIV_KEY: ${{ secrets.BXI_OTA_SIGN_PRIV_KEY }}
+      BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
+      BXI_OTA_SIGN_KEY_ID: ${{ secrets.BXI_OTA_SIGN_KEY_ID }}
+      BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
+      BXI_WEB_REPO_TOKEN: ${{ secrets.BXI_WEB_REPO_TOKEN }}

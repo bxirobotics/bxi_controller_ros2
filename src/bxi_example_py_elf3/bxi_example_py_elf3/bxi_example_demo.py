@@ -1,4 +1,4 @@
-from bxi_example_py_elf3.framework.platform.cpu_affinity import (
+from bxi_rl_framework.platform.cpu_affinity import (
     bootstrap_process_scheduling,
     CpuAffinityPlan,
 )
@@ -8,11 +8,11 @@ _CPU_AFFINITY_PLAN = bootstrap_process_scheduling()
 import json
 import os
 from pathlib import Path
+import sys
 from threading import Event
 import time
 
 from ament_index_python.packages import get_package_share_directory
-import communication.srv as bxiSrv
 import numpy as np
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
@@ -22,16 +22,19 @@ from std_msgs.msg import String
 
 from bxi_example_py_elf3.elf3.fast_io import FastIoBridge
 from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
-from bxi_example_py_elf3.elf3.ros_messages import make_owner_id, robot_reset_request
-from bxi_example_py_elf3.framework.joints import JointLayout, JointStateBuffer
-from bxi_example_py_elf3.framework.mod_api import MotorFrame
-from bxi_example_py_elf3.framework.platform import RobotControlRuntime, RobotObservation
-from bxi_example_py_elf3.framework.platform.status import CachedGraphStatusEncoder
-from bxi_example_py_elf3.framework.runtime.state_machine import load_state_machine_config
+from bxi_example_py_elf3.elf3.parallel_power_on import ParallelPowerOnCoordinator
+from bxi_example_py_elf3.elf3.ros_messages import make_owner_id
+from bxi_example_py_elf3.elf3.worker import init_worker, release_hardware, reset_hardware, spin_worker
+from bxi_rl_framework.joints import JointLayout, JointStateBuffer
+from bxi_rl_framework.mod_api import MotorFrame
+from bxi_rl_framework.platform import RobotControlRuntime, RobotObservation
+from bxi_rl_framework.platform.status import CachedGraphStatusEncoder
+from bxi_rl_framework.runtime.resource_manager import StartupCancelledError
+from bxi_rl_framework.runtime.state_machine import load_state_machine_config
 
 
 class BxiExample(Node):
-    def __init__(self, *, cpu_affinity_plan: CpuAffinityPlan):
+    def __init__(self, *, cpu_affinity_plan: CpuAffinityPlan, cancel_event: Event | None = None):
         super().__init__("bxi_example_py")
 
         self._shutting_down = Event()
@@ -65,17 +68,71 @@ class BxiExample(Node):
         self._lock_acquired = False
         self.step = 0
         self._second_reset_at = 0.0
-        self.runtime = RobotControlRuntime(
-            self.state_machine_config,
-            built_in_mod_root=self.package_share / "mods",
-            command_defaults=ELF3_COMMAND_DEFAULTS,
-            ros_node=self,
-            platform=self,
-            cpu_affinity_plan=cpu_affinity_plan,
-            fatal_callback=self._on_control_fatal,
-        )
-        self._state_machine_info_encoder = CachedGraphStatusEncoder()
+        self._startup_cancel_event = cancel_event or Event()
+        self._startup_failed = False
+        self._startup_failure_reason = ""
+        self._parallel_power_on: ParallelPowerOnCoordinator | None = None
+        self.runtime: RobotControlRuntime | None = None
+        self.imu_diagnostics_timer = None
         self.state_machine_info_timer = None
+
+        if self.parallel_hardware_reset and self.imu_required:
+            self._parallel_power_on = ParallelPowerOnCoordinator(
+                cancel_event=self._startup_cancel_event,
+                check_imu_ready=self._check_imu_ready_for_parallel_startup,
+                power_on=lambda: reset_hardware(self, 1, timeout=10.0),
+                release_lock=lambda: release_hardware(self),
+                imu_required=self.imu_required,
+                imu_timeout_sec=self.imu_startup_timeout_sec,
+                should_abort=lambda: self._shutting_down.is_set() or not self.context.ok(),
+                log_info=lambda msg: self.get_logger().info(msg),
+                log_warn=lambda msg: self.get_logger().warning(msg),
+                log_error=lambda msg: self.get_logger().error(msg),
+            )
+            self._parallel_power_on.start()
+
+        try:
+            self._init_status_timers()
+            self.runtime = RobotControlRuntime(
+                self.state_machine_config,
+                built_in_mod_root=self.package_share / "mods",
+                command_defaults=ELF3_COMMAND_DEFAULTS,
+                ros_node=self,
+                platform=self,
+                cpu_affinity_plan=cpu_affinity_plan,
+                fatal_callback=self._on_control_fatal,
+                cancel_event=self._startup_cancel_event,
+            )
+        except StartupCancelledError as exc:
+            snap = (
+                self._parallel_power_on.snapshot()
+                if self._parallel_power_on is not None
+                else None
+            )
+            if self._parallel_power_on is not None:
+                self._parallel_power_on.abort_and_rollback(reason="startup_cancelled")
+            self._startup_failed = True
+            self._startup_failure_reason = (
+                snap.message if snap is not None and snap.message else str(exc)
+            )
+            self._shutting_down.set()
+            self.get_logger().error(
+                f"[RL] 并行启动已中止，退出控制器 reason={self._startup_failure_reason}"
+            )
+            return
+        except BaseException:
+            if self._parallel_power_on is not None:
+                self._parallel_power_on.abort_and_rollback(reason="runtime_init_failed")
+            if self._fast_io is not None:
+                try:
+                    self._fast_io.close()
+                except Exception:
+                    pass
+                self._fast_io = None
+            raise
+
+    def _init_status_timers(self):
+        self._state_machine_info_encoder = CachedGraphStatusEncoder()
         self.imu_diagnostics_timer = self.create_timer(
             30.0,
             self._report_imu_diagnostics,
@@ -119,6 +176,10 @@ class BxiExample(Node):
         )
 
         self.imu_required = self.topic_prefix.startswith("hardware/")
+        self.declare_parameter("/parallel_hardware_reset", True)
+        self.parallel_hardware_reset = bool(
+            self.get_parameter("/parallel_hardware_reset").value
+        )
         self.declare_parameter("/imu_startup_timeout_sec", 15.0)
         self.imu_startup_timeout_sec = float(
             self.get_parameter("/imu_startup_timeout_sec").value
@@ -141,24 +202,34 @@ class BxiExample(Node):
 
     def _begin_shutdown(self):
         self._shutting_down.set()
+        cancel_ev = getattr(self, "_startup_cancel_event", None)
+        if cancel_ev is not None:
+            cancel_ev.set()
         runtime = getattr(self, "runtime", None)
         if runtime is not None:
             runtime.request_stop()
 
-    def _on_control_fatal(self, _message: str):
+    def _on_control_fatal(self, message: str):
+        self._startup_failed = True
+        if message and not self._startup_failure_reason:
+            self._startup_failure_reason = message
         self._begin_shutdown()
-        rclpy.try_shutdown()
 
     def destroy_node(self):
-        if self._lock_acquired and self.context.ok():
-            self.release_hardware_lock()
         self._begin_shutdown()
+        parallel = self._parallel_power_on
+        if parallel is not None:
+            parallel.abort_and_rollback(reason="destroy_node")
         runtime = getattr(self, "runtime", None)
         if runtime is not None:
             try:
                 runtime.close()
             except Exception as exc:
                 self.get_logger().warning(f"[RL] 清理控制运行时失败 err={exc}")
+        if self._lock_acquired:
+            self._lock_acquired = not release_hardware(self)
+            if self._lock_acquired:
+                self._startup_failed = True
         fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             try:
@@ -189,9 +260,6 @@ class BxiExample(Node):
         )
         self.state_machine_info_pub = self.create_publisher(
             String, state_machine_info_topic, 10
-        )
-        self.rest_srv = self.create_client(
-            bxiSrv.RobotReset, self.topic_prefix + "robot_reset"
         )
 
     # --------------------------- Runtime 平台适配接口 --------------------------- #
@@ -237,6 +305,9 @@ class BxiExample(Node):
         """Perform the ELF3-specific two-stage reset before control starts."""
         if self._shutting_down.is_set() or not self.context.ok():
             return False
+        if self._startup_cancel_event.is_set():
+            self._on_control_fatal("startup cancelled")
+            return False
         self._sync_fast_io_startup()
         if self.imu_required and not self._imu_received:
             if self._imu_startup_started_at is None:
@@ -250,6 +321,7 @@ class BxiExample(Node):
                     f"topic={self.topic_prefix}imu_data timeout={self.imu_startup_timeout_sec:.1f}s"
                 )
                 self._imu_startup_timeout_logged = True
+                self._on_control_fatal("IMU startup timeout")
             if now >= self._next_imu_startup_warning:
                 self.get_logger().warning(
                     f"[RL] 启动前等待 IMU 数据 topic={self.topic_prefix}imu_data"
@@ -257,18 +329,44 @@ class BxiExample(Node):
                 self._next_imu_startup_warning = now + 5.0
             return False
         if self.step == 0:
-            if self.robot_reset(1, False, lease_timeout_ms=15000, timeout_sec=10.0):
-                self._lock_acquired = True
-                self.get_logger().info(
-                    f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}"
+            if self._parallel_power_on is not None:
+                status, snap = self._parallel_power_on.poll_for_startup()
+                if status == "pending":
+                    return False
+                if status == "succeeded" and snap is not None:
+                    self._lock_acquired = True
+                    self._second_reset_at = snap.completed_at + 1.0
+                    self.step = 1
+                    rem_ms = max(0.0, (self._second_reset_at - now) * 1000.0)
+                    self.get_logger().info(
+                        f"[RL] 并行硬件上电抢锁汇合成功 step=1 owner={self.owner_id} "
+                        f"dur_ms={snap.dur_ms:.0f} remaining_settle_ms={rem_ms:.0f}"
+                    )
+                    return False
+                err_msg = snap.message if snap is not None else "parallel power-on failed"
+                err_code = snap.error_code if snap is not None else -1
+                active_owner = snap.active_owner if snap is not None else ""
+                summary = err_msg.splitlines()[0] if err_msg else "parallel power-on failed"
+                self._lock_acquired = False
+                self._on_control_fatal(
+                    f"robot reset step 1 rejected "
+                    f"(code={err_code}, active_owner={active_owner!r}): {summary}"
                 )
-                self._second_reset_at = now + 1.0
-                self.step = 1
+                return False
+            result = reset_hardware(self, 1, timeout=10.0)
+            self._lock_acquired = result.success or result.outcome_unknown
+            if not result.success:
+                self._on_control_fatal(result.message)
+                return False
+            self._second_reset_at = time.monotonic() + 1.0
+            self.step = 1
             return False
         if self.step == 1:
             if now < self._second_reset_at:
                 return False
-            if not self.robot_reset(2, True):
+            result = reset_hardware(self, 2, timeout=2.0)
+            if not result.success:
+                self._on_control_fatal(result.message)
                 return False
             self.get_logger().info(
                 f"[RL] 硬件复位完成 step=2 owner={self.owner_id}"
@@ -431,152 +529,35 @@ class BxiExample(Node):
         msg.data = encoder.encode(info)
         self.state_machine_info_pub.publish(msg)
 
-    def robot_reset(
-        self,
-        reset_step,
-        release,
-        *,
-        lease_timeout_ms: int = 0,
-        timeout_sec: float = 2.0,
-        abort_on_reject: bool = True,
-    ):
-        req = robot_reset_request(
-            reset_step,
-            release,
-            owner_id=self.owner_id,
-            lease_timeout_ms=lease_timeout_ms,
-        )
-
-        wait_started = time.monotonic()
-        next_wait_log = 0.0
-        while not self.rest_srv.wait_for_service(timeout_sec=0.2):
-            if self._shutting_down.is_set() or not rclpy.ok():
-                return False
-            now = time.monotonic()
-            if now >= next_wait_log:
-                elapsed = now - wait_started
-                if elapsed >= 10.0:
-                    self.get_logger().warning(
-                        f"[RL] 硬件复位服务长时间不可用，继续等待 "
-                        f"service={self.topic_prefix}robot_reset elapsed={elapsed:.1f}s"
-                    )
-                else:
-                    self.get_logger().info(
-                        f"[RL] 等待硬件复位服务就绪 service={self.topic_prefix}robot_reset"
-                    )
-                next_wait_log = now + 5.0
-
-        call_started = time.monotonic()
-        done = Event()
-        future = self.rest_srv.call_async(req)
-        future.add_done_callback(lambda _f: done.set())
-        if not done.wait(timeout=timeout_sec):
-            dur_ms = (time.monotonic() - call_started) * 1000.0
-            self.get_logger().error(
-                f"[RL] 硬件复位请求超时 step={reset_step} owner={self.owner_id} "
-                f"timeout={timeout_sec:.1f}s dur_ms={dur_ms:.0f}"
-            )
-            return False
-
-        dur_ms = (time.monotonic() - call_started) * 1000.0
-        try:
-            response = future.result()
-        except Exception as exc:
-            self.get_logger().error(
-                f"[RL] 硬件复位调用失败 step={reset_step} owner={self.owner_id} "
-                f"dur_ms={dur_ms:.0f} err={exc}"
-            )
-            return False
-
-        if response is None or not response.is_success:
-            active_owner = getattr(response, "active_owner_id", "") if response else ""
-            message = getattr(response, "message", "") if response else "empty response"
-            error_code = getattr(response, "error_code", -1) if response else -1
-            summary = message.splitlines()[0] if message else "empty response"
-            if "\n" in message:
-                self.get_logger().error(
-                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
-                    f"owner={self.owner_id} active_owner={active_owner!r} dur_ms={dur_ms:.0f}\n{message}"
-                )
-            else:
-                self.get_logger().error(
-                    f"[RL] 硬件复位被拒绝 step={reset_step} code={error_code} "
-                    f"owner={self.owner_id} active_owner={active_owner!r} dur_ms={dur_ms:.0f} detail={message}"
-                )
-            if abort_on_reject:
-                self._lock_acquired = False
-                self._on_control_fatal(
-                    f"robot reset step {reset_step} rejected "
-                    f"(code={error_code}, active_owner={active_owner!r}): {summary}"
-                )
-            return False
-
-        message = getattr(response, "message", "")
-        if message:
-            if "\n" in message:
-                self.get_logger().info(
-                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f}\n{message}"
-                )
-            else:
-                self.get_logger().info(
-                    f"[RL] 硬件复位响应 step={reset_step} owner={self.owner_id} dur_ms={dur_ms:.0f} detail={message}"
-                )
-        return True
-
-    def release_hardware_lock(self, timeout_sec: float = 3.0) -> None:
-        if not self._lock_acquired:
-            return
-        self._lock_acquired = False
-        if not self.context.ok() or not self.rest_srv.service_is_ready():
-            self.get_logger().warning(
-                f"[RL] 退出时跳过释放硬件锁，复位服务不可用 owner={self.owner_id}"
-            )
-            return
-        req = robot_reset_request(0, False, owner_id=self.owner_id)
-        started = time.monotonic()
-        done = Event()
-        try:
-            future = self.rest_srv.call_async(req)
-            future.add_done_callback(lambda _f: done.set())
-            if not done.wait(timeout=timeout_sec):
-                self.get_logger().warning(
-                    f"[RL] 退出释放硬件锁超时 owner={self.owner_id} timeout={timeout_sec:.1f}s"
-                )
-                return
-            response = future.result()
-            dur_ms = (time.monotonic() - started) * 1000.0
-            if response is not None and not response.is_success:
-                self.get_logger().warning(
-                    f"[RL] 退出释放硬件锁被拒绝 owner={self.owner_id} "
-                    f"code={getattr(response, 'error_code', -1)} dur_ms={dur_ms:.0f}"
-                )
-                return
-            self.get_logger().info(
-                f"[RL] 退出已释放硬件锁 owner={self.owner_id} dur_ms={dur_ms:.0f}"
-            )
-        except Exception as exc:
-            self.get_logger().warning(f"[RL] 退出时释放硬件锁失败 owner={self.owner_id} err={exc}")
+    def _check_imu_ready_for_parallel_startup(self) -> bool:
+        self._sync_fast_io_startup()
+        return self._imu_received
 
 
 def main(args=None):
-    rclpy.init(args=args)
-    node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN)
-
+    cancel = init_worker(args)
+    node = None
     executor = MultiThreadedExecutor(num_threads=2)
+    exit_code = 0
     try:
-        executor.add_node(node)
-        node.runtime.attach_executor(executor)
-        if not node._shutting_down.is_set() and node.context.ok():
+        node = BxiExample(cpu_affinity_plan=_CPU_AFFINITY_PLAN, cancel_event=cancel)
+        if node.runtime is not None and not cancel.is_set():
+            executor.add_node(node)
+            node.runtime.attach_executor(executor)
             node.runtime.start()
-            executor.spin()
+            spin_worker(node, executor, cancel)
     finally:
         try:
-            node.destroy_node()
+            if node is not None:
+                node.destroy_node()
+                if node._startup_failed:
+                    exit_code = 2
         finally:
             executor.shutdown()
+            rclpy.try_shutdown()
 
-    if rclpy.ok():
-        rclpy.shutdown()
+    if exit_code != 0:
+        sys.exit(exit_code)
 
 
 if __name__ == "__main__":

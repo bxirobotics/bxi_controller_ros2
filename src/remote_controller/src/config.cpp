@@ -858,7 +858,7 @@ void load_outputs(const YAML::Node &node, RemoteConfig &config)
     load_bindings(node["edge"], config, "edge");
 }
 
-void load_system_commands(const YAML::Node &node, RemoteConfig &config)
+void load_system_services(const YAML::Node &node, RemoteConfig &config)
 {
     if (!node) {
         return;
@@ -868,29 +868,24 @@ void load_system_commands(const YAML::Node &node, RemoteConfig &config)
     for (const auto &item : node) {
         const std::string action = item.first.as<std::string>();
         const YAML::Node action_node = item.second;
+        const std::string path = "system." + action;
+        require_map(action_node, path);
 
-        require_sequence(action_node, "system." + action);
-        config.system_commands[action] = load_string_list(action_node);
-    }
-}
-
-void load_system_mutexes(const YAML::Node &node, RemoteConfig &config)
-{
-    if (!node) {
-        return;
-    }
-    require_map(node, "system_mutexes");
-
-    for (const auto &item : node) {
-        SystemMutexConfig mutex;
-        mutex.name = item.first.as<std::string>();
-        require_map(item.second, "system_mutexes." + mutex.name);
-        mutex.acquire = get_or<std::string>(item.second, "acquire", "");
-        mutex.release = get_or<std::string>(item.second, "release", "");
-        if (mutex.name.empty() || mutex.acquire.empty() || mutex.release.empty()) {
-            throw std::runtime_error("system_mutexes." + mutex.name + " must contain acquire and release");
+        SystemServiceActionConfig svc;
+        svc.service = get_or<std::string>(action_node, "service", "");
+        svc.type = get_or<std::string>(action_node, "type", "set_bool");
+        svc.value = get_or<bool>(action_node, "value", false);
+        svc.timeout_ms = get_or<int>(action_node, "timeout_ms", 30000);
+        if (svc.service.empty()) {
+            throw std::runtime_error(path + " service action must specify non-empty 'service'");
         }
-        config.system_mutexes.push_back(mutex);
+        if (svc.type != "set_bool") {
+            throw std::runtime_error(path + " unsupported service type: " + svc.type);
+        }
+        if (svc.timeout_ms <= 0) {
+            throw std::runtime_error(path + " timeout_ms must be > 0");
+        }
+        config.system_services[action] = svc;
     }
 }
 
@@ -927,7 +922,6 @@ void warn_unknown_root_keys(const YAML::Node &root, RemoteConfig &config)
         "controls",
         "outputs",
         "system",
-        "system_mutexes",
         "system_reset_motion_after",
     };
     for (const auto &item : root) {
@@ -1208,7 +1202,7 @@ void validate_config(RemoteConfig &config)
         }
         if (starts_with(binding.output, "system.")) {
             const std::string action = binding.output.substr(std::string("system.").size());
-            if (config.system_commands.count(action) == 0) {
+            if (config.system_services.count(action) == 0) {
                 throw std::runtime_error("output references unknown system action: " + binding.output);
             }
         }
@@ -1246,16 +1240,8 @@ void validate_config(RemoteConfig &config)
         }
     }
 
-    for (const auto &mutex : config.system_mutexes) {
-        if (config.system_commands.count(mutex.acquire) == 0) {
-            throw std::runtime_error("system_mutexes." + mutex.name + ".acquire references unknown action");
-        }
-        if (config.system_commands.count(mutex.release) == 0) {
-            throw std::runtime_error("system_mutexes." + mutex.name + ".release references unknown action");
-        }
-    }
     for (const auto &action : config.reset_motion_after_system) {
-        if (config.system_commands.count(action) == 0) {
+        if (config.system_services.count(action) == 0) {
             throw std::runtime_error("system_reset_motion_after references unknown action: " + action);
         }
     }
@@ -1326,8 +1312,7 @@ RemoteConfig load_remote_config(const std::string &path)
     load_curves(root["curves"], config);
     load_controls(root["controls"], config);
     load_outputs(root["outputs"], config);
-    load_system_commands(root["system"], config);
-    load_system_mutexes(root["system_mutexes"], config);
+    load_system_services(root["system"], config);
     for (const auto &action : load_string_list(root["system_reset_motion_after"])) {
         config.reset_motion_after_system.insert(action);
     }

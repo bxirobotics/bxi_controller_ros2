@@ -1,0 +1,21 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>bxi_rl_framework</name>
+  <version>0.1.0</version>
+  <description>Robot-agnostic RL control framework, Mod API 4.0, state-machine inspector, and resident lifecycle manager</description>
+  <maintainer email="bxi@bxirobotics.com">BXI Team</maintainer>
+  <license>BSD-3-Clause</license>
+
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>std_srvs</exec_depend>
+  <exec_depend>communication</exec_depend>
+  <exec_depend>bxi_fast_io</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-yaml</exec_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

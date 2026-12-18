@@ -7,13 +7,13 @@ import numpy as np
 
 from .joints import ELF3_ISAAC_PARAMETERS, ELF3_POLICY_JOINTS
 
-from bxi_example_py_elf3.framework.inference.api import InferenceFrame, PolicyOutput
-from bxi_example_py_elf3.framework.inference.contract import PolicyJointContract
-from bxi_example_py_elf3.framework.inference.model import ModelSpec
-from bxi_example_py_elf3.framework.inference.policy import JointPolicy
-from bxi_example_py_elf3.framework.inference.runtime import InferenceRuntime
-from bxi_example_py_elf3.framework.joints import JointParameterSet
-from bxi_example_py_elf3.framework.runtime.native_engine import (
+from bxi_rl_framework.inference.api import InferenceFrame, PolicyOutput
+from bxi_rl_framework.inference.contract import PolicyJointContract
+from bxi_rl_framework.inference.model import ModelSpec
+from bxi_rl_framework.inference.policy import JointPolicy
+from bxi_rl_framework.inference.runtime import InferenceRuntime
+from bxi_rl_framework.joints import JointParameterSet
+from bxi_rl_framework.runtime.native_engine import (
     create_motion_kernel,
     resolve_native_model,
 )
