@@ -56,7 +56,7 @@ if [[ "$mode" != start ]]; then
 fi
 [[ "$mode" != prepare ]] || exit 0
 root=/opt/bxi/bxi_rl_controller_ros2_example
-test -x "$root/lib/bxi_example_py_elf3/bxi_rl_manager"
+test -x "$root/lib/bxi_rl_framework/bxi_rl_manager"
 test -x "$root/script/bxi_rl_controller_start.sh"
 test -x "$root/script/ros_elf_launch_start.sh"
 sudo systemctl daemon-reload

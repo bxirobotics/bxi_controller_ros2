@@ -18,12 +18,27 @@ else
 fi
 
 unit=bxi-rl-controller.service
+launch_unit=ros_elf_launch.service
 test -x "${ROOT}/lib/bxi_rl_framework/bxi_rl_manager"
 test -x "${ROOT}/script/bxi_rl_controller_start.sh"
-install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
-systemctl daemon-reload
-systemctl enable "$unit"
-systemctl is-enabled --quiet "$unit"
+test -x "${ROOT}/script/ros_elf_launch_start.sh"
+if command -v systemctl >/dev/null 2>&1; then
+    launch_should_enable=0
+    if [ -f "${ROOT}/script/$launch_unit" ]; then
+        if [ ! -e "/etc/systemd/system/$launch_unit" ] || systemctl is-enabled --quiet "$launch_unit" 2>/dev/null; then
+            launch_should_enable=1
+        fi
+        install -m 0644 "${ROOT}/script/$launch_unit" "/etc/systemd/system/$launch_unit"
+    fi
+    install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
+    systemctl daemon-reload
+    systemctl enable "$unit"
+    systemctl is-enabled --quiet "$unit"
+    if [ "${launch_should_enable}" -eq 1 ]; then
+        systemctl enable "$launch_unit"
+        systemctl is-enabled --quiet "$launch_unit"
+    fi
+fi
 
 sync
 if [ -r "${ROOT}/.version" ]; then

@@ -5,3 +5,4 @@
 - **硬件锁客户端**：启动生成唯一 `owner_id` 透传给 `/hardware/robot_reset` 与 `ActuatorCmds`；`reset_step=1` 超时 ≥10s；遇 `ERROR_LOCKED_BY_OTHER` 立即安全退出、严禁强抢；退出时发 `reset_step=0` 释锁。
 - **实时与视觉约束**：复用 `ros_node._fast_io`（C++ 零 GIL），严禁在 Python 中重复订阅 1 kHz/500 Hz 话题；`com.bxi.normal_depth` 仅在视觉行走态按需订阅压缩深度，切出立即退订。
 - **日志契约**：前缀 `[RL]`（IMU/BMS `[HW]`、脚本 `[Sys]`），高频异常 5s 单调时钟节流；保留 `ScopedLoggers` 名称映射与 `SubprocessLogRouter` 协议前缀。
+- **未发版零兼容原则**：新架构/新版本在用户明确告知“已正式发布”之前，严禁编写任何向后兼容、旧格式迁移、双轨回退或开发期过渡代码，架构演进一律一步到位并直接删除旧代码。

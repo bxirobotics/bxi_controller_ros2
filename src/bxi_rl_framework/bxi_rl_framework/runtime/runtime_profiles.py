@@ -142,17 +142,6 @@ def resolve_runtime_profile(
     """
 
     if profile_name is None:
-        python_paths = vendor_python_paths(mod_root)
-        library_paths = vendor_library_paths(mod_root)
-        if python_paths or library_paths:
-            return RuntimeSelection(
-                ResolvedRuntime(
-                    name="legacy-vendor",
-                    mode="vendor",
-                    python_paths=python_paths,
-                    library_paths=library_paths,
-                )
-            )
         return RuntimeSelection(ResolvedRuntime(name="host", mode="host"))
 
     profile = profiles.get(profile_name)
