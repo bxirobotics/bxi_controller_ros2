@@ -58,6 +58,13 @@ events:
     value: 8
 
 speed_profiles:
+  # 仅 normal（dwaq_10w.onnx）使用：后退限制在 0.6 m/s
+  normal_walk:
+    vx_scale: 1.0
+    vx_min: -0.6
+    vx_max: 1.0
+    vy_scale: 0.5
+    yaw_scale: 1.5
   normal:
     vx_scale: 1.0
     vx_min: -1.0
@@ -84,7 +91,7 @@ states:
       priority: 1000
       group: Base
       icon: directions_walk
-    speed_profile: normal
+    speed_profile: normal_walk
   zero_torque:
     manifest:
       label: 零力矩

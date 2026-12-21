@@ -1,7 +1,9 @@
-# 基础动作 Mod 的 RB+X 走路与省力站立
+# 基础动作 Mod 的 RB+X 走路
 
-RB+X 通过 `btn_1=1` 进入 `normal`。该状态读取现有手柄速度，切到导航控制时读取 `/cmd_vel`。前进、横移或转向指令任一非零时使用 `assets/amp_terrain.onnx`，三个分量连续为零 0.3 秒后使用 `assets/dwaq.onnx`。
+RB+X 通过 `btn_1=1` 进入 `normal`。行走和原地站立都使用 `assets/dwaq_10w.onnx`，松开摇杆后不再切换到单独的站立模型。该状态读取现有手柄速度，切到导航控制时读取 `/cmd_vel`。
 
-两个模型在启动时加载。每次切换都在 `normal` 内，以最近下发的关节位置为起点，在 0.3 秒内平滑过渡到新模型实时目标。每周期持续输出 MIT 控制帧，KP/KD 沿用 normal，目标速度和前馈力矩均为零。省力模型预热或推理异常时回到走路模型。
+前进上限 1.0 m/s，后退上限 0.6 m/s，手柄（`mod.yaml` 的 `normal_walk`）与 `/cmd_vel`（`normal_state.py`）限制一致。
 
-两个模型复用 normal 的 29 轴关节映射、PD 参数和 `action_scale`。`dwaq.onnx` 使用独立的默认姿态，双侧髋 y / 膝 y / 踝 y 为 −0.15 / 0.30 / −0.15 rad，双肘 y 为 1.28 rad。该姿态同时用于计算观测中的关节位置偏差和解码模型输出的关节目标。31 轴布局的两个头部关节继续使用平台默认目标。ONNX 模型随 Mod 一起安装，运行时按现有推理后端选择规则加载。
+模型使用 `ELF3_ISAAC_PARAMETERS` 的 29 轴关节映射、PD 参数、`action_scale` 和默认姿态，双侧髋 y / 膝 y / 踝 y 为 −0.3 / 0.6 / −0.3 rad，双肘 y 为 0.6 rad。31 轴布局的两个头部关节继续使用平台默认目标。
+
+`assets/amp_terrain.onnx`（原行走模型）和 `assets/dwaq.onnx`（原省力站立模型）保留备用，当前没有状态加载它们。

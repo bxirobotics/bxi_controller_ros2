@@ -1,13 +1,8 @@
-import numpy as np
-
 from bxi_example_py_elf3.policies import (
-    ELF3_ISAAC_JOINTS,
-    ELF3_POLICY_JOINTS,
     HumanoidGaitPolicyLiteIsaaclab,
     DanceMotionPolicyGravityIsaaclabV3,
     NormalMotionPolicyMjlab,
 )
-from bxi_example_py_elf3.framework.joints import CompiledJointMap
 from bxi_example_py_elf3.framework.mod_api import (
     ModDefinition,
     ModLoadContext,
@@ -31,9 +26,6 @@ from .zero_torque_state import ZeroTorqueState
 
 NORMAL_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
     "com.bxi.basic_actions/normal_policy"
-)
-STANDING_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
-    "com.bxi.basic_actions/standing_policy"
 )
 WITHOUT_ARM_POLICY = ResourceKey[HumanoidGaitPolicyLiteIsaaclab](
     "com.bxi.basic_actions/without_arm_policy"
@@ -63,28 +55,7 @@ def _load_normal_policy(
     context: ResourceLoadContext,
 ) -> HumanoidGaitPolicyLiteIsaaclab:
     return HumanoidGaitPolicyLiteIsaaclab(
-        str(context.asset("assets/amp_terrain.onnx"))
-    )
-
-
-def _load_standing_policy(
-    context: ResourceLoadContext,
-) -> HumanoidGaitPolicyLiteIsaaclab:
-    # The supplied reference is in ELF3 body order, while AMP runs in Isaac order.
-    body_position = np.array(
-        [
-            0.0, 0.0, 0.0,                         # waist
-            -0.15, 0.0, 0.0, 0.3, -0.15, 0.0,      # left leg
-            -0.15, 0.0, 0.0, 0.3, -0.15, 0.0,      # right leg
-            0.2, 0.2, 0.0, 1.28, 0.0, 0.0, 0.0,    # left arm
-            0.2, -0.2, 0.0, 1.28, 0.0, 0.0, 0.0,   # right arm
-        ],
-        dtype=np.float32,
-    )
-    body_to_isaac = CompiledJointMap.compile(ELF3_POLICY_JOINTS, ELF3_ISAAC_JOINTS)
-    return HumanoidGaitPolicyLiteIsaaclab(
-        str(context.asset("assets/dwaq.onnx")),
-        default_position=body_position[body_to_isaac.indices],
+        str(context.asset("assets/dwaq_10w.onnx"))
     )
 
 
@@ -159,7 +130,6 @@ def _load_applause_clip(context: ResourceLoadContext) -> PlaybackClip:
 
 def create_mod(context: ModLoadContext) -> ModDefinition:
     context.register_resource(NORMAL_POLICY, _load_normal_policy)
-    context.register_resource(STANDING_POLICY, _load_standing_policy)
     context.register_resource(
         WITHOUT_ARM_POLICY, _load_without_arm_policy, policy="on_demand"
     )
@@ -180,7 +150,6 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
     context.register_resource(APPLAUSE_CLIP, _load_applause_clip, policy="on_demand")
 
     normal_policy = context.resource(NORMAL_POLICY)
-    standing_policy = context.resource(STANDING_POLICY)
     without_arm_policy = context.resource(WITHOUT_ARM_POLICY)
     amp_run_policy = context.resource(AMP_RUN_POLICY)
     normal_run_policy = context.resource(NORMAL_RUN_POLICY)
@@ -193,7 +162,7 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
     return ModDefinition(
         state_factories={
             "normal": lambda state: NormalState(
-                state.name, state.state_id, normal_policy, standing_policy
+                state.name, state.state_id, normal_policy
             ),
             "zero_torque": lambda state: ZeroTorqueState(
                 state.name, state.state_id
