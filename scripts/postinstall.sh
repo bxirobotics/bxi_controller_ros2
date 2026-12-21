@@ -3,23 +3,28 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-STAMP="/var/lib/bxi_ota/bxi_rl_controller_ros2_example.postinstall.version"
-PENDING_MARKER="/var/lib/bxi_ota/postinstall.pending.bxi_rl_controller_ros2_example"
-LOCK_TIMEOUT_SEC="${BXI_APT_LOCK_TIMEOUT_SEC:-600}"
-APT_OPTS=(
-    -o "DPkg::Lock::Timeout=${LOCK_TIMEOUT_SEC}"
-    -o "Acquire::Retries=3"
-    -o "Acquire::http::Timeout=30"
-    -o "Acquire::https::Timeout=30"
-    -o "Acquire::Languages=none"
-    -o "Acquire::ForceIPv4=true"
-)
 
-package_is_installed() {
-    [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = "installed" ]
-}
+for _h in "${BXI_OTA_HOOK_LIB:-}" /usr/lib/bxi/ota_hook.sh /opt/bxi/bxi_rc_ros2/scripts/ota_hook.sh; do
+    [ -n "$_h" ] && [ -r "$_h" ] && { . "$_h"; break; }
+done
+if ! command -v bxi_apt_ensure >/dev/null 2>&1; then
+    bxi_apt_ensure() {
+        command -v dpkg-query >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 || return 0
+        local m=() p u; for p in "$@"; do [ "$(dpkg-query -W -f='${db:Status-Status}' "$p" 2>/dev/null)" = installed ] || m+=("$p"); done
+        [ "${#m[@]}" -eq 0 ] && return 0
+        for u in apt-daily.service apt-daily-upgrade.service; do systemctl stop "$u" 2>/dev/null || true; done
+        [ -n "$(dpkg --audit 2>/dev/null)" ] && { dpkg --configure -a || true; }
+        DEBIAN_FRONTEND=noninteractive apt-get -o "DPkg::Lock::Timeout=${BXI_APT_LOCK_TIMEOUT_SEC:-600}" -o "Acquire::Retries=3" -o "Acquire::Languages=none" update || true
+        DEBIAN_FRONTEND=noninteractive apt-get -o "DPkg::Lock::Timeout=${BXI_APT_LOCK_TIMEOUT_SEC:-600}" -o "Acquire::Retries=3" -o "Acquire::Languages=none" install -y --no-install-recommends "${m[@]}"
+    }
+    bxi_finalize_postinstall() {
+        local s="${BXI_OTA_STATE_DIR:-/var/lib/bxi_ota}"
+        sync; [ -r "$2/.version" ] && { install -d -m 0755 "$s" 2>/dev/null && tr -d '[:space:]' < "$2/.version" > "$s/$1.postinstall.version" && printf '\n' >> "$s/$1.postinstall.version"; } || true
+        rm -f "$s/postinstall.pending.$1" 2>/dev/null || true; sync
+    }
+fi
 
-if [ "$(id -u)" -eq 0 ] && command -v dpkg-query >/dev/null 2>&1; then
+if [ "$(id -u)" -eq 0 ]; then
     APT_PACKAGES=(
         python3-pip
         libopencv-core4.5d
@@ -32,38 +37,11 @@ if [ "$(id -u)" -eq 0 ] && command -v dpkg-query >/dev/null 2>&1; then
         libusb-1.0-0
         libyaml-cpp0.7
     )
-    # 若包内未内置 librealsense2.so，则必须安装系统/ROS V4L2 后端运行库。
     if ! compgen -G "${ROOT}/lib/librealsense2.so*" >/dev/null 2>&1; then
         APT_PACKAGES+=(ros-humble-librealsense2)
     fi
+    bxi_apt_ensure "${APT_PACKAGES[@]}"
 
-    missing=()
-    for pkg in "${APT_PACKAGES[@]}"; do
-        if ! package_is_installed "$pkg"; then
-            missing+=("$pkg")
-        fi
-    done
-
-    if [ "${#missing[@]}" -gt 0 ]; then
-        if command -v systemctl >/dev/null 2>&1; then
-            for bg_unit in apt-daily.service apt-daily-upgrade.service; do
-                if systemctl is-active --quiet "$bg_unit" 2>/dev/null; then
-                    echo "[Sys] 请求停止占用锁的系统后台自动更新 unit=${bg_unit}"
-                    systemctl stop "$bg_unit" 2>/dev/null || true
-                fi
-            done
-        fi
-        export DEBIAN_FRONTEND=noninteractive
-        if [ -n "$(dpkg --audit 2>/dev/null)" ]; then
-            dpkg --configure -a || true
-        fi
-        echo "[Sys] 安装缺失的系统运行依赖: ${missing[*]}"
-        apt-get "${APT_OPTS[@]}" update \
-            || echo "[Sys] WARN: apt-get update 失败，尝试用本地索引安装依赖" >&2
-        apt-get "${APT_OPTS[@]}" install -y --no-install-recommends "${missing[@]}"
-    fi
-
-    # 幂等同步深度相机 Orbbec / RealSense udev 规则（仅当规则缺失或变更时刷新）。
     VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
     if [ -d /etc/udev/rules.d ] && [ -d "${VENDOR_DIR}" ]; then
         udev_changed=0
@@ -89,7 +67,6 @@ if [ ! -x "${ROOT}/deploy_environment.sh" ]; then
     echo "[Sys] bxi_rl_controller_ros2_example 缺少 deploy_environment.sh" >&2
     exit 1
 fi
-
 if [ "$#" -gt 0 ]; then
     bash "${ROOT}/deploy_environment.sh" "$@"
 else
@@ -123,12 +100,5 @@ if command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
-sync
-if [ -r "${ROOT}/.version" ]; then
-    install -d -m 0755 "$(dirname "${STAMP}")"
-    tr -d '[:space:]' < "${ROOT}/.version" > "${STAMP}"
-    printf '\n' >> "${STAMP}"
-fi
-rm -f "${PENDING_MARKER}"
-sync
+bxi_finalize_postinstall "bxi_rl_controller_ros2_example" "${ROOT}"
 echo "[Sys] bxi_rl_controller_ros2_example postinstall 执行完成 root=${ROOT}"
