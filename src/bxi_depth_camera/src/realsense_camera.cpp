@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <thread>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 
 namespace bxi_depth_camera
@@ -28,6 +29,10 @@ struct RealSenseDiscoveryContext {
     // callback thread (members are destroyed in reverse declaration order).
     std::atomic<std::uint64_t> generation{ 1 };
     rs2::context context;
+    std::mutex mutex;
+    // Track only metadata of currently streaming workers (never share/cache
+    // rs2::device handles across contexts under RSUSB).
+    std::unordered_map<std::string, DeviceDescriptor> active_descriptors;
 
     RealSenseDiscoveryContext()
     {
@@ -35,6 +40,19 @@ struct RealSenseDiscoveryContext {
             [this](rs2::event_information &) {
                 generation.fetch_add(1, std::memory_order_relaxed);
             });
+    }
+
+    void set_active(const DeviceDescriptor &desc, bool active) noexcept
+    {
+        try {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (active) {
+                active_descriptors[desc.serial] = desc;
+            } else {
+                active_descriptors.erase(desc.serial);
+            }
+        } catch (...) {
+        }
     }
 };
 
@@ -305,13 +323,21 @@ private:
     rs2::device find_device()
     {
         auto devices = context_.query_devices();
-        for (auto device : devices) {
-            if (!device.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
-                continue;
-            }
-            if (descriptor_.serial ==
-                device.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
-                return device;
+        const std::uint32_t count = devices.size();
+        for (std::uint32_t i = 0; i < count; ++i) {
+            try {
+                rs2::device device = devices[i];
+                if (!device.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
+                    continue;
+                }
+                if (descriptor_.serial ==
+                    device.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
+                    return device;
+                }
+            } catch (const std::exception &) {
+                // Under RSUSB (libusb), calling devices[i] on another already-
+                // streaming RealSense device raises RS2_USB_STATUS_BUSY
+                // ("failed to set power state"). Skip busy slots and continue.
             }
         }
         throw std::runtime_error("RealSense serial " + descriptor_.serial +
@@ -470,6 +496,7 @@ private:
             require_profile(found_accel,
                             std::string(stream_name(RS2_STREAM_ACCEL)) +
                                 " " + format_name(RS2_FORMAT_MOTION_XYZ32F));
+            realsense_discovery_context().set_active(descriptor_, true);
         } catch (...) {
             stop_sensors();
             throw;
@@ -478,6 +505,7 @@ private:
 
     void stop_sensors() noexcept
     {
+        realsense_discovery_context().set_active(descriptor_, false);
         for (auto it = active_sensors_.rbegin(); it != active_sensors_.rend();
              ++it) {
             if (it->started) {
@@ -1207,23 +1235,51 @@ private:
 
 std::vector<DeviceDescriptor> discover_realsense()
 {
-    std::vector<DeviceDescriptor> result;
     auto &discovery = realsense_discovery_context();
-    for (auto device : discovery.context.query_devices()) {
+    auto devices = discovery.context.query_devices();
+    const std::uint32_t count = devices.size();
+    std::unordered_map<std::string, DeviceDescriptor> found;
+
+    for (std::uint32_t i = 0; i < count; ++i) {
         try {
+            rs2::device device = devices[i];
+            if (!device.supports(RS2_CAMERA_INFO_SERIAL_NUMBER)) {
+                continue;
+            }
             const std::string serial =
                 device.get_info(RS2_CAMERA_INFO_SERIAL_NUMBER);
             if (serial.empty()) {
                 continue;
             }
-            result.push_back(DeviceDescriptor{
+            found.emplace(serial, DeviceDescriptor{
                 "realsense", serial, device.get_info(RS2_CAMERA_INFO_NAME),
                 device.supports(RS2_CAMERA_INFO_PHYSICAL_PORT) ?
                     device.get_info(RS2_CAMERA_INFO_PHYSICAL_PORT) :
                     "" });
         } catch (const std::exception &) {
+            // Skip slots that fail with RS2_USB_STATUS_BUSY because another
+            // camera worker in this process is actively streaming on them.
         }
     }
+
+    {
+        std::lock_guard<std::mutex> lock(discovery.mutex);
+        for (const auto &entry : discovery.active_descriptors) {
+            if (found.count(entry.first) == 0) {
+                found.emplace(entry.first, entry.second);
+            }
+        }
+    }
+
+    std::vector<DeviceDescriptor> result;
+    result.reserve(found.size());
+    for (auto &entry : found) {
+        result.push_back(std::move(entry.second));
+    }
+    std::sort(result.begin(), result.end(),
+              [](const DeviceDescriptor &a, const DeviceDescriptor &b) {
+                  return a.serial < b.serial;
+              });
     return result;
 }
 

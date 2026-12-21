@@ -7,10 +7,14 @@ Intel RealSense 与 Orbbec Gemini 335，不包含任何策略专属裁剪。节�
 
 ## 获取源码与构建
 
-两套 SDK 均使用包内按架构存放的预编译 C++ bundle：OrbbecSDK_v2 固定为 `2.9.3`，
-librealsense 固定为 `2.57.7`。普通构建不会下载或编译 SDK，也不会查找系统安装的
-Orbbec/librealsense 开发包。目前同时内置 `linux-x86_64` 和 `linux-aarch64`，CMake
-根据目标机的 `CMAKE_SYSTEM_PROCESSOR` 自动选择，禁止跨架构误用。
+OrbbecSDK_v2 使用包内按架构存放的预编译 C++ bundle（固定为 `2.9.3`）。
+librealsense 默认优先链接系统/ROS 预装的内核 V4L2 后端（`ros-humble-librealsense2`，
+经 `uvcvideo` 运行），不再默认打包用户态 RSUSB (`libusb/usbfs`) 动态库；仅在目标机未安装系统
+`realsense2` 时回退到包内 `vendor/cpp/<platform>` bundle（`aarch64` 上若 bundle 为
+`FORCE_RSUSB_BACKEND=ON` 默认会在 CMake 阶段直接报错拦截，防止静默退化到用户态 USB，
+需安装 `ros-humble-librealsense2` 或使用 `FORCE_RSUSB_BACKEND=OFF` 重建 bundle）。目前同时内置
+`linux-x86_64` 和 `linux-aarch64`，CMake 根据目标机的 `CMAKE_SYSTEM_PROCESSOR` 自动选择，
+禁止跨架构误用。
 
 Ubuntu 22.04 / ROS 2 Humble 的基础构建依赖：
 
@@ -19,13 +23,15 @@ sudo apt update
 sudo apt install -y \
   build-essential cmake libopencv-dev libusb-1.0-0 libudev1 \
   ros-humble-ament-cmake \
+  ros-humble-librealsense2 \
   ros-humble-rclcpp \
   ros-humble-rcl-interfaces \
   ros-humble-realsense2-camera-msgs \
   ros-humble-sensor-msgs
 ```
 
-不需要安装 `ros-humble-librealsense2`、`librealsense2-dev` 或系统版 Orbbec SDK。
+推荐在 ARM64 生产机与构建机安装 `ros-humble-librealsense2` 以走内核 V4L2 (`uvcvideo`) 后端，
+不需要安装系统版 Orbbec SDK。
 `libusb`、`libudev`、glibc 和 libstdc++ 属于操作系统基础库，不随包复制。
 
 首次部署时，用包内脚本一键安装 Orbbec 和 RealSense 的 udev 规则：

@@ -4,6 +4,9 @@ set -euo pipefail
 ORBBEC_VERSION="2.9.3"
 ORBBEC_COMMIT="2f6561c28255d805b34aa00a690199ce40e96c81"
 REALSENSE_VERSION="2.57.7"
+# 默认使用内核 V4L2 后端（uvcvideo）；避免在多摄/高帧率场景下走用户态 RSUSB (libusb/usbfs)
+# 触发高 CPU、USBDEVFS_CLEAR_HALT 与多摄抢占。确需 RSUSB 时可显式传 FORCE_RSUSB_BACKEND=ON。
+FORCE_RSUSB_BACKEND="${FORCE_RSUSB_BACKEND:-OFF}"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PACKAGE_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
@@ -85,7 +88,7 @@ cmake -S "${REALSENSE_SOURCE}" -B "${REALSENSE_BUILD}" \
   -DBUILD_UNIT_TESTS=OFF \
   -DBUILD_PYTHON_BINDINGS=OFF \
   -DBUILD_WITH_CUDA=OFF \
-  -DFORCE_RSUSB_BACKEND=ON
+  -DFORCE_RSUSB_BACKEND="${FORCE_RSUSB_BACKEND}"
 cmake --build "${REALSENSE_BUILD}" --parallel "$(nproc)"
 cmake --install "${REALSENSE_BUILD}"
 
@@ -146,7 +149,7 @@ REALSENSE_SHA="$(sha256sum "${BUNDLE_STAGE}/realsense2/lib/librealsense2.so.${RE
   printf -- '- Orbbec library SHA-256: `%s`\n' "${ORBBEC_SHA}"
   printf -- '- librealsense: `v%s`\n' "${REALSENSE_VERSION}"
   printf -- '- librealsense library SHA-256: `%s`\n' "${REALSENSE_SHA}"
-  printf '\nBuilt natively on `%s` with `FORCE_RSUSB_BACKEND=ON`.\n' "$(uname -m)"
+  printf '\nBuilt natively on `%s` with `FORCE_RSUSB_BACKEND=%s`.\n' "$(uname -m)" "${FORCE_RSUSB_BACKEND}"
   printf 'glibc, libstdc++, libudev and libusb come from the target OS.\n'
 } >"${BUNDLE_STAGE}/MANIFEST.md"
 

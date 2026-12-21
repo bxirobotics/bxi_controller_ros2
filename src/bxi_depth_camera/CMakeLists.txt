@@ -36,6 +36,21 @@ if(BXI_DEPTH_CAMERA_USE_REALSENSE2_CAMERA_MSGS)
   find_package(realsense2_camera_msgs QUIET)
 endif()
 
+option(BXI_DEPTH_CAMERA_USE_SYSTEM_REALSENSE
+  "Prefer system/ROS librealsense2 (kernel V4L2 backend) over bundled vendor library"
+  ON)
+option(BXI_DEPTH_CAMERA_ALLOW_RSUSB_FALLBACK
+  "Allow falling back to a FORCE_RSUSB_BACKEND=ON vendor librealsense2 on aarch64 (NOT recommended)"
+  OFF)
+set(BXI_USING_SYSTEM_REALSENSE FALSE)
+if(BXI_DEPTH_CAMERA_USE_SYSTEM_REALSENSE)
+  find_package(realsense2 QUIET)
+  if(realsense2_FOUND AND TARGET realsense2::realsense2)
+    set(BXI_USING_SYSTEM_REALSENSE TRUE)
+    message(STATUS "bxi_depth_camera: using system librealsense2 ${realsense2_VERSION} (V4L2 kernel backend)")
+  endif()
+endif()
+
 include(CheckCXXCompilerFlag)
 set(BXI_DEPTH_OPT_FLAGS -O3)
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" BXI_SYSTEM_PROCESSOR)
@@ -66,9 +81,31 @@ set(BXI_REQUIRED_VENDOR_FILES
   "${BXI_ORBBEC_ROOT}/include/libobsensor/ObSensor.hpp"
   "${BXI_ORBBEC_LIBRARY}"
   "${BXI_ORBBEC_ROOT}/lib/OrbbecSDKConfig.xml"
-  "${BXI_REALSENSE_ROOT}/include/librealsense2/rs.hpp"
-  "${BXI_REALSENSE_LIBRARY}"
 )
+if(NOT BXI_USING_SYSTEM_REALSENSE)
+  set(BXI_VENDOR_MANIFEST "${BXI_VENDOR_ROOT}/MANIFEST.md")
+  set(BXI_VENDOR_IS_RSUSB FALSE)
+  if(EXISTS "${BXI_VENDOR_MANIFEST}")
+    file(READ "${BXI_VENDOR_MANIFEST}" BXI_VENDOR_MANIFEST_CONTENT)
+    if(BXI_VENDOR_MANIFEST_CONTENT MATCHES "FORCE_RSUSB_BACKEND=ON")
+      set(BXI_VENDOR_IS_RSUSB TRUE)
+    endif()
+  endif()
+  if(BXI_VENDOR_PLATFORM STREQUAL "linux-aarch64"
+     AND BXI_VENDOR_IS_RSUSB
+     AND NOT BXI_DEPTH_CAMERA_ALLOW_RSUSB_FALLBACK)
+    message(FATAL_ERROR
+      "Refusing to fall back to FORCE_RSUSB_BACKEND=ON vendor librealsense2 on aarch64: "
+      "userspace libusb/usbfs detaches kernel uvcvideo and causes high CPU, USBDEVFS_CLEAR_HALT, "
+      "and multi-camera contention. Install ros-humble-librealsense2 (kernel V4L2 backend) or "
+      "rebuild vendor/cpp/linux-aarch64 with tools/build_sdk_bundle.sh (FORCE_RSUSB_BACKEND=OFF). "
+      "Pass -DBXI_DEPTH_CAMERA_ALLOW_RSUSB_FALLBACK=ON only if you explicitly want RSUSB.")
+  endif()
+  list(APPEND BXI_REQUIRED_VENDOR_FILES
+    "${BXI_REALSENSE_ROOT}/include/librealsense2/rs.hpp"
+    "${BXI_REALSENSE_LIBRARY}"
+  )
+endif()
 foreach(BXI_REQUIRED_FILE IN LISTS BXI_REQUIRED_VENDOR_FILES)
   if(NOT EXISTS "${BXI_REQUIRED_FILE}")
     message(FATAL_ERROR
@@ -87,13 +124,18 @@ set_target_properties(bxi_vendor_orbbec PROPERTIES
 )
 add_library(ob::OrbbecSDK ALIAS bxi_vendor_orbbec)
 
-add_library(bxi_vendor_realsense SHARED IMPORTED GLOBAL)
-set_target_properties(bxi_vendor_realsense PROPERTIES
-  IMPORTED_LOCATION "${BXI_REALSENSE_LIBRARY}"
-  IMPORTED_SONAME "librealsense2.so.2.57"
-  INTERFACE_INCLUDE_DIRECTORIES "${BXI_REALSENSE_ROOT}/include"
-)
-add_library(realsense2::realsense2 ALIAS bxi_vendor_realsense)
+if(NOT BXI_USING_SYSTEM_REALSENSE)
+  add_library(bxi_vendor_realsense SHARED IMPORTED GLOBAL)
+  set_target_properties(bxi_vendor_realsense PROPERTIES
+    IMPORTED_LOCATION "${BXI_REALSENSE_LIBRARY}"
+    IMPORTED_SONAME "librealsense2.so.2.57"
+    INTERFACE_INCLUDE_DIRECTORIES "${BXI_REALSENSE_ROOT}/include"
+  )
+  add_library(realsense2::realsense2 ALIAS bxi_vendor_realsense)
+  set(BXI_BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib")
+else()
+  set(BXI_BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib")
+endif()
 
 add_library(bxi_depth_camera_core SHARED
   src/common.cpp
@@ -127,7 +169,7 @@ else()
 endif()
 target_compile_options(bxi_depth_camera_core PRIVATE -Wall -Wextra -Wpedantic ${BXI_DEPTH_OPT_FLAGS})
 set_target_properties(bxi_depth_camera_core PROPERTIES
-  BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
+  BUILD_RPATH "${BXI_BUILD_RPATH}"
   INSTALL_RPATH "$ORIGIN"
 )
 
@@ -147,7 +189,7 @@ target_compile_definitions(cameras-inspect PRIVATE
 )
 target_compile_options(cameras-inspect PRIVATE -Wall -Wextra -Wpedantic ${BXI_DEPTH_OPT_FLAGS})
 set_target_properties(cameras-inspect PROPERTIES
-  BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
+  BUILD_RPATH "${BXI_BUILD_RPATH}"
   INSTALL_RPATH "$ORIGIN/.."
 )
 add_custom_command(TARGET cameras-inspect POST_BUILD
@@ -193,11 +235,13 @@ install(
   DESTINATION lib
   USE_SOURCE_PERMISSIONS
 )
-install(
-  DIRECTORY "${BXI_REALSENSE_ROOT}/lib/"
-  DESTINATION lib
-  USE_SOURCE_PERMISSIONS
-)
+if(NOT BXI_USING_SYSTEM_REALSENSE)
+  install(
+    DIRECTORY "${BXI_REALSENSE_ROOT}/lib/"
+    DESTINATION lib
+    USE_SOURCE_PERMISSIONS
+  )
+endif()
 install(
   DIRECTORY "${BXI_ORBBEC_ROOT}/shared/"
   DESTINATION share/${PROJECT_NAME}/vendor/orbbec_sdk_v2

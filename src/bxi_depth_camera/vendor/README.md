@@ -15,10 +15,14 @@ cpp/linux-x86_64
 cpp/linux-aarch64
 ```
 
-The package build never downloads or compiles either camera SDK and does not search for
-a system SDK. It imports the matching bundle and installs its runtime libraries into the
-ROS install space. glibc, libstdc++, libudev and libusb remain operating-system
-dependencies.
+The package build never downloads or compiles either camera SDK. For Orbbec it always
+imports the matching vendor bundle and installs its runtime libraries into the ROS install
+space. For RealSense, CMake prefers system/ROS `realsense2` (kernel V4L2 `uvcvideo`
+backend) by default (`BXI_DEPTH_CAMERA_USE_SYSTEM_REALSENSE=ON`) and skips installing the
+vendored `librealsense2.so*`; on `aarch64`, falling back to a `FORCE_RSUSB_BACKEND=ON`
+vendor bundle is rejected unless `-DBXI_DEPTH_CAMERA_ALLOW_RSUSB_FALLBACK=ON` is explicitly
+passed. `tools/build_sdk_bundle.sh` now defaults to `FORCE_RSUSB_BACKEND=OFF` (kernel V4L2).
+glibc, libstdc++, libudev and libusb remain operating-system dependencies.
 
 To create a missing platform bundle natively, run `tools/build_sdk_bundle.sh` from the
 package. Bundle generation is a maintainer operation, not part of normal package builds.
