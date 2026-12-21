@@ -174,7 +174,10 @@ requirements_installed_status || req_rc=$?
 if [[ "$req_rc" -eq 0 ]]; then
     echo "[Sys] requirement.txt 全部 Python 依赖版本已满足，跳过在线 pip install"
 else
-    if ! "$PYTHON_EXECUTABLE" -m pip install --upgrade -r "$REQUIREMENTS_FILE" \
+    if ! "$PYTHON_EXECUTABLE" -m pip install --upgrade \
+            --timeout "${PIP_DEFAULT_TIMEOUT:-60}" \
+            --retries "${PIP_RETRIES:-3}" \
+            -r "$REQUIREMENTS_FILE" \
             --index-url "${PIP_INDEX_URL:-https://mirrors.aliyun.com/pypi/simple/}"; then
         if [[ "$req_rc" -eq 10 ]]; then
             echo "[Sys] WARN: 在线 pip upgrade 失败（可能处于离线环境），现有已装依赖完整，继续完成部署" >&2
