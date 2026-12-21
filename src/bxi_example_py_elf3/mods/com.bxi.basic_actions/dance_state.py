@@ -101,3 +101,15 @@ class DanceState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             f"playing={str(self.playing).lower()}"
         )
         return True
+
+    def native_cache_key(self) -> object | None:
+        ready = self._policy.status == "ready"
+        return ("dance", id(self._policy.get()) if ready else None)
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready" and compiler.bind_policy(spec, self._policy.get()) >= 0:
+            spec.check_orientation_safety = True
+            spec.has_replay_finish = True
+            spec.check_finish_before_step = True
+            spec.end_frame_trim = 0
+            spec.kind = compiler.native.STATE_SINGLE_POLICY

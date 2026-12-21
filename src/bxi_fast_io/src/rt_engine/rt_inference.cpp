@@ -126,10 +126,10 @@ struct BxiOrtApiPrefix {
   /* 12 */ void* CloneSessionOptions;
   /* 13 */ OrtStatus*(BXI_ORT_CALL* SetSessionExecutionMode)(OrtSessionOptions* options, int execution_mode) noexcept;
   /* 14 */ void* EnableProfiling;
-  /* 15 */ void* DisableProfiling;
-  /* 16 */ void* EnableMemPattern;
+  /* 15 */ OrtStatus*(BXI_ORT_CALL* DisableProfiling)(OrtSessionOptions* options) noexcept;
+  /* 16 */ OrtStatus*(BXI_ORT_CALL* EnableMemPattern)(OrtSessionOptions* options) noexcept;
   /* 17 */ void* DisableMemPattern;
-  /* 18 */ void* EnableCpuMemArena;
+  /* 18 */ OrtStatus*(BXI_ORT_CALL* EnableCpuMemArena)(OrtSessionOptions* options) noexcept;
   /* 19 */ void* DisableCpuMemArena;
   /* 20 */ void* SetSessionLogId;
   /* 21 */ void* SetSessionLogVerbosityLevel;
@@ -955,6 +955,15 @@ std::unique_ptr<RtInferenceSession> OpenOnnxSession(
   check_opt(api->SetInterOpNumThreads(sess_opts, 1));
   check_opt(api->SetSessionExecutionMode(sess_opts, kOrtSequential));
   check_opt(api->SetSessionGraphOptimizationLevel(sess_opts, kOrtEnableAll));
+  if (api->DisableProfiling != nullptr) {
+    check_opt(api->DisableProfiling(sess_opts));
+  }
+  if (api->EnableCpuMemArena != nullptr) {
+    check_opt(api->EnableCpuMemArena(sess_opts));
+  }
+  if (api->EnableMemPattern != nullptr) {
+    check_opt(api->EnableMemPattern(sess_opts));
+  }
   if (api->AddSessionConfigEntry != nullptr) {
     check_opt(api->AddSessionConfigEntry(
         sess_opts, "session.intra_op.allow_spinning", "0"));

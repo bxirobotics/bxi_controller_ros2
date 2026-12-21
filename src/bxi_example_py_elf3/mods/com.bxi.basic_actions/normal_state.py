@@ -208,3 +208,20 @@ class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
         )
         self.logger.info(f"[RL] 正常步态控制源切换 source={control_source}")
         return True
+
+    def native_cache_key(self) -> object | None:
+        if self._policy.status != "ready":
+            return ("normal_wait", self._policy.status)
+        walk = getattr(self, "_walk", None) or self._policy.get()
+        stand = getattr(self, "_stand", None)
+        return ("normal", id(walk), id(stand))
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready":
+            walk_pol = getattr(self, "_walk", None) or self._policy.get()
+            stand_pol = getattr(self, "_stand", None)
+            pid_s = compiler.attach_policy(stand_pol) if stand_pol is not None else -1
+            if (stand_pol is None or pid_s >= 0) and compiler.bind_policy(spec, walk_pol) >= 0:
+                spec.secondary_policy_id = pid_s
+                spec.check_orientation_safety = True
+                spec.kind = compiler.native.STATE_NORMAL_WALK_STAND

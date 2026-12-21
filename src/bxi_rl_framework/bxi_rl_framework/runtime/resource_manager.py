@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Queue
@@ -56,6 +57,7 @@ class ResourceManager:
         self._cancel_event = cancel_event
         self._lock = Lock()
         self._requests: Queue[_ResourceProvider[object] | None] = Queue()
+        self._completion_callback: Callable[[], None] | None = None
         self._worker_ready = Event()
         self._worker_error: BaseException | None = None
         self._startup_started = False
@@ -137,6 +139,12 @@ class ResourceManager:
                     f"cannot prepare startup resource '{provider.key.id}': "
                     f"{provider.error}"
                 ) from provider.error
+
+    def set_completion_callback(
+        self, callback: Callable[[], None] | None
+    ) -> None:
+        """Register an async completion wakeup callback for on-demand loads."""
+        self._completion_callback = callback
 
     def request(self, key: ResourceKey[ResourceT]) -> None:
         self._request_provider(self._provider(key))
@@ -256,6 +264,12 @@ class ResourceManager:
                 provider.status = "failed"
             finally:
                 provider.completed.set()
+                cb = self._completion_callback
+                if cb is not None:
+                    try:
+                        cb()
+                    except Exception:
+                        pass
 
 
 __all__ = ["ResourceManager", "StartupCancelledError"]

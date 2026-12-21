@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+import functools
 import os
 from pathlib import Path
+import platform
 import time
 from typing import Protocol
 import warnings
@@ -26,10 +28,33 @@ class BackendUnavailableError(RuntimeError):
     pass
 
 
+@functools.lru_cache(maxsize=1)
+def _is_rk3588_host() -> bool:
+    """Detect Rockchip RK3588 / librknnrt host on aarch64 Linux."""
+    if platform.system() != "Linux" or platform.machine().lower() not in {"aarch64", "arm64"}:
+        return False
+    for dt_path in ("/proc/device-tree/compatible", "/proc/device-tree/model", "/proc/cpuinfo"):
+        try:
+            raw = Path(dt_path).read_bytes().lower()
+            if b"rk3588" in raw:
+                return True
+        except OSError:
+            continue
+    env_lib = os.environ.get("BXI_RKNN_LIB", "").strip()
+    for lib_path in (env_lib, "/usr/lib/librknnrt.so", "/usr/lib/aarch64-linux-gnu/librknnrt.so"):
+        if lib_path and Path(lib_path).is_file():
+            return True
+    return False
+
+
 def rknn_enabled_by_env() -> bool:
-    """RKNN implementation is retained for opt-in use; disabled by default."""
-    raw = os.environ.get("BXI_ENABLE_RKNN", "0").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    """Return True when RKNN is enabled explicitly or auto-detected on RK3588."""
+    raw = os.environ.get("BXI_ENABLE_RKNN", "auto").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return _is_rk3588_host()
 
 
 class _LoggerLike(Protocol):
@@ -273,12 +298,25 @@ class InferenceRuntime:
 
 
 _DEFAULT_RUNTIME: InferenceRuntime | None = None
+_DEFAULT_RUNTIME_LOGGER: _LoggerLike | None = None
+
+
+def set_default_runtime_logger(logger: _LoggerLike | None) -> None:
+    """Configure logger lazily without instantiating InferenceRuntime factories."""
+    global _DEFAULT_RUNTIME_LOGGER
+    _DEFAULT_RUNTIME_LOGGER = logger
+    if _DEFAULT_RUNTIME is not None:
+        _DEFAULT_RUNTIME.set_logger(logger)
+
+
+def get_default_runtime_logger() -> _LoggerLike | None:
+    return _DEFAULT_RUNTIME_LOGGER
 
 
 def default_runtime() -> InferenceRuntime:
     global _DEFAULT_RUNTIME
     if _DEFAULT_RUNTIME is None:
-        _DEFAULT_RUNTIME = InferenceRuntime()
+        _DEFAULT_RUNTIME = InferenceRuntime(logger=_DEFAULT_RUNTIME_LOGGER)
     return _DEFAULT_RUNTIME
 
 
@@ -288,5 +326,7 @@ __all__ = [
     "InferenceRuntime",
     "RuntimeOptions",
     "default_runtime",
+    "get_default_runtime_logger",
     "rknn_enabled_by_env",
+    "set_default_runtime_logger",
 ]

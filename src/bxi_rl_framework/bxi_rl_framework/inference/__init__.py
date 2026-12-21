@@ -11,7 +11,12 @@ from .model import (
     RknnArtifact,
 )
 from .policy import InputBuilder, JointPolicy, OutputDecoder, Policy
-from .runtime import InferenceRuntime, RuntimeOptions, default_runtime
+from .runtime import (
+    InferenceRuntime,
+    RuntimeOptions,
+    default_runtime,
+    set_default_runtime_logger,
+)
 
 __all__ = [
     "HistoryBuffer",
@@ -31,4 +36,5 @@ __all__ = [
     "RknnArtifact",
     "RuntimeOptions",
     "default_runtime",
+    "set_default_runtime_logger",
 ]

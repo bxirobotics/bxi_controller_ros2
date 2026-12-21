@@ -35,3 +35,9 @@ class ZeroTorqueState(RobotControlState, EntryFrameProvider, RunningFrameProvide
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         self._apply_frame(ctx, self._frame(ctx))
+
+    def native_cache_key(self) -> object | None:
+        return "zero_torque"
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        spec.kind = compiler.native.STATE_ZERO_TORQUE

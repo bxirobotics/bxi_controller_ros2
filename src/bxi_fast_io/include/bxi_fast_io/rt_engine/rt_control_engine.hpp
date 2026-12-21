@@ -9,6 +9,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bxi_fast_io/fast_io/fast_io_state.hpp"
@@ -261,6 +262,9 @@ class RtControlEngine {
   RtCycleOutcome step_once(int64_t cycle_period_ns);
 
  private:
+  static constexpr size_t kMaxNativePolicies = 128;
+  static constexpr size_t kMaxNativeStates = 128;
+
   struct StateRuntimeVars {
     float ema_prev_cmd[3]{0.0f, 0.0f, 0.0f};
     bool stand_active = false;
@@ -273,7 +277,7 @@ class RtControlEngine {
     bool clip_exact_50hz = true;
     int32_t hello_shaketime = 0;
     double hello_head_phase = 0.0;
-    double after_rule_sec = -1.0;
+    std::atomic<double> after_rule_sec{-1.0};
     std::atomic<bool> playing{true};
   };
 
@@ -318,9 +322,12 @@ class RtControlEngine {
   bool override_allow_in_zero_torque_ = false;
 
   std::mutex config_mtx_;
-  std::vector<std::shared_ptr<RtPolicyKernel>> policies_;
-  std::vector<NativeStateSpec> states_;
-  std::vector<std::unique_ptr<StateRuntimeVars>> state_vars_;
+  std::atomic<std::thread::id> rt_thread_id_{};
+  std::array<std::shared_ptr<RtPolicyKernel>, kMaxNativePolicies> policies_{};
+  std::atomic<size_t> num_policies_{0};
+  std::array<NativeStateSpec, kMaxNativeStates> states_{};
+  std::array<StateRuntimeVars, kMaxNativeStates> state_vars_{};
+  std::atomic<size_t> num_states_{0};
 
   TripleBuffer<NativeActivePlan> plan_buffer_;
   std::mutex nav_writer_mtx_;

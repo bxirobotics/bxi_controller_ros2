@@ -33,14 +33,43 @@ namespace
 constexpr int kOrbbecVendorId = 0x2BC5;
 constexpr int kGemini335ProductId = 0x0800;
 constexpr double kPi = 3.14159265358979323846;
-constexpr int kToolMode = BXI_DEPTH_CAMERA_TOOL_MODE;
-constexpr bool kValidationProgram = kToolMode != 0;
-constexpr bool kFpsTestProgram = kToolMode == 2;
-constexpr const char *kProgramName =
-    kFpsTestProgram ?
-        "cameras-fps-test" :
-        (kValidationProgram ? "cameras-validate" : "cameras-inspect");
+int kToolMode = BXI_DEPTH_CAMERA_TOOL_MODE;
+bool kValidationProgram = (BXI_DEPTH_CAMERA_TOOL_MODE != 0);
+bool kFpsTestProgram = (BXI_DEPTH_CAMERA_TOOL_MODE == 2);
+const char *kProgramName =
+    (BXI_DEPTH_CAMERA_TOOL_MODE == 2)
+        ? "cameras-fps-test"
+        : ((BXI_DEPTH_CAMERA_TOOL_MODE != 0) ? "cameras-validate" : "cameras-inspect");
 std::atomic<bool> running{ true };
+
+void apply_tool_mode(int mode)
+{
+    kToolMode = mode;
+    kValidationProgram = (mode != 0);
+    kFpsTestProgram = (mode == 2);
+    kProgramName = kFpsTestProgram
+                       ? "cameras-fps-test"
+                       : (kValidationProgram ? "cameras-validate" : "cameras-inspect");
+}
+
+void init_tool_mode_from_argv(int argc, char **argv)
+{
+    apply_tool_mode(BXI_DEPTH_CAMERA_TOOL_MODE);
+    if (argc > 0 && argv != nullptr && argv[0] != nullptr) {
+        std::string prog(argv[0]);
+        const auto slash = prog.find_last_of("/\\");
+        if (slash != std::string::npos) {
+            prog.erase(0, slash + 1);
+        }
+        if (prog == "cameras-fps-test") {
+            apply_tool_mode(2);
+        } else if (prog == "cameras-validate") {
+            apply_tool_mode(1);
+        } else if (prog == "cameras-inspect") {
+            apply_tool_mode(0);
+        }
+    }
+}
 
 struct Options {
     bool watch{ false };
@@ -158,7 +187,21 @@ Options parse_options(int argc, char **argv)
     Options options;
     for (int index = 1; index < argc; ++index) {
         const std::string argument(argv[index]);
-        if (argument == "--watch") {
+        if (argument == "--tool-mode") {
+            if (++index >= argc) {
+                throw std::invalid_argument("--tool-mode requires inspect|validate|fps-test");
+            }
+            const std::string mode_str(argv[index]);
+            if (mode_str == "inspect" || mode_str == "0") {
+                apply_tool_mode(0);
+            } else if (mode_str == "validate" || mode_str == "1") {
+                apply_tool_mode(1);
+            } else if (mode_str == "fps-test" || mode_str == "2") {
+                apply_tool_mode(2);
+            } else {
+                throw std::invalid_argument("unsupported --tool-mode: " + mode_str);
+            }
+        } else if (argument == "--watch") {
             options.watch = true;
         } else if (argument == "--serial") {
             if (++index >= argc) {
@@ -1572,6 +1615,7 @@ bool report_verified(const Report &report)
 
 int main(int argc, char **argv)
 {
+    init_tool_mode_from_argv(argc, argv);
     try {
         const auto options = parse_options(argc, argv);
         ob::Context::setLoggerSeverity(OB_LOG_SEVERITY_OFF);

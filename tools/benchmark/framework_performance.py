@@ -26,28 +26,30 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FRAMEWORK_SOURCE = ROOT / "src/bxi_rl_framework"
 PACKAGE_SOURCE = ROOT / "src/bxi_example_py_elf3"
-if str(PACKAGE_SOURCE) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_SOURCE))
+for _src in (str(FRAMEWORK_SOURCE), str(PACKAGE_SOURCE)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
 try:
-    from bxi_example_py_elf3.framework.joints import (
+    from bxi_rl_framework.joints import (
         JointCommandDefaults,
         JointLayout,
         JointStateBuffer,
     )
-    from bxi_example_py_elf3.framework.platform import (
+    from bxi_rl_framework.platform import (
         CpuAffinityPlan,
         CpuAffinityRole,
         RobotControlRuntime,
         RobotObservation,
     )
-    from bxi_example_py_elf3.framework.platform.cpu_affinity import (
+    from bxi_rl_framework.platform.cpu_affinity import (
         bootstrap_process_scheduling,
         format_cpu_set,
     )
-    from bxi_example_py_elf3.framework.mod_api import ResourceKey
-    from bxi_example_py_elf3.framework.runtime.logging import (
+    from bxi_rl_framework.mod_api import ResourceKey
+    from bxi_rl_framework.runtime.logging import (
         SubprocessLogRouter,
         SubprocessLoggingConfig,
     )
@@ -65,7 +67,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from bxi_example_py_elf3.framework.mod_api import (
+from bxi_rl_framework.mod_api import (
     ModDefinition,
     ModLoadContext,
     MotorFrame,
@@ -468,7 +470,7 @@ def _measure_resource_loading(
         key = ResourceKey[object]("com.bxi.framework_benchmark/load_stress")
 
         def load_backend(_context):
-            from bxi_example_py_elf3.framework.inference import (
+            from bxi_rl_framework.inference import (
                 InferenceRuntime,
                 ModelSpec,
                 RuntimeOptions,

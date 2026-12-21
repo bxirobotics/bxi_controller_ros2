@@ -255,5 +255,13 @@ class RobotControlState(StateBehavior[RobotControlContext], ABC):
         if frame is not None:
             ctx.set_motor_target(frame)
 
+    def native_cache_key(self) -> object | None:
+        """Return a hashable cache token for C++ StateSpec compilation, or None to disable caching."""
+        return "python_fallback"
+
+    def compile_native_spec(self, spec: Any, compiler: Any) -> None:
+        """Populate a C++ bxi_rt_native.StateSpec when this state supports zero-GIL execution."""
+        del spec, compiler
+
 
 __all__ = ["RobotControlState", "StateBehavior"]

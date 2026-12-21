@@ -162,12 +162,73 @@ py::dict TimingToDict(const RtTimingSnapshot& s, bool status_only) {
 
 class PyPolicyKernel {
  public:
-  PyPolicyKernel(std::shared_ptr<RtPolicyKernel> kernel, std::string backend_label)
-      : kernel_(std::move(kernel)), backend_label_(std::move(backend_label)) {}
+  PyPolicyKernel(
+      std::shared_ptr<RtPolicyKernel> kernel,
+      std::string backend_label,
+      std::string fallback_reason = "")
+      : kernel_(std::move(kernel)),
+        backend_label_(std::move(backend_label)),
+        fallback_reason_(std::move(fallback_reason)) {}
 
   const std::shared_ptr<RtPolicyKernel>& kernel() const noexcept { return kernel_; }
   const std::string& backend_label() const noexcept { return backend_label_; }
+  const std::string& fallback_reason() const noexcept { return fallback_reason_; }
   size_t action_dof() const noexcept { return kernel_ ? kernel_->action_dof() : 0; }
+
+  template <typename KernelT, typename InitFn>
+  static std::shared_ptr<PyPolicyKernel> BuildWithFallback(
+      int32_t backend_type,
+      const std::string& model_path,
+      const std::string& lib_path,
+      int32_t intra_op_threads,
+      int32_t rknn_core_mask,
+      const std::string& fallback_onnx_path,
+      const std::string& fallback_ort_lib_path,
+      InitFn&& init_fn) {
+    std::string err;
+    std::string fallback_reason;
+    int32_t actual_backend = backend_type;
+    std::shared_ptr<KernelT> kernel;
+    {
+      py::gil_scoped_release release;
+      auto try_build = [&](int32_t btype,
+                           const std::string& mpath,
+                           const std::string& lpath,
+                           std::string* out_e) -> std::shared_ptr<KernelT> {
+        auto sess = OpenBackendByType(
+            btype, mpath, lpath, intra_op_threads, rknn_core_mask, out_e);
+        if (!sess) {
+          return nullptr;
+        }
+        auto k = std::make_shared<KernelT>();
+        if (!init_fn(*k, std::move(sess), out_e)) {
+          return nullptr;
+        }
+        return k;
+      };
+
+      kernel = try_build(backend_type, model_path, lib_path, &err);
+      if (!kernel && backend_type == kBackendRknn && !fallback_onnx_path.empty()) {
+        const std::string rknn_err = err;
+        std::string onnx_err;
+        kernel = try_build(
+            kBackendOnnx, fallback_onnx_path, fallback_ort_lib_path, &onnx_err);
+        if (kernel) {
+          actual_backend = kBackendOnnx;
+          fallback_reason = rknn_err;
+        } else {
+          err = "RKNN failed (" + rknn_err + "); ONNX fallback failed (" + onnx_err + ")";
+        }
+      }
+      if (!kernel) {
+        throw std::runtime_error(err);
+      }
+    }
+    return std::make_shared<PyPolicyKernel>(
+        std::move(kernel),
+        actual_backend == kBackendRknn ? "rknn_c" : "onnx_c",
+        std::move(fallback_reason));
+  }
 
   static std::shared_ptr<PyPolicyKernel> create_normal(
       int32_t backend_type,
@@ -178,7 +239,9 @@ class PyPolicyKernel {
       const F32In& default_pos,
       const F32In& kp,
       const F32In& kd,
-      const F32In& action_scale) {
+      const F32In& action_scale,
+      const std::string& fallback_onnx_path = "",
+      const std::string& fallback_ort_lib_path = "") {
     auto def_v = Copy1D(default_pos, "default_pos");
     auto kp_v = Copy1D(kp, "kp");
     auto kd_v = Copy1D(kd, "kd");
@@ -188,22 +251,19 @@ class PyPolicyKernel {
       throw std::invalid_argument("normal policy arrays must be non-empty and same length");
     }
 
-    std::string err;
-    std::shared_ptr<NormalPolicyKernel> kernel;
-    {
-      py::gil_scoped_release release;
-      auto sess = OpenBackendByType(
-          backend_type, model_path, lib_path, intra_op_threads, rknn_core_mask, &err);
-      if (!sess) {
-        throw std::runtime_error(err);
-      }
-      kernel = std::make_shared<NormalPolicyKernel>();
-      if (!kernel->init(std::move(sess), def_v, kp_v, kd_v, sc_v, &err)) {
-        throw std::runtime_error(err);
-      }
-    }
-    return std::make_shared<PyPolicyKernel>(
-        std::move(kernel), backend_type == kBackendRknn ? "rknn_c" : "onnx_c");
+    return BuildWithFallback<NormalPolicyKernel>(
+        backend_type,
+        model_path,
+        lib_path,
+        intra_op_threads,
+        rknn_core_mask,
+        fallback_onnx_path,
+        fallback_ort_lib_path,
+        [&](NormalPolicyKernel& k,
+            std::unique_ptr<RtInferenceSession> sess,
+            std::string* out_e) {
+          return k.init(std::move(sess), def_v, kp_v, kd_v, sc_v, out_e);
+        });
   }
 
   static std::shared_ptr<PyPolicyKernel> create_amp(
@@ -216,7 +276,9 @@ class PyPolicyKernel {
       const F32In& kp,
       const F32In& kd,
       const F32In& action_scale,
-      const I32In& subset_indices) {
+      const I32In& subset_indices,
+      const std::string& fallback_onnx_path = "",
+      const std::string& fallback_ort_lib_path = "") {
     auto def_v = Copy1D(default_pos, "default_pos");
     auto kp_v = Copy1D(kp, "kp");
     auto kd_v = Copy1D(kd, "kd");
@@ -227,23 +289,19 @@ class PyPolicyKernel {
       throw std::invalid_argument("AMP policy arrays must be non-empty and same length");
     }
 
-    std::string err;
-    std::shared_ptr<AmpPolicyKernel> kernel;
-    {
-      py::gil_scoped_release release;
-      auto sess = OpenBackendByType(
-          backend_type, model_path, lib_path, intra_op_threads, rknn_core_mask, &err);
-      if (!sess) {
-        throw std::runtime_error(err);
-      }
-      kernel = std::make_shared<AmpPolicyKernel>();
-      if (!kernel->init(
-              std::move(sess), def_v, kp_v, kd_v, sc_v, sub_v, &err)) {
-        throw std::runtime_error(err);
-      }
-    }
-    return std::make_shared<PyPolicyKernel>(
-        std::move(kernel), backend_type == kBackendRknn ? "rknn_c" : "onnx_c");
+    return BuildWithFallback<AmpPolicyKernel>(
+        backend_type,
+        model_path,
+        lib_path,
+        intra_op_threads,
+        rknn_core_mask,
+        fallback_onnx_path,
+        fallback_ort_lib_path,
+        [&](AmpPolicyKernel& k,
+            std::unique_ptr<RtInferenceSession> sess,
+            std::string* out_e) {
+          return k.init(std::move(sess), def_v, kp_v, kd_v, sc_v, sub_v, out_e);
+        });
   }
 
   static std::shared_ptr<PyPolicyKernel> create_motion(
@@ -266,7 +324,9 @@ class PyPolicyKernel {
       const F32In& motion_joint_vel,
       const std::vector<int32_t>& window_offsets,
       const std::vector<uint8_t>& feature_kinds,
-      const std::vector<int32_t>& feature_history_lengths) {
+      const std::vector<int32_t>& feature_history_lengths,
+      const std::string& fallback_onnx_path = "",
+      const std::string& fallback_ort_lib_path = "") {
     auto def_v = Copy1D(default_pos, "default_pos");
     auto kp_v = Copy1D(kp, "kp");
     auto kd_v = Copy1D(kd, "kd");
@@ -311,23 +371,20 @@ class PyPolicyKernel {
     const float* mp_ptr = motion_joint_pos.data();
     const float* mv_ptr = motion_joint_vel.data();
 
-    std::string err;
-    std::shared_ptr<MotionPolicyKernel> kernel;
-    {
-      py::gil_scoped_release release;
-      auto sess = OpenBackendByType(
-          backend_type, model_path, lib_path, intra_op_threads, rknn_core_mask, &err);
-      if (!sess) {
-        throw std::runtime_error(err);
-      }
-      kernel = std::make_shared<MotionPolicyKernel>();
-      if (!kernel->init(
-              std::move(sess), cfg, def_v, kp_v, kd_v, sc_v, mq_ptr, mp_ptr, mv_ptr, &err)) {
-        throw std::runtime_error(err);
-      }
-    }
-    return std::make_shared<PyPolicyKernel>(
-        std::move(kernel), backend_type == kBackendRknn ? "rknn_c" : "onnx_c");
+    return BuildWithFallback<MotionPolicyKernel>(
+        backend_type,
+        model_path,
+        lib_path,
+        intra_op_threads,
+        rknn_core_mask,
+        fallback_onnx_path,
+        fallback_ort_lib_path,
+        [&](MotionPolicyKernel& k,
+            std::unique_ptr<RtInferenceSession> sess,
+            std::string* out_e) {
+          return k.init(
+              std::move(sess), cfg, def_v, kp_v, kd_v, sc_v, mq_ptr, mp_ptr, mv_ptr, out_e);
+        });
   }
 
   void reset(
@@ -457,6 +514,7 @@ class PyPolicyKernel {
  private:
   std::shared_ptr<RtPolicyKernel> kernel_;
   std::string backend_label_;
+  std::string fallback_reason_;
 };
 
 class PyRtControlEngine {
@@ -1077,7 +1135,9 @@ PYBIND11_MODULE(bxi_rt_native, m) {
           py::arg("default_pos"),
           py::arg("kp"),
           py::arg("kd"),
-          py::arg("action_scale"))
+          py::arg("action_scale"),
+          py::arg("fallback_onnx_path") = std::string(),
+          py::arg("fallback_ort_lib_path") = std::string())
       .def_static(
           "create_amp",
           &PyPolicyKernel::create_amp,
@@ -1090,7 +1150,9 @@ PYBIND11_MODULE(bxi_rt_native, m) {
           py::arg("kp"),
           py::arg("kd"),
           py::arg("action_scale"),
-          py::arg("subset_indices") = I32In{})
+          py::arg("subset_indices") = I32In{},
+          py::arg("fallback_onnx_path") = std::string(),
+          py::arg("fallback_ort_lib_path") = std::string())
       .def_static(
           "create_motion",
           &PyPolicyKernel::create_motion,
@@ -1113,9 +1175,12 @@ PYBIND11_MODULE(bxi_rt_native, m) {
           py::arg("motion_joint_vel"),
           py::arg("window_offsets") = std::vector<int32_t>{},
           py::arg("feature_kinds") = std::vector<uint8_t>{},
-          py::arg("feature_history_lengths") = std::vector<int32_t>{})
+          py::arg("feature_history_lengths") = std::vector<int32_t>{},
+          py::arg("fallback_onnx_path") = std::string(),
+          py::arg("fallback_ort_lib_path") = std::string())
       .def_property_readonly("action_dof", &PyPolicyKernel::action_dof)
       .def_property_readonly("backend_label", &PyPolicyKernel::backend_label)
+      .def_property_readonly("fallback_reason", &PyPolicyKernel::fallback_reason)
       .def(
           "reset",
           &PyPolicyKernel::reset,

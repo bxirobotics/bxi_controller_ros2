@@ -133,3 +133,17 @@ class RecoverState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
                 "sample_from": True,
             },
         )
+
+    def native_cache_key(self) -> object | None:
+        return ("recover", bool(self.motion_selected), id(self._active_policy), int(self.end_frame_trim))
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if (
+            self.motion_selected
+            and self._active_policy is not None
+            and compiler.bind_policy(spec, self._active_policy) >= 0
+        ):
+            spec.has_replay_finish = True
+            spec.check_finish_before_step = True
+            spec.end_frame_trim = int(self.end_frame_trim)
+            spec.kind = compiler.native.STATE_SINGLE_POLICY

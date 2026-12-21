@@ -54,3 +54,12 @@ class NormalRunState(RobotControlState, EntryFrameProvider, RunningFrameProvider
             ctx.request_state("com.bxi.basic_actions/zero_torque", trigger="safety")
             return
         self._apply_frame(ctx, self.sample_running_frame(ctx, dt, advance=True))
+
+    def native_cache_key(self) -> object | None:
+        ready = self._policy.status == "ready"
+        return ("normal_run", id(self._policy.get()) if ready else None)
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready" and compiler.bind_policy(spec, self._policy.get()) >= 0:
+            spec.check_orientation_safety = True
+            spec.kind = compiler.native.STATE_SINGLE_POLICY

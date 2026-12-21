@@ -14,16 +14,19 @@ import yaml
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+FRAMEWORK_SOURCE_ROOT = REPOSITORY_ROOT / "src" / "bxi_rl_framework"
 PACKAGE_SOURCE_ROOT = REPOSITORY_ROOT / "src" / "bxi_example_py_elf3"
-sys.path.insert(0, str(PACKAGE_SOURCE_ROOT))
+for _src in (str(FRAMEWORK_SOURCE_ROOT), str(PACKAGE_SOURCE_ROOT)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-from bxi_example_py_elf3.framework.mod_api_version import (  # noqa: E402
+from bxi_rl_framework.mod_api_version import (  # noqa: E402
     MOD_API_VERSION,
     parse_numeric_version,
     parse_version_constraint,
     version_matches,
 )
-from bxi_example_py_elf3.framework.platform.cpu_affinity import (  # noqa: E402
+from bxi_rl_framework.platform.cpu_affinity import (  # noqa: E402
     CpuAffinityRole,
     read_cpu_affinity,
 )

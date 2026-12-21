@@ -20,7 +20,7 @@ from bxi_rl_framework.runtime.native_engine import (
 
 
 def _csv_floats(value: str) -> np.ndarray:
-    return np.fromstring(value, sep=",", dtype=np.float32)
+    return np.fromstring(value.strip("[]() "), sep=",", dtype=np.float32)
 
 
 class _MotionPolicy(JointPolicy):

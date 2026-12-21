@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Generic, Protocol, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -323,6 +323,28 @@ class MotionReplayState(
             return False
         self.playing = not self.playing
         return True
+
+    def _can_run_native(self) -> bool:
+        cls = type(self)
+        return (
+            cls.on_update is MotionReplayState.on_update
+            and cls.sample_running_frame is MotionReplayState.sample_running_frame
+            and cls.get_entry_frame is MotionReplayState.get_entry_frame
+            and cls.on_enter is MotionReplayState.on_enter
+            and self._policy_handle.status == "ready"
+        )
+
+    def native_cache_key(self) -> object | None:
+        if not self._can_run_native():
+            return ("motion_replay_wait", self._policy_handle.status)
+        return ("motion_replay", id(self._policy_handle.get()), int(self.end_frame_trim))
+
+    def compile_native_spec(self, spec: Any, compiler: Any) -> None:
+        if self._can_run_native() and compiler.bind_policy(spec, self._policy_handle.get()) >= 0:
+            spec.has_replay_finish = True
+            spec.check_finish_before_step = False
+            spec.end_frame_trim = int(self.end_frame_trim)
+            spec.kind = compiler.native.STATE_SINGLE_POLICY
 
 
 __all__ = [

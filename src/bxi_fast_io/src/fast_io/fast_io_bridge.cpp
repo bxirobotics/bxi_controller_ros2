@@ -166,7 +166,7 @@ FastIoBridge::FastIoBridge(
             if (!msg || raw->stopping.load(std::memory_order_relaxed)) {
               return;
             }
-            const int64_t ts_ns = raw->node->get_clock()->now().nanoseconds();
+            const int64_t ts_ns = RtWallNowNs();
             raw->state.update_joints(
                 msg->name, msg->position, msg->velocity, msg->effort, ts_ns);
           });
@@ -481,12 +481,7 @@ bool FastIoBridge::publish_cmd(
   }
 
   if (stamp_sec < 0) {
-    int64_t now_ns;
-    try {
-      now_ns = impl_->node->now().nanoseconds();
-    } catch (...) {
-      return false;
-    }
+    const int64_t now_ns = RtWallNowNs();
     impl_->cmd_msg.header.stamp.sec = static_cast<int32_t>(now_ns / 1000000000LL);
     impl_->cmd_msg.header.stamp.nanosec =
         static_cast<uint32_t>(now_ns % 1000000000LL);

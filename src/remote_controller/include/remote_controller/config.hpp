@@ -198,5 +198,7 @@ struct RemoteConfig {
 RemoteConfig load_remote_config(const std::string &path);
 char key_from_name(const std::string &name);
 bool starts_with(const std::string &value, const std::string &prefix);
+bool parse_int_text(const std::string &text, int &value);
+bool parse_button_output_spec(const std::string &output, int &slot, int &value);
 
 }  // namespace remote_controller

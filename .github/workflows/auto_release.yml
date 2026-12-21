@@ -453,12 +453,10 @@ jobs:
       publish_draft_release: true
       specs_json: |
         [
-          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"x86_64","arch":"x86_64","signModel":"elf3","allowPostinstall":true},
-          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"rk3588","arch":"arm64","signModel":"elf3","allowPostinstall":true}
+          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"x86_64","allowPostinstall":true},
+          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"arm64","allowPostinstall":true}
         ]
     secrets:
-      BXI_OTA_SIGN_PRIV_KEY: ${{ secrets.BXI_OTA_SIGN_PRIV_KEY }}
       BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
-      BXI_OTA_SIGN_KEY_ID: ${{ secrets.BXI_OTA_SIGN_KEY_ID }}
       BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
       BXI_WEB_REPO_TOKEN: ${{ secrets.BXI_WEB_REPO_TOKEN }}

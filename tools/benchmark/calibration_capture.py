@@ -393,7 +393,7 @@ def install_from_environment() -> CaptureManager | None:
     if os.environ.get(ACTIVE_ENV) != "1":
         return None
     try:
-        from bxi_example_py_elf3.framework.inference.runtime import InferenceRuntime
+        from bxi_rl_framework.inference.runtime import InferenceRuntime
     except ModuleNotFoundError:
         return None
 

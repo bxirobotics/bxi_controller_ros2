@@ -39,3 +39,14 @@ class PdBrakeState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         self._apply_frame(ctx, self._frame(ctx))
+
+    def native_cache_key(self) -> object | None:
+        ready = self._policy.status == "ready"
+        return ("pd_brake", id(self._policy.get()) if ready else None)
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready":
+            dtgt = self._policy.get().default_target
+            compiler.populate_mapper(spec, None, dtgt.layout)
+            spec.set_fixed_pose(dtgt.position, dtgt.kp, dtgt.kd)
+            spec.kind = compiler.native.STATE_FIXED_POSE

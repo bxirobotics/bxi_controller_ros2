@@ -106,29 +106,24 @@ def install(root):
 
     def platform(module):
         cls = module.RobotControlRuntime
-        cls._run_control_cycle = timed(cls._run_control_cycle, "cycle", state=True)
+        if hasattr(cls, "_run_control_cycle"):
+            cls._run_control_cycle = timed(cls._run_control_cycle, "cycle", state=True)
 
-    def scheduler(module):
-        cls = module.ControlScheduler
-        original = cls._record_cycle
-
-        @wraps(original)
-        def record(self, result, **values):
-            if sink.enabled:
-                now = time.monotonic_ns()
-                sink.emit("scheduler", result.state, now, now, values)
-            return original(self, result, **values)
-        cls._record_cycle = record
+    def native_coord(module):
+        cls = module.NativeControlCoordinator
+        if hasattr(cls, "_on_sync_callback"):
+            cls._on_sync_callback = timed(cls._on_sync_callback, "sync_cycle")
 
     def demo(module):
         cls = module.BxiExample
         for method, name in (("actuator_callback", "feedback"), ("imu_callback", "imu"),
                              ("snapshot_control_inputs", "snapshot"), ("publish_motor_frame", "cmd_pub")):
-            setattr(cls, method, timed(getattr(cls, method), name, header=name in {"feedback", "imu"}))
+            if hasattr(cls, method):
+                setattr(cls, method, timed(getattr(cls, method), name, header=name in {"feedback", "imu"}))
 
-    targets = {"bxi_example_py_elf3.framework.inference.runtime": inference,
-               "bxi_example_py_elf3.framework.platform.runtime": platform,
-               "bxi_example_py_elf3.framework.runtime.control_scheduler": scheduler,
+    targets = {"bxi_rl_framework.inference.runtime": inference,
+               "bxi_rl_framework.platform.runtime": platform,
+               "bxi_rl_framework.runtime.native_engine": native_coord,
                "bxi_example_py_elf3.bxi_example_demo": demo}
 
     class Instrument(MetaPathFinder):

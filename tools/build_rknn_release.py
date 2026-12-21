@@ -9,10 +9,13 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 MODS = ROOT / "src/bxi_example_py_elf3/mods"
-sys.path.insert(0, str(MODS.parent))
+FRAMEWORK_SRC = ROOT / "src/bxi_rl_framework"
+for _src in (str(FRAMEWORK_SRC), str(MODS.parent)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-from bxi_example_py_elf3.framework.inference.model import ModelSpec  # noqa: E402
-from bxi_example_py_elf3.framework.inference.backends.rknn_builder import (  # noqa: E402
+from bxi_rl_framework.inference.model import ModelSpec  # noqa: E402
+from bxi_rl_framework.inference.backends.rknn_builder import (  # noqa: E402
     prepare_rknn_artifact,
 )
 

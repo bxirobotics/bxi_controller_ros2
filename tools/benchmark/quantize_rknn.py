@@ -16,16 +16,18 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FRAMEWORK_SOURCE = ROOT / "src/bxi_rl_framework"
 PACKAGE_SOURCE = ROOT / "src/bxi_example_py_elf3"
 DEFAULT_CACHE = ROOT / "tools/benchmark/cache/rknn"
 RKNN_CONVERT_ENV = "BXI_RKNN_CONVERT_ON_LOAD"
-if str(PACKAGE_SOURCE) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_SOURCE))
+for _src in (str(FRAMEWORK_SOURCE), str(PACKAGE_SOURCE)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-from bxi_example_py_elf3.framework.inference.backends.rknn_builder import (  # noqa: E402
+from bxi_rl_framework.inference.backends.rknn_builder import (  # noqa: E402
     prepare_rknn_artifact,
 )
-from bxi_example_py_elf3.framework.inference.model import (  # noqa: E402
+from bxi_rl_framework.inference.model import (  # noqa: E402
     ModelSpec,
     RknnArtifact,
 )

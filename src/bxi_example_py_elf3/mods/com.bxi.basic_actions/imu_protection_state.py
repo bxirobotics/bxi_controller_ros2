@@ -55,3 +55,11 @@ class ImuProtectionState(
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         self._apply_frame(ctx, self._current_frame(ctx))
+
+    def native_cache_key(self) -> object | None:
+        return ("imu_protection", float(self._kp_value), float(self._kd_value))
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        spec.kind = compiler.native.STATE_IMU_PROTECTION
+        spec.protection_kp = float(self._kp_value)
+        spec.protection_kd = float(self._kd_value)

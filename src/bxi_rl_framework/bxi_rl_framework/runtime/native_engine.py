@@ -16,9 +16,14 @@ import bxi_rt_native
 import numpy as np
 from numpy.typing import NDArray
 
+import warnings
+
 from bxi_rl_framework.inference.backends.onnxruntime import onnx_intra_op_threads
 from bxi_rl_framework.inference.model import ModelSpec, OnnxArtifact, RknnArtifact
-from bxi_rl_framework.inference.runtime import rknn_enabled_by_env
+from bxi_rl_framework.inference.runtime import (
+    get_default_runtime_logger,
+    rknn_enabled_by_env,
+)
 
 _MOTION_SLOT_NAMES = (
     "mode",
@@ -80,6 +85,8 @@ class NativeModelInfo:
     metadata: dict[str, str]
     input_shapes: dict[str, tuple[object, ...]]
     output_shapes: dict[str, tuple[object, ...]]
+    fallback_onnx_path: str = ""
+    fallback_ort_lib_path: str = ""
 
 
 def _pb_fields(buf: memoryview):
@@ -203,36 +210,62 @@ def resolve_native_model(model: str | Path | ModelSpec, *, backend: str = "auto"
         f_meta, f_in, f_out = _inspect_onnx_file(onnx_path)
         meta, in_shapes, out_shapes = meta or f_meta, in_shapes or f_in, out_shapes or f_out
 
+    ort_lib = locate_onnxruntime_shared_library()
+    has_onnx = onnx_path is not None and onnx_path.is_file()
     if rknn_path is not None and rknn_path.is_file() and (backend == "rknn" or (backend == "auto" and rknn_enabled_by_env())):
+        fb_onnx = str(onnx_path) if (backend == "auto" and has_onnx) else ""
+        fb_ort = ort_lib if fb_onnx else ""
         return NativeModelInfo(
             bxi_rt_native.BACKEND_RKNN, str(rknn_path), os.environ.get("BXI_RKNN_LIB", ""),
             core_mask, meta, in_shapes, out_shapes,
+            fallback_onnx_path=fb_onnx, fallback_ort_lib_path=fb_ort,
         )
-    if onnx_path is None or not onnx_path.is_file():
+    if not has_onnx:
         raise FileNotFoundError(f"cannot resolve native model file from {model!r}")
     return NativeModelInfo(
-        bxi_rt_native.BACKEND_ONNX, str(onnx_path), locate_onnxruntime_shared_library(),
+        bxi_rt_native.BACKEND_ONNX, str(onnx_path), ort_lib,
         0, meta, in_shapes, out_shapes,
     )
+
+
+def _warn_if_kernel_fell_back(
+    info: NativeModelInfo, kernel: bxi_rt_native.PolicyKernel
+) -> bxi_rt_native.PolicyKernel:
+    reason = getattr(kernel, "fallback_reason", "")
+    if reason:
+        msg = (
+            f"[RL] RKNN 原生推理初始化失败，已自动回退 ONNXRuntime "
+            f"rknn={info.model_path} onnx={info.fallback_onnx_path} reason={reason}"
+        )
+        logger = get_default_runtime_logger()
+        if logger is not None:
+            logger.warning(msg)
+        else:
+            warnings.warn(msg, RuntimeWarning, stacklevel=2)
+    return kernel
 
 
 def create_normal_kernel(
     info: NativeModelInfo, default_pos: Any, kp: Any, kd: Any, action_scale: Any
 ) -> bxi_rt_native.PolicyKernel:
-    return bxi_rt_native.PolicyKernel.create_normal(
+    kernel = bxi_rt_native.PolicyKernel.create_normal(
         info.backend_type, info.model_path, info.lib_path, onnx_intra_op_threads(), info.core_mask,
         default_pos, kp, kd, action_scale,
+        info.fallback_onnx_path, info.fallback_ort_lib_path,
     )
+    return _warn_if_kernel_fell_back(info, kernel)
 
 
 def create_amp_kernel(
     info: NativeModelInfo, default_pos: Any, kp: Any, kd: Any, action_scale: Any,
     subset_indices: Sequence[int] | NDArray[np.integer] = (),
 ) -> bxi_rt_native.PolicyKernel:
-    return bxi_rt_native.PolicyKernel.create_amp(
+    kernel = bxi_rt_native.PolicyKernel.create_amp(
         info.backend_type, info.model_path, info.lib_path, onnx_intra_op_threads(), info.core_mask,
         default_pos, kp, kd, action_scale, np.asarray(subset_indices, dtype=np.int32),
+        info.fallback_onnx_path, info.fallback_ort_lib_path,
     )
+    return _warn_if_kernel_fell_back(info, kernel)
 
 
 def create_motion_kernel(
@@ -252,7 +285,7 @@ def create_motion_kernel(
             if fname not in _FEATURE_KIND:
                 raise ValueError(f"unsupported motion observation feature: {fname!r}")
             feature_kinds.append(_FEATURE_KIND[fname])
-    return bxi_rt_native.PolicyKernel.create_motion(
+    kernel = bxi_rt_native.PolicyKernel.create_motion(
         backend_type=info.backend_type, model_path=info.model_path, lib_path=info.lib_path,
         intra_op_threads=onnx_intra_op_threads(), rknn_core_mask=info.core_mask,
         is_history_mode=bool(is_history_mode), include_gravity=bool(include_gravity),
@@ -261,7 +294,10 @@ def create_motion_kernel(
         motion_quat_wxyz=mq, motion_joint_pos=motion_joint_pos, motion_joint_vel=motion_joint_vel,
         window_offsets=[int(v) for v in window_offsets], feature_kinds=feature_kinds,
         feature_history_lengths=[int(v) for v in observation_history_lengths],
+        fallback_onnx_path=info.fallback_onnx_path,
+        fallback_ort_lib_path=info.fallback_ort_lib_path,
     )
+    return _warn_if_kernel_fell_back(info, kernel)
 
 
 class _MotionSlotNamespace:
@@ -280,15 +316,12 @@ class NativeControlCoordinator:
             raise RuntimeError("active FastIoBridge is required for NativeControlCoordinator")
         self._runtime = runtime
         self._framework = runtime.framework
-        self._builtin_ids = {
-            mod.id for mod in self._framework.mod_runtime.mods
-            if mod.root.parent.resolve() == runtime._built_in_mod_root
-        }
         self._platform = runtime._platform
         self._fast_io = fast_io
         self._plan_gen = 0
         self._robot_configured = False
         self._native_states: set[str] = set()
+        self._compiled_slots: dict[str, tuple[object, int]] = {}
         self._native_transition = None
         self._source_slot = -1
         self._requests: list[tuple[Future[bool], str, dict[str, Any]]] = []
@@ -315,6 +348,12 @@ class NativeControlCoordinator:
             sorted(control_cpus) if control_cpus else (), int(cfg.realtime_priority),
             self._on_sync_callback, self._on_warn_callback, self._on_fatal_callback,
         )
+        res_mgr = getattr(self._framework, "resources", None)
+        if hasattr(res_mgr, "set_completion_callback"):
+            res_mgr.set_completion_callback(self._on_async_prep_complete)
+        node_mgr = getattr(self._framework, "node_manager", None)
+        if hasattr(node_mgr, "set_prepare_completion_callback"):
+            node_mgr.set_prepare_completion_callback(self._on_async_prep_complete)
 
     @property
     def is_running(self) -> bool:
@@ -360,7 +399,18 @@ class NativeControlCoordinator:
                 self._running = False
                 self._reject_requests()
 
+    def _on_async_prep_complete(self) -> None:
+        eng = self._engine
+        if eng is not None:
+            eng.request_sync()
+
     def close(self) -> None:
+        res_mgr = getattr(self._framework, "resources", None)
+        if hasattr(res_mgr, "set_completion_callback"):
+            res_mgr.set_completion_callback(None)
+        node_mgr = getattr(self._framework, "node_manager", None)
+        if hasattr(node_mgr, "set_prepare_completion_callback"):
+            node_mgr.set_prepare_completion_callback(None)
         engine = self._engine
         if engine is None:
             return
@@ -638,11 +688,19 @@ class NativeControlCoordinator:
         self._engine.sync_last_frame(last.qpos, last.vel, last.torque, last.kp, last.kd)
         self._robot_configured = True
 
-    def _attach_policy(self, policy_obj: Any) -> int:
+    @property
+    def native(self) -> Any:
+        return bxi_rt_native
+
+    @property
+    def robot_layout(self) -> Any:
+        return self._framework.robot_layout
+
+    def attach_policy(self, policy_obj: Any) -> int:
         kernel = getattr(policy_obj, "_native_policy", None)
         return -1 if self._engine is None or kernel is None else int(self._engine.attach_policy(kernel))
 
-    def _populate_mapper(self, spec: bxi_rt_native.StateSpec, obs_layout: Any, act_layout: Any) -> None:
+    def populate_mapper(self, spec: bxi_rt_native.StateSpec, obs_layout: Any, act_layout: Any) -> None:
         robot_layout = self._framework.robot_layout
         robot_dof = int(robot_layout.dof_num)
         if obs_layout is not None:
@@ -655,15 +713,43 @@ class NativeControlCoordinator:
                 b._missing_indices, b._missing_position, b._missing_kp, b._missing_kd,
             )
 
-    def _bind_policy(self, spec: bxi_rt_native.StateSpec, pol: Any) -> int:
-        pid = self._attach_policy(pol)
+    def bind_policy(self, spec: bxi_rt_native.StateSpec, pol: Any) -> int:
+        pid = self.attach_policy(pol)
         if pid >= 0:
-            self._populate_mapper(spec, pol.joint_contract.observation, pol.joint_contract.action)
+            self.populate_mapper(spec, pol.joint_contract.observation, pol.joint_contract.action)
             spec.primary_policy_id = pid
         return pid
 
+    def _update_state_after_rule(self, state_name: str, slot: int) -> None:
+        assert self._engine is not None
+        sm = self._framework.state_machine
+        next_after = min(
+            (
+                r.after
+                for i, r in enumerate(sm._rules.get(state_name, ()))
+                if r.after is not None and (state_name, i) not in sm._fired_after_rules
+            ),
+            default=-1.0,
+        )
+        self._engine.set_state_after_rule(slot, float(next_after))
+
     def _compile_single_state(self, state: Any) -> int:
         assert self._engine is not None
+        key_fn = getattr(state, "native_cache_key", None)
+        inner_key = key_fn() if callable(key_fn) else None
+        prof_name = getattr(state, "speed_profile_name", None)
+        cache_key = (
+            None
+            if inner_key is None
+            else (inner_key, state.inference_hz, prof_name)
+        )
+        cached = self._compiled_slots.get(state.name)
+        if cache_key is not None and cached is not None and cached[0] == cache_key:
+            slot = cached[1]
+            self._engine.set_state_playing(slot, bool(getattr(state, "playing", True)))
+            self._update_state_after_rule(state.name, slot)
+            return slot
+
         spec = bxi_rt_native.StateSpec()
         spec.state_id = int(state.state_id)
         hz = float(state.inference_hz) if state.inference_hz is not None else (1.0 / self._runtime.config.period_sec)
@@ -673,7 +759,6 @@ class NativeControlCoordinator:
         spec.playing = bool(getattr(state, "playing", True))
         spec.kind = bxi_rt_native.STATE_PYTHON_FALLBACK
 
-        prof_name = getattr(state, "speed_profile_name", None)
         profiles = getattr(self._framework, "speed_profiles", {})
         if prof_name and isinstance(profiles.get(prof_name), dict):
             p = profiles[prof_name]
@@ -684,90 +769,20 @@ class NativeControlCoordinator:
                 c("yaw_scale", 1.0), c("yaw_min", -1e9), c("yaw_max", 1e9),
             )
 
-        cls, cls_name = type(state), type(state).__name__
-        from bxi_rl_framework.mod_api.states import MotionReplayState
-
-        if state.name.partition("/")[0] in self._builtin_ids:
-            if cls_name == "ZeroTorqueState":
-                spec.kind = bxi_rt_native.STATE_ZERO_TORQUE
-            elif cls_name == "ImuProtectionState":
-                spec.kind = bxi_rt_native.STATE_IMU_PROTECTION
-                spec.protection_kp = float(getattr(state, "_kp_value", 20.0))
-                spec.protection_kd = float(getattr(state, "_kd_value", 2.0))
-            elif cls_name == "InitialPosState":
-                from bxi_example_py_elf3.policies.joints import ELF3_POLICY_JOINTS
-
-                self._populate_mapper(spec, None, ELF3_POLICY_JOINTS)
-                spec.set_fixed_pose(state._TARGET_POSITION, state._KP, state._KD)
-                spec.kind = bxi_rt_native.STATE_FIXED_POSE
-            elif cls_name == "PdBrakeState" and state._policy.status == "ready":
-                dtgt = state._policy.get().default_target
-                self._populate_mapper(spec, None, dtgt.layout)
-                spec.set_fixed_pose(dtgt.position, dtgt.kp, dtgt.kd)
-                spec.kind = bxi_rt_native.STATE_FIXED_POSE
-            elif cls_name == "NormalState" and state._policy.status == "ready":
-                walk_pol = getattr(state, "_walk", None) or state._policy.get()
-                stand_pol = getattr(state, "_stand", None)
-                pid_s = self._attach_policy(stand_pol) if stand_pol else -1
-                if (stand_pol is None or pid_s >= 0) and self._bind_policy(spec, walk_pol) >= 0:
-                    spec.secondary_policy_id = pid_s
-                    spec.check_orientation_safety = True
-                    spec.kind = bxi_rt_native.STATE_NORMAL_WALK_STAND
-            elif cls_name in {"NormalRunState", "AmpRunState"} and state._policy.status == "ready":
-                if self._bind_policy(spec, state._policy.get()) >= 0:
-                    spec.check_orientation_safety = True
-                    if cls_name == "AmpRunState":
-                        spec.use_xy_ema, spec.xy_ema_prev_weight = True, 0.98
-                    spec.kind = bxi_rt_native.STATE_SINGLE_POLICY
-            elif cls_name == "DanceState" and state._policy.status == "ready":
-                if self._bind_policy(spec, state._policy.get()) >= 0:
-                    spec.check_orientation_safety = True
-                    spec.has_replay_finish = spec.check_finish_before_step = True
-                    spec.end_frame_trim = 0
-                    spec.kind = bxi_rt_native.STATE_SINGLE_POLICY
-            elif isinstance(state, MotionReplayState) and cls.on_update is MotionReplayState.on_update and state._policy_handle.status == "ready":
-                if self._bind_policy(spec, state._policy_handle.get()) >= 0:
-                    spec.has_replay_finish, spec.check_finish_before_step = True, False
-                    spec.end_frame_trim = int(state.end_frame_trim)
-                    spec.kind = bxi_rt_native.STATE_SINGLE_POLICY
-            elif cls_name == "RecoverState" and getattr(state, "motion_selected", False):
-                pol = getattr(state, "_active_policy", None)
-                if pol is not None and self._bind_policy(spec, pol) >= 0:
-                    spec.has_replay_finish = spec.check_finish_before_step = True
-                    spec.end_frame_trim = int(state.end_frame_trim)
-                    spec.kind = bxi_rt_native.STATE_SINGLE_POLICY
-            elif cls_name == "ApplauseState" and state._policy.status == "ready" and state._clip.status == "ready":
-                pol, clip = state._policy.get(), state._clip.get()
-                if self._bind_policy(spec, pol) >= 0:
-                    c_pos = np.asarray(clip.positions, dtype=np.float32)
-                    if c_pos.ndim != 2 or c_pos.shape[1] != len(state.arm_joints):
-                        raise ValueError("applause clip does not match arm joint layout")
-                    spec.check_orientation_safety = spec.has_replay_finish = True
-                    spec.set_applause_clip(float(clip.fps), [pol.output.joints.layout.index(n) for n in state.arm_joints], c_pos)
-                    spec.kind = bxi_rt_native.STATE_APPLAUSE_OVERLAY
-            elif cls_name == "HelloState" and state._policy.status == "ready":
-                pol = state._policy.get()
-                if self._bind_policy(spec, pol) >= 0:
-                    rl, pl = self._framework.robot_layout, pol.output.joints.layout
-                    wave = ("r_shoulder_y_joint", "r_shoulder_z_joint", "r_elbow_y_joint")
-                    spec.hello_wave_robot_indices = [rl.index(n) if n in rl.names else -1 for n in wave]
-                    spec.hello_wave_kp = [float(pol.output.joints.kp[pl.index(n)]) for n in wave]
-                    spec.hello_wave_kd = [float(pol.output.joints.kd[pl.index(n)]) for n in wave]
-                    spec.hello_head_robot_indices = [rl.index(n) if n in rl.names else -1 for n in ("head_y_joint", "head_z_joint")]
-                    spec.hello_head_kp, spec.hello_head_kd = float(state.HEAD_KP), float(state.HEAD_KD)
-                    spec.check_orientation_safety = True
-                    spec.kind = bxi_rt_native.STATE_HELLO_OVERLAY
+        compile_fn = getattr(state, "compile_native_spec", None)
+        if callable(compile_fn):
+            compile_fn(spec, self)
 
         slot = int(self._engine.register_state(spec))
         if slot < 0:
             raise RuntimeError(f"failed to register state {state.name}")
-        (self._native_states.add if spec.kind != bxi_rt_native.STATE_PYTHON_FALLBACK else self._native_states.discard)(state.name)
-        sm = self._framework.state_machine
-        next_after = min(
-            (r.after for i, r in enumerate(sm._rules.get(state.name, ())) if r.after is not None and (state.name, i) not in sm._fired_after_rules),
-            default=-1.0,
-        )
-        self._engine.set_state_after_rule(slot, float(next_after))
+        if spec.kind != bxi_rt_native.STATE_PYTHON_FALLBACK:
+            self._native_states.add(state.name)
+        else:
+            self._native_states.discard(state.name)
+        if cache_key is not None:
+            self._compiled_slots[state.name] = (cache_key, slot)
+        self._update_state_after_rule(state.name, slot)
         return slot
 
     def _compile_transition_steps(self, plan: Any) -> list[bxi_rt_native.TransitionStepSpec]:
@@ -823,8 +838,15 @@ class NativeControlCoordinator:
                 steps = self._compile_transition_steps(active.transition.plan)
             native = bool(steps)
         self._native_transition = active if native else None
-        needs_sync = sm._pending is not None or sm._preparing is not None
-        self._uses_python_cycle = (not native) or needs_sync
+        prep_done = False
+        if sm._preparing is not None and sm._preparing.rule.to_state is not None:
+            prep_target = sm._states.get(sm._preparing.rule.to_state)
+            if prep_target is not None:
+                r_st = sm._state_resource_status(prep_target)
+                n_st, _ = sm._state_node_status(prep_target.name)
+                prep_done = (r_st != "loading" and n_st != "loading")
+        needs_sync = (sm._pending is not None) or prep_done
+        self._uses_python_cycle = (not native) or (sm._pending is not None)
         self._plan_gen += 1
         self._engine.commit_plan(self._plan_gen, True, slot if native else -1, bool(steps), slot, target, steps)
         if native and needs_sync:

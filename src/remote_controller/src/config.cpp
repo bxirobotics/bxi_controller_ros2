@@ -121,28 +121,6 @@ std::string join_ints(const std::set<int> &values)
     return stream.str();
 }
 
-bool parse_int_text(const std::string &text, int &value)
-{
-    if (text.empty()) {
-        return false;
-    }
-
-    std::size_t index = 0;
-    if (text[index] == '-' || text[index] == '+') {
-        ++index;
-    }
-    if (index >= text.size()) {
-        return false;
-    }
-    for (; index < text.size(); ++index) {
-        if (!std::isdigit(static_cast<unsigned char>(text[index]))) {
-            return false;
-        }
-    }
-    value = std::atoi(text.c_str());
-    return true;
-}
-
 char required_key_from_name(const std::string &name, const std::string &field)
 {
     const char key = key_from_name(name);
@@ -189,32 +167,33 @@ void load_keyboard_signal(
             throw std::runtime_error("keyboard axis source " + signal + ".hold_ms must be >= 0");
         }
 
+        struct AxisRoleTarget {
+            const char *role;
+            std::string *source_out;
+            char *neg_out;
+            char *pos_out;
+        };
+        const AxisRoleTarget targets[] = {
+            {"vx", &keyboard.vx_source, &keyboard.forward, &keyboard.backward},
+            {"vy", &keyboard.vy_source, &keyboard.strafe_left, &keyboard.strafe_right},
+            {"yaw", &keyboard.yaw_source, &keyboard.yaw_left, &keyboard.yaw_right},
+        };
         const std::string role = tail_name(signal);
-        if (role == "vx") {
-            keyboard.vx_source = signal;
-            if (negative != '\0') {
-                keyboard.forward = negative;
+        bool matched = false;
+        for (const auto &target : targets) {
+            if (role == target.role) {
+                *target.source_out = signal;
+                if (negative != '\0') {
+                    *target.neg_out = negative;
+                }
+                if (positive != '\0') {
+                    *target.pos_out = positive;
+                }
+                matched = true;
+                break;
             }
-            if (positive != '\0') {
-                keyboard.backward = positive;
-            }
-        } else if (role == "vy") {
-            keyboard.vy_source = signal;
-            if (negative != '\0') {
-                keyboard.strafe_left = negative;
-            }
-            if (positive != '\0') {
-                keyboard.strafe_right = positive;
-            }
-        } else if (role == "yaw") {
-            keyboard.yaw_source = signal;
-            if (negative != '\0') {
-                keyboard.yaw_left = negative;
-            }
-            if (positive != '\0') {
-                keyboard.yaw_right = positive;
-            }
-        } else {
+        }
+        if (!matched) {
             throw std::runtime_error(
                 "keyboard axis source " + signal + " must end with vx, vy, or yaw");
         }
@@ -891,22 +870,7 @@ void load_system_services(const YAML::Node &node, RemoteConfig &config)
 
 bool parse_btn_output(const std::string &output, int &slot, int &value)
 {
-    if (!starts_with(output, "btn_")) {
-        return false;
-    }
-    const auto eq_pos = output.find('=');
-    const std::string slot_text = output.substr(
-        4,
-        eq_pos == std::string::npos ? std::string::npos : eq_pos - 4);
-    if (!parse_int_text(slot_text, slot)) {
-        return false;
-    }
-    if (eq_pos == std::string::npos) {
-        value = 1;
-    } else if (!parse_int_text(output.substr(eq_pos + 1), value)) {
-        return false;
-    }
-    return slot >= 1 && slot <= kButtonSlotCount;
+    return parse_button_output_spec(output, slot, value);
 }
 
 void warn_unknown_root_keys(const YAML::Node &root, RemoteConfig &config)
@@ -1282,6 +1246,48 @@ bool starts_with(const std::string &value, const std::string &prefix)
 {
     return value.size() >= prefix.size() &&
            value.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool parse_int_text(const std::string &text, int &value)
+{
+    if (text.empty()) {
+        return false;
+    }
+
+    std::size_t index = 0;
+    if (text[index] == '-' || text[index] == '+') {
+        ++index;
+    }
+    if (index >= text.size()) {
+        return false;
+    }
+    for (; index < text.size(); ++index) {
+        if (!std::isdigit(static_cast<unsigned char>(text[index]))) {
+            return false;
+        }
+    }
+    value = std::atoi(text.c_str());
+    return true;
+}
+
+bool parse_button_output_spec(const std::string &output, int &slot, int &value)
+{
+    if (!starts_with(output, "btn_")) {
+        return false;
+    }
+    const auto eq_pos = output.find('=');
+    const std::string slot_text = output.substr(
+        4,
+        eq_pos == std::string::npos ? std::string::npos : eq_pos - 4);
+    if (!parse_int_text(slot_text, slot) || slot < 1 || slot > kButtonSlotCount) {
+        return false;
+    }
+    if (eq_pos == std::string::npos) {
+        value = 1;
+    } else if (!parse_int_text(output.substr(eq_pos + 1), value)) {
+        return false;
+    }
+    return true;
 }
 
 char key_from_name(const std::string &name)

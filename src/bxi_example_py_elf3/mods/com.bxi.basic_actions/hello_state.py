@@ -175,3 +175,26 @@ class HelloState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
             return False
         self.playing = not self.playing
         return True
+
+    def native_cache_key(self) -> object | None:
+        ready = self._policy.status == "ready"
+        return ("hello", id(self._policy.get()) if ready else None)
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready":
+            pol = self._policy.get()
+            if compiler.bind_policy(spec, pol) >= 0:
+                rl, pl = compiler.robot_layout, pol.output.joints.layout
+                wave = HELLO_WAVE_JOINTS.names
+                spec.hello_wave_robot_indices = [
+                    rl.index(n) if n in rl.names else -1 for n in wave
+                ]
+                spec.hello_wave_kp = [float(pol.output.joints.kp[pl.index(n)]) for n in wave]
+                spec.hello_wave_kd = [float(pol.output.joints.kd[pl.index(n)]) for n in wave]
+                spec.hello_head_robot_indices = [
+                    rl.index(n) if n in rl.names else -1 for n in HELLO_HEAD_JOINTS.names
+                ]
+                spec.hello_head_kp = float(self.HEAD_KP)
+                spec.hello_head_kd = float(self.HEAD_KD)
+                spec.check_orientation_safety = True
+                spec.kind = compiler.native.STATE_HELLO_OVERLAY

@@ -331,6 +331,7 @@ class ModNodeManager:
         self._prepared_states: set[str] = set()
         self._preparing_states: set[str] = set()
         self._prepare_errors: dict[str, Exception] = {}
+        self._prepare_completion_callback: Callable[[], None] | None = None
         self._parameter_directory: Path | None = None
         self._parameter_files: dict[str, Path] = {}
         self._closed = False
@@ -378,6 +379,12 @@ class ModNodeManager:
                 self._prepared_states.discard(state_name)
                 self._reconcile_safely()
                 raise
+
+    def set_prepare_completion_callback(
+        self, callback: Callable[[], None] | None
+    ) -> None:
+        """Register an async completion wakeup callback for state-scoped nodes."""
+        self._prepare_completion_callback = callback
 
     def request_prepare_state(self, state_name: str) -> str:
         """Non-blocking state node preparation safe for the real-time control thread."""
@@ -448,6 +455,12 @@ class ModNodeManager:
                 self._reconcile_safely()
             finally:
                 self._preparing_states.discard(state_name)
+        cb = self._prepare_completion_callback
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     def _reconcile_safely_locked(self) -> None:
         with self._lifecycle_lock:

@@ -24,16 +24,18 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FRAMEWORK_SOURCE = ROOT / "src/bxi_rl_framework"
 PACKAGE_SOURCE = ROOT / "src/bxi_example_py_elf3"
-if str(PACKAGE_SOURCE) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_SOURCE))
+for _src in (str(FRAMEWORK_SOURCE), str(PACKAGE_SOURCE)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-from bxi_example_py_elf3.framework.inference.backends import (  # noqa: E402
+from bxi_rl_framework.inference.backends import (  # noqa: E402
     OnnxBackendFactory,
     OpenVinoBackendFactory,
     RknnBackendFactory,
 )
-from bxi_example_py_elf3.framework.inference.model import (  # noqa: E402
+from bxi_rl_framework.inference.model import (  # noqa: E402
     ModelSpec,
     OnnxArtifact,
     OpenVinoArtifact,

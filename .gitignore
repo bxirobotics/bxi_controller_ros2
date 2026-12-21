@@ -1,64 +1,21 @@
-# ROS 2 / colcon build outputs
+# Colcon / ROS 2 workspace artifacts
 /build/
 /install/
 /log/
-/bxi_hw_release/
 
-# ROS runtime data
-rosbag2_*/
-**/.ros/
-MUJOCO_LOG.TXT
-
-# Python bytecode, test and analysis caches
+# Python bytecode & packaging
 __pycache__/
 *.py[cod]
+*$py.class
+*.egg-info/
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# C/C++ build outputs & editor caches
+compile_commands.json
 .cache/
-.coverage
-.coverage.*
-htmlcov/
-
-# Local Python environments and packaged-runtime smoke tests
-/.test_pack/
-/.venv/
-/venv/
-
-# Benchmark outputs and generated caches
-/benchmarks/cache/
-/benchmarks/results/
-/tools/**/cache/
-/tools/**/results/
-
-# Generated RKNN artifacts and conversion locks
-*.rknn
-*.rknn.build.json
-*.build.lock
-
-# Local/private source trees
-/src/livox_ros_driver2/
-/src/bxi_example_py_elf3/mods/private_mods/
-/src/bxi_example_py_elf3/mods/private_git_mods/
-/src/bxi_example_py_elf3/test/*
-!/src/bxi_example_py_elf3/test/test_transition_logging.py
-!/src/bxi_example_py_elf3/test/test_imu_freshness.py
-!/src/bxi_example_py_elf3/test/test_imu_diagnostics.py
-!/src/bxi_example_py_elf3/test/test_control_efficiency.py
-!/src/bxi_example_py_elf3/test/test_native_engine.py
-!/src/bxi_example_py_elf3/test/test_joint_io.py
-
-# Local editor, agent and documentation workspaces
-/.vscode/
-/.idea/
-/.wiki/
-/.codewhale/
-/.codex/
-/.deepseek/
-
-# Local environment files
-.env
-.env.*
-!.env.example
-
-# OS metadata
-.DS_Store
-Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

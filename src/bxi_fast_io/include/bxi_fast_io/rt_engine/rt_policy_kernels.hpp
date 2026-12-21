@@ -131,6 +131,8 @@ class RtPolicyKernel {
     return false;
   }
 
+  virtual bool reset_on_state_entry() const noexcept { return false; }
+
   const float* target_pos() const noexcept { return target_pos_.data(); }
   const float* kp() const noexcept { return kp_.data(); }
   const float* kd() const noexcept { return kd_.data(); }
@@ -160,6 +162,8 @@ class NormalPolicyKernel final : public RtPolicyKernel {
       std::string* out_error = nullptr);
 
   void reset(const RtObservationInput& obs) noexcept override;
+
+  bool reset_on_state_entry() const noexcept override { return true; }
 
   bool step(
       const RtObservationInput& obs,

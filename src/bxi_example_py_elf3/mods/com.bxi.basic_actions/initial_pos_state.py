@@ -57,3 +57,11 @@ class InitialPosState(RobotControlState, EntryFrameProvider, RunningFrameProvide
 
     def on_update(self, ctx: RobotControlContext, dt: float) -> None:
         self._apply_frame(ctx, self._frame(ctx))
+
+    def native_cache_key(self) -> object | None:
+        return "initial_pos"
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        compiler.populate_mapper(spec, None, ELF3_POLICY_JOINTS)
+        spec.set_fixed_pose(self._TARGET_POSITION, self._KP, self._KD)
+        spec.kind = compiler.native.STATE_FIXED_POSE

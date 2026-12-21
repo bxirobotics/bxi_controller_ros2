@@ -36,11 +36,17 @@ if(BXI_DEPTH_CAMERA_USE_REALSENSE2_CAMERA_MSGS)
   find_package(realsense2_camera_msgs QUIET)
 endif()
 
+include(CheckCXXCompilerFlag)
+set(BXI_DEPTH_OPT_FLAGS -O3)
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" BXI_SYSTEM_PROCESSOR)
 if(BXI_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
   set(BXI_VENDOR_PLATFORM "linux-x86_64")
 elseif(BXI_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
   set(BXI_VENDOR_PLATFORM "linux-aarch64")
+  check_cxx_compiler_flag("-mcpu=cortex-a76" BXI_DEPTH_HAS_CORTEX_A76)
+  if(BXI_DEPTH_HAS_CORTEX_A76)
+    list(APPEND BXI_DEPTH_OPT_FLAGS -mcpu=cortex-a76)
+  endif()
 else()
   message(FATAL_ERROR
     "bxi_depth_camera has no SDK bundle for CMAKE_SYSTEM_PROCESSOR="
@@ -119,16 +125,18 @@ else()
   target_compile_definitions(bxi_depth_camera_core PUBLIC
     BXI_DEPTH_CAMERA_HAS_RGBD_MSG=0)
 endif()
-target_compile_options(bxi_depth_camera_core PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(bxi_depth_camera_core PRIVATE -Wall -Wextra -Wpedantic ${BXI_DEPTH_OPT_FLAGS})
 set_target_properties(bxi_depth_camera_core PROPERTIES
   BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
   INSTALL_RPATH "$ORIGIN"
 )
 
 add_executable(cameras src/main.cpp)
+target_compile_options(cameras PRIVATE -Wall -Wextra -Wpedantic ${BXI_DEPTH_OPT_FLAGS})
 target_link_libraries(cameras bxi_depth_camera_core)
 set_target_properties(cameras PROPERTIES INSTALL_RPATH "$ORIGIN/..")
 
+# Compile src/inspect.cpp once and dispatch behavior via argv[0] / --tool-mode.
 add_executable(cameras-inspect src/inspect.cpp)
 target_link_libraries(cameras-inspect
   ob::OrbbecSDK
@@ -137,48 +145,40 @@ target_link_libraries(cameras-inspect
 target_compile_definitions(cameras-inspect PRIVATE
   BXI_DEPTH_CAMERA_TOOL_MODE=0
 )
-target_compile_options(cameras-inspect PRIVATE -Wall -Wextra -Wpedantic)
+target_compile_options(cameras-inspect PRIVATE -Wall -Wextra -Wpedantic ${BXI_DEPTH_OPT_FLAGS})
 set_target_properties(cameras-inspect PROPERTIES
   BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
   INSTALL_RPATH "$ORIGIN/.."
 )
-
-add_executable(cameras-validate src/inspect.cpp)
-target_link_libraries(cameras-validate
-  ob::OrbbecSDK
-  realsense2::realsense2
-)
-target_compile_definitions(cameras-validate PRIVATE
-  BXI_DEPTH_CAMERA_TOOL_MODE=1
-)
-target_compile_options(cameras-validate PRIVATE -Wall -Wextra -Wpedantic)
-set_target_properties(cameras-validate PROPERTIES
-  BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
-  INSTALL_RPATH "$ORIGIN/.."
-)
-
-add_executable(cameras-fps-test src/inspect.cpp)
-target_link_libraries(cameras-fps-test
-  ob::OrbbecSDK
-  realsense2::realsense2
-)
-target_compile_definitions(cameras-fps-test PRIVATE
-  BXI_DEPTH_CAMERA_TOOL_MODE=2
-)
-target_compile_options(cameras-fps-test PRIVATE -Wall -Wextra -Wpedantic)
-set_target_properties(cameras-fps-test PROPERTIES
-  BUILD_RPATH "${BXI_ORBBEC_ROOT}/lib;${BXI_REALSENSE_ROOT}/lib"
-  INSTALL_RPATH "$ORIGIN/.."
+add_custom_command(TARGET cameras-inspect POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E create_symlink
+    "$<TARGET_FILE_NAME:cameras-inspect>"
+    "$<TARGET_FILE_DIR:cameras-inspect>/cameras-validate"
+  COMMAND ${CMAKE_COMMAND} -E create_symlink
+    "$<TARGET_FILE_NAME:cameras-inspect>"
+    "$<TARGET_FILE_DIR:cameras-inspect>/cameras-fps-test"
+  VERBATIM
 )
 
 install(
-  TARGETS bxi_depth_camera_core cameras cameras-inspect cameras-validate
-          cameras-fps-test
+  TARGETS bxi_depth_camera_core cameras cameras-inspect
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION lib/${PROJECT_NAME}
   INCLUDES DESTINATION include
 )
+install(CODE "
+  set(_bxi_cam_bin_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib/${PROJECT_NAME}\")
+  file(MAKE_DIRECTORY \"\${_bxi_cam_bin_dir}\")
+  execute_process(
+    COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
+      \"cameras-inspect\" \"\${_bxi_cam_bin_dir}/cameras-validate\"
+  )
+  execute_process(
+    COMMAND \"${CMAKE_COMMAND}\" -E create_symlink
+      \"cameras-inspect\" \"\${_bxi_cam_bin_dir}/cameras-fps-test\"
+  )
+")
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(FILES launch/cameras.launch.py DESTINATION share/${PROJECT_NAME}/launch)

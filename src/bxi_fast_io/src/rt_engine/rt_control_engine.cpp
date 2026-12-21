@@ -87,18 +87,23 @@ int32_t RtControlEngine::register_policy(std::shared_ptr<RtPolicyKernel> policy)
     return -1;
   }
   std::lock_guard<std::mutex> lock(config_mtx_);
-  for (size_t i = 0; i < policies_.size(); ++i) {
+  const size_t n = num_policies_.load(std::memory_order_relaxed);
+  for (size_t i = 0; i < n; ++i) {
     if (policies_[i].get() == policy.get()) {
       return static_cast<int32_t>(i);
     }
   }
-  const auto id = static_cast<int32_t>(policies_.size());
-  policies_.push_back(std::move(policy));
-  return id;
+  if (n >= kMaxNativePolicies) {
+    throw std::runtime_error("RtControlEngine exceeded kMaxNativePolicies");
+  }
+  policies_[n] = std::move(policy);
+  num_policies_.store(n + 1, std::memory_order_release);
+  return static_cast<int32_t>(n);
 }
 
 RtPolicyKernel* RtControlEngine::get_policy(int32_t policy_id) noexcept {
-  if (policy_id < 0 || static_cast<size_t>(policy_id) >= policies_.size()) {
+  const size_t n = num_policies_.load(std::memory_order_acquire);
+  if (policy_id < 0 || static_cast<size_t>(policy_id) >= n) {
     return nullptr;
   }
   return policies_[static_cast<size_t>(policy_id)].get();
@@ -106,36 +111,49 @@ RtPolicyKernel* RtControlEngine::get_policy(int32_t policy_id) noexcept {
 
 int32_t RtControlEngine::register_or_update_state(const NativeStateSpec& spec) {
   std::lock_guard<std::mutex> lock(config_mtx_);
-  for (size_t i = 0; i < states_.size(); ++i) {
+  const size_t n = num_states_.load(std::memory_order_relaxed);
+  const size_t min_blend_dof = std::max<size_t>(1, spec.mapper.policy_dof());
+  for (size_t i = 0; i < n; ++i) {
     if (states_[i].state_id == spec.state_id) {
-      states_[i] = spec;
-      state_vars_[i]->playing.store(spec.playing, std::memory_order_relaxed);
-      state_vars_[i]->blend_start_pos.resize(
-          std::max<size_t>(1, spec.mapper.policy_dof()), 0.0f);
+      const bool safe_to_mutate =
+          !scheduler_.is_running() ||
+          (std::this_thread::get_id() ==
+           rt_thread_id_.load(std::memory_order_relaxed));
+      if (safe_to_mutate) {
+        states_[i] = spec;
+        if (state_vars_[i].blend_start_pos.size() < min_blend_dof) {
+          state_vars_[i].blend_start_pos.resize(min_blend_dof, 0.0f);
+        }
+      }
+      state_vars_[i].playing.store(spec.playing, std::memory_order_release);
       return static_cast<int32_t>(i);
     }
   }
-  const auto slot = static_cast<int32_t>(states_.size());
-  states_.push_back(spec);
-  auto vars = std::make_unique<StateRuntimeVars>();
-  vars->playing.store(spec.playing, std::memory_order_relaxed);
-  vars->blend_start_pos.assign(
-      std::max<size_t>(1, spec.mapper.policy_dof()), 0.0f);
-  state_vars_.push_back(std::move(vars));
-  return slot;
+  if (n >= kMaxNativeStates) {
+    throw std::runtime_error("RtControlEngine exceeded kMaxNativeStates");
+  }
+  states_[n] = spec;
+  state_vars_[n].playing.store(spec.playing, std::memory_order_relaxed);
+  state_vars_[n].after_rule_sec.store(-1.0, std::memory_order_relaxed);
+  state_vars_[n].blend_start_pos.assign(min_blend_dof, 0.0f);
+  num_states_.store(n + 1, std::memory_order_release);
+  return static_cast<int32_t>(n);
 }
 
 void RtControlEngine::set_state_playing(int32_t state_slot, bool playing) noexcept {
-  if (state_slot >= 0 && static_cast<size_t>(state_slot) < state_vars_.size()) {
-    state_vars_[static_cast<size_t>(state_slot)]->playing.store(
+  const size_t n = num_states_.load(std::memory_order_acquire);
+  if (state_slot >= 0 && static_cast<size_t>(state_slot) < n) {
+    state_vars_[static_cast<size_t>(state_slot)].playing.store(
         playing, std::memory_order_release);
   }
 }
 
 void RtControlEngine::set_state_after_rule(
     int32_t state_slot, double after_sec) noexcept {
-  if (state_slot >= 0 && static_cast<size_t>(state_slot) < state_vars_.size()) {
-    state_vars_[static_cast<size_t>(state_slot)]->after_rule_sec = after_sec;
+  const size_t n = num_states_.load(std::memory_order_acquire);
+  if (state_slot >= 0 && static_cast<size_t>(state_slot) < n) {
+    state_vars_[static_cast<size_t>(state_slot)].after_rule_sec.store(
+        after_sec, std::memory_order_release);
   }
 }
 
@@ -191,12 +209,12 @@ void RtControlEngine::get_telemetry(RtEngineTelemetry* out) const noexcept {
 }
 
 void RtControlEngine::enter_native_state(int32_t slot, bool from_transition) noexcept {
-  if (slot < 0 || static_cast<size_t>(slot) >= states_.size()) {
+  if (slot < 0 || static_cast<size_t>(slot) >= num_states_.load(std::memory_order_acquire)) {
     return;
   }
   const auto idx = static_cast<size_t>(slot);
   const auto& spec = states_[idx];
-  auto& vars = *state_vars_[idx];
+  auto& vars = state_vars_[idx];
   state_elapsed_sec_ = 0.0;
   vars.ema_prev_cmd[0] = vars.ema_prev_cmd[1] = vars.ema_prev_cmd[2] = 0.0f;
   // Preserve standing/walking sub-policy state evolved during `advance_to=true`
@@ -220,7 +238,7 @@ void RtControlEngine::enter_native_state(int32_t slot, bool from_transition) noe
              spec.primary_policy_id >= 0 && !spec.has_replay_finish) {
     // Match NormalRunState.on_enter: reset locomotion policy upon entry.
     RtPolicyKernel* pol = get_policy(spec.primary_policy_id);
-    if (pol != nullptr && dynamic_cast<NormalPolicyKernel*>(pol) != nullptr) {
+    if (pol != nullptr && pol->reset_on_state_entry()) {
       spec.mapper.gather_joints(
           cur_joint_pos_.data(),
           cur_joint_vel_.data(),
@@ -262,12 +280,12 @@ void RtControlEngine::compute_state_cmd_vel(
     bool advance,
     float out_cmd[3]) noexcept {
   out_cmd[0] = out_cmd[1] = out_cmd[2] = 0.0f;
-  if (slot < 0 || static_cast<size_t>(slot) >= states_.size()) {
+  if (slot < 0 || static_cast<size_t>(slot) >= num_states_.load(std::memory_order_acquire)) {
     return;
   }
   const auto idx = static_cast<size_t>(slot);
   const auto& spec = states_[idx];
-  auto& vars = *state_vars_[idx];
+  auto& vars = state_vars_[idx];
 
   if (spec.kind == NativeStateKind::kNormalWalkStand) {
     const NavigationCmdSlot& nav = nav_cmd_buffer_.read_latest();
@@ -313,7 +331,7 @@ void RtControlEngine::compute_state_cmd_vel(
 
 bool RtControlEngine::compute_native_entry_frame(
     int32_t slot, RtMotorBuffer* out_robot_frame) noexcept {
-  if (slot < 0 || static_cast<size_t>(slot) >= states_.size() ||
+  if (slot < 0 || static_cast<size_t>(slot) >= num_states_.load(std::memory_order_acquire) ||
       out_robot_frame == nullptr) {
     return false;
   }
@@ -448,13 +466,13 @@ bool RtControlEngine::sample_native_state(
     bool advance,
     RtMotorBuffer* out_robot_frame,
     int32_t* out_sync_reason) noexcept {
-  if (slot < 0 || static_cast<size_t>(slot) >= states_.size() ||
+  if (slot < 0 || static_cast<size_t>(slot) >= num_states_.load(std::memory_order_acquire) ||
       out_robot_frame == nullptr) {
     return false;
   }
   const auto idx = static_cast<size_t>(slot);
   const auto& spec = states_[idx];
-  auto& vars = *state_vars_[idx];
+  auto& vars = state_vars_[idx];
 
   if (spec.kind == NativeStateKind::kPythonFallback) {
     return false;
@@ -903,16 +921,20 @@ void RtControlEngine::pull_plan() {
     trans_step_started_ = false;
     trans_step_elapsed_ = 0.0;
     // Clear stale overlay cursors before sampling a previously visited target.
-    auto& v = *state_vars_.at(static_cast<size_t>(plan.to_state_slot));
-    v.clip_cursor = 0.0;
-    v.exact_clip_frame = 0;
-    v.clip_exact_50hz = true;
-    v.hello_shaketime = 0;
-    v.hello_head_phase = 0.0;
-    v.stand_active = false;
-    v.stand_failed = false;
-    v.idle_elapsed = 0.0;
-    v.blend_elapsed = 0.3;
+    if (plan.to_state_slot >= 0 &&
+        static_cast<size_t>(plan.to_state_slot) <
+            num_states_.load(std::memory_order_acquire)) {
+      auto& v = state_vars_[static_cast<size_t>(plan.to_state_slot)];
+      v.clip_cursor = 0.0;
+      v.exact_clip_frame = 0;
+      v.clip_exact_50hz = true;
+      v.hello_shaketime = 0;
+      v.hello_head_phase = 0.0;
+      v.stand_active = false;
+      v.stand_failed = false;
+      v.idle_elapsed = 0.0;
+      v.blend_elapsed = 0.3;
+    }
   } else if (plan.active_state_slot != prev || was_transition) {
     enter_native_state(plan.active_state_slot, was_transition);
   }
@@ -947,6 +969,7 @@ void RtControlEngine::publish_telemetry(int32_t state_id) noexcept {
 }
 
 RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
+  rt_thread_id_.store(std::this_thread::get_id(), std::memory_order_relaxed);
   const double dt = static_cast<double>(cycle_period_ns) / 1e9;
   int32_t state_id = 0;
   int64_t next_period = cycle_period_ns;
@@ -1005,8 +1028,9 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
   }
 
   const auto native = [this](int32_t slot) {
-    return slot >= 0 && static_cast<size_t>(slot) < states_.size() &&
-           states_[slot].kind != NativeStateKind::kPythonFallback;
+    // sync() can register a new state and replace the plan within this tick.
+    return slot >= 0 && static_cast<size_t>(slot) < num_states_.load(std::memory_order_acquire) &&
+           states_[static_cast<size_t>(slot)].kind != NativeStateKind::kPythonFallback;
   };
   const auto native_plan = [&]() {
     return current_plan_.in_transition
@@ -1023,8 +1047,9 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
   } else {
     const auto slot = current_plan_.in_transition ? current_plan_.from_state_slot
                                                   : current_plan_.active_state_slot;
-    const auto& vars = *state_vars_[slot];
-    if (!current_plan_.in_transition && states_[slot].check_orientation_safety &&
+    const auto& vars = state_vars_[static_cast<size_t>(slot)];
+    if (!current_plan_.in_transition &&
+        states_[static_cast<size_t>(slot)].check_orientation_safety &&
         SafetyWatchdog::IsOrientationUnsafe(cur_imu_.quat_xyzw)) {
       // Do not allow a simultaneous input to postpone the zero-torque command.
       step_output_frame_.pos = cur_joint_pos_;
@@ -1039,12 +1064,13 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
       publish_telemetry(zero_torque_state_id_);
       return RtCycleOutcome{zero_torque_state_id_, true, next_period};
     }
+    const double after_sec = vars.after_rule_sec.load(std::memory_order_acquire);
     if (fast_io_state_ && fast_io_state_->has_motion_command_edge()) {
       reason = kRtSyncRemoteButtonEdge;
     } else if (requested) {
       reason = kRtSyncControlRequest;
-    } else if (!current_plan_.in_transition && vars.after_rule_sec >= 0.0 &&
-               state_elapsed_sec_ + dt >= vars.after_rule_sec) {
+    } else if (!current_plan_.in_transition && after_sec >= 0.0 &&
+               state_elapsed_sec_ + dt >= after_sec) {
       reason = kRtSyncAfterRuleDue;
     }
   }

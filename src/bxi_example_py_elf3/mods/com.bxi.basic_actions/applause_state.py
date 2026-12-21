@@ -134,3 +134,27 @@ class ApplauseState(RobotControlState, EntryFrameProvider, RunningFrameProvider)
             return False
         self.playing = not self.playing
         return True
+
+    def native_cache_key(self) -> object | None:
+        ready = self._policy.status == "ready" and self._clip.status == "ready"
+        return (
+            "applause",
+            id(self._policy.get()) if ready else None,
+            id(self._clip.get()) if ready else None,
+        )
+
+    def compile_native_spec(self, spec: object, compiler: object) -> None:
+        if self._policy.status == "ready" and self._clip.status == "ready":
+            pol, clip = self._policy.get(), self._clip.get()
+            if compiler.bind_policy(spec, pol) >= 0:
+                c_pos = np.asarray(clip.positions, dtype=np.float32)
+                if c_pos.ndim != 2 or c_pos.shape[1] != len(self.arm_joints):
+                    raise ValueError("applause clip does not match arm joint layout")
+                spec.check_orientation_safety = True
+                spec.has_replay_finish = True
+                spec.set_applause_clip(
+                    float(clip.fps),
+                    [pol.output.joints.layout.index(n) for n in self.arm_joints],
+                    c_pos,
+                )
+                spec.kind = compiler.native.STATE_APPLAUSE_OVERLAY

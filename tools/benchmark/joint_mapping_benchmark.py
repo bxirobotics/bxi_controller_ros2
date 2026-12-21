@@ -16,15 +16,17 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FRAMEWORK_SOURCE = ROOT / "src/bxi_rl_framework"
 PACKAGE_SOURCE = ROOT / "src/bxi_example_py_elf3"
-if str(PACKAGE_SOURCE) not in sys.path:
-    sys.path.insert(0, str(PACKAGE_SOURCE))
+for _src in (str(FRAMEWORK_SOURCE), str(PACKAGE_SOURCE)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 
-from bxi_example_py_elf3.framework.inference import (  # noqa: E402
+from bxi_rl_framework.inference import (  # noqa: E402
     JointInputBinding,
     PolicyJointContract,
 )
-from bxi_example_py_elf3.framework.joints import (  # noqa: E402
+from bxi_rl_framework.joints import (  # noqa: E402
     JointCommandDefaults,
     JointCommandResolver,
     JointDefault,
@@ -32,7 +34,7 @@ from bxi_example_py_elf3.framework.joints import (  # noqa: E402
     JointStateBuffer,
     JointTargetBuffer,
 )
-from bxi_example_py_elf3.framework.mod_api import (  # noqa: E402
+from bxi_rl_framework.mod_api import (  # noqa: E402
     JointCommandComposer,
     JointCommandLayer,
     MotorFrame,

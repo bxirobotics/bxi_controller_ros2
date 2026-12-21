@@ -7,11 +7,12 @@
 #include <rmw/qos_profiles.h>
 
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <regex>
 #include <stdexcept>
 
 namespace bxi_depth_camera
@@ -180,14 +181,37 @@ void CameraConfig::validate() const
 StreamProfile parse_profile(const std::string &value, const std::string &name)
 {
     const std::string normalized = normalize_profile(value);
-    std::smatch match;
-    static const std::regex pattern(R"(^\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*$)");
-    if (!std::regex_match(normalized, match, pattern)) {
+    const char *p = normalized.data();
+    const char *end = p + normalized.size();
+    auto skip_ws = [&]() {
+        while (p < end && std::isspace(static_cast<unsigned char>(*p))) {
+            ++p;
+        }
+    };
+    auto read_nonneg_int = [&](int &out) -> bool {
+        skip_ws();
+        if (p >= end || !std::isdigit(static_cast<unsigned char>(*p))) {
+            return false;
+        }
+        const auto res = std::from_chars(p, end, out);
+        if (res.ec != std::errc{}) {
+            return false;
+        }
+        p = res.ptr;
+        return true;
+    };
+
+    StreamProfile profile{};
+    bool ok = read_nonneg_int(profile.width);
+    skip_ws();
+    ok = ok && (p < end && *p == ',') && (++p, read_nonneg_int(profile.height));
+    skip_ws();
+    ok = ok && (p < end && *p == ',') && (++p, read_nonneg_int(profile.fps));
+    skip_ws();
+    if (!ok || p != end) {
         throw std::invalid_argument(
             name + " must use WIDTHxHEIGHTxFPS or WIDTH,HEIGHT,FPS");
     }
-    StreamProfile profile{ std::stoi(match[1].str()), std::stoi(match[2].str()),
-                           std::stoi(match[3].str()) };
     if (profile.automatic()) {
         return profile;
     }
@@ -200,8 +224,13 @@ StreamProfile parse_profile(const std::string &value, const std::string &name)
 
 std::string camera_name_token(const std::string &value)
 {
-    static const std::regex pattern(R"(^[A-Za-z][A-Za-z0-9_]*$)");
-    if (!std::regex_match(value, pattern)) {
+    const bool ok =
+        !value.empty() &&
+        std::isalpha(static_cast<unsigned char>(value.front())) &&
+        std::all_of(value.begin() + 1, value.end(), [](unsigned char ch) {
+            return std::isalnum(ch) || ch == '_';
+        });
+    if (!ok) {
         throw std::invalid_argument(
             "logical camera name must start with a letter and contain only letters, digits, or underscores");
     }
@@ -210,8 +239,12 @@ std::string camera_name_token(const std::string &value)
 
 std::string topic_token(const std::string &serial)
 {
-    static const std::regex pattern(R"(^[A-Za-z0-9_]+$)");
-    if (serial.empty() || !std::regex_match(serial, pattern)) {
+    const bool ok =
+        !serial.empty() &&
+        std::all_of(serial.begin(), serial.end(), [](unsigned char ch) {
+            return std::isalnum(ch) || ch == '_';
+        });
+    if (!ok) {
         throw std::invalid_argument(
             "camera serial must contain only letters, digits, or underscores");
     }
@@ -541,64 +574,6 @@ void CameraWorker::publish_calibrated_image(
     const auto packed_step =
         static_cast<std::size_t>(width) * element_size;
 
-    if (!rectify) {
-        auto image = std::make_unique<sensor_msgs::msg::Image>();
-        image->header.stamp = stamp;
-        image->header.frame_id = frame_id;
-        image->height = static_cast<std::uint32_t>(height);
-        image->width = static_cast<std::uint32_t>(width);
-        image->encoding = encoding;
-        image->is_bigendian = false;
-        image->step = static_cast<std::uint32_t>(packed_step);
-        image->data.resize(packed_step * static_cast<std::size_t>(height));
-
-        if (source_step == packed_step) {
-            std::memcpy(image->data.data(), data, image->data.size());
-        } else {
-            const auto *source =
-                static_cast<const std::uint8_t *>(data);
-            for (int row = 0; row < height; ++row) {
-                std::memcpy(image->data.data() +
-                                static_cast<std::size_t>(row) * packed_step,
-                            source +
-                                static_cast<std::size_t>(row) * source_step,
-                            packed_step);
-            }
-        }
-
-        if (requested(info_publisher)) {
-            info_publisher->publish(make_camera_info(
-                width, height, frame_id, stamp, calibration, false));
-        }
-        image_publisher->publish(std::move(image));
-        return;
-    }
-
-    cv::Mat source(height, width, cv_type, const_cast<void *>(data),
-                   source_step);
-    cv::Mat output = source;
-    bool rectified = false;
-    if (rectify && !calibration.distortion.empty() &&
-        std::any_of(calibration.distortion.begin(),
-                    calibration.distortion.end(),
-                    [](double value) { return std::abs(value) > 1e-12; })) {
-        try {
-            const auto &maps =
-                rectification_maps(frame_id + ":" + std::to_string(width) +
-                                       "x" + std::to_string(height),
-                                   width, height, calibration);
-            cv::remap(source, output, maps.x, maps.y,
-                      depth ? cv::INTER_NEAREST : cv::INTER_LINEAR,
-                      cv::BORDER_CONSTANT);
-            rectified = true;
-        } catch (const cv::Exception &error) {
-            warn_throttled("rectification-" + frame_id,
-                           "cannot rectify " + frame_id +
-                               "; publishing SDK frame: " + error.what());
-            output = source;
-        }
-    }
-
     auto image = std::make_unique<sensor_msgs::msg::Image>();
     image->header.stamp = stamp;
     image->header.frame_id = frame_id;
@@ -608,11 +583,47 @@ void CameraWorker::publish_calibrated_image(
     image->is_bigendian = false;
     image->step = static_cast<std::uint32_t>(packed_step);
     image->data.resize(packed_step * static_cast<std::size_t>(height));
-    for (int row = 0; row < height; ++row) {
-        std::memcpy(image->data.data() +
-                        static_cast<std::size_t>(row) * packed_step,
-                    output.ptr(row), packed_step);
+
+    bool rectified = false;
+    if (rectify && !calibration.distortion.empty() &&
+        std::any_of(calibration.distortion.begin(),
+                    calibration.distortion.end(),
+                    [](double value) { return std::abs(value) > 1e-12; })) {
+        try {
+            cv::Mat source(height, width, cv_type, const_cast<void *>(data),
+                           source_step);
+            cv::Mat destination(height, width, cv_type, image->data.data(),
+                                packed_step);
+            const auto &maps =
+                rectification_maps(frame_id + ":" + std::to_string(width) +
+                                       "x" + std::to_string(height),
+                                   width, height, calibration);
+            cv::remap(source, destination, maps.x, maps.y,
+                      depth ? cv::INTER_NEAREST : cv::INTER_LINEAR,
+                      cv::BORDER_CONSTANT);
+            rectified = true;
+        } catch (const cv::Exception &error) {
+            warn_throttled("rectification-" + frame_id,
+                           "cannot rectify " + frame_id +
+                               "; publishing SDK frame: " + error.what());
+        }
     }
+
+    if (!rectified) {
+        if (source_step == packed_step) {
+            std::memcpy(image->data.data(), data, image->data.size());
+        } else {
+            const auto *source = static_cast<const std::uint8_t *>(data);
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(image->data.data() +
+                                static_cast<std::size_t>(row) * packed_step,
+                            source +
+                                static_cast<std::size_t>(row) * source_step,
+                            packed_step);
+            }
+        }
+    }
+
     if (requested(info_publisher)) {
         info_publisher->publish(make_camera_info(width, height, frame_id, stamp,
                                                  calibration, rectified));
@@ -691,10 +702,7 @@ void CameraWorker::publish_pointcloud(const std::vector<PointXYZRGB> &points,
         return;
     }
     // All points in a frame share the same color channel presence.
-    const bool with_color =
-        points.front().has_color ||
-        std::any_of(points.begin(), points.end(),
-                    [](const PointXYZRGB &point) { return point.has_color; });
+    const bool with_color = points.front().has_color;
     const std::size_t point_step = with_color ? 16U : 12U;
     const auto valid_point = [this](const PointXYZRGB &point) {
         return std::isfinite(point.x) && std::isfinite(point.y) &&

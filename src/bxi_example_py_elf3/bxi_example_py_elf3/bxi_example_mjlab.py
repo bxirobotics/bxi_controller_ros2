@@ -1,4 +1,3 @@
-import ast
 import math
 import sys
 from threading import Event
@@ -33,32 +32,15 @@ from bxi_rl_framework.joints import (
     JointStateBuffer,
 )
 from bxi_rl_framework.mod_api import MotorFrame
+from bxi_rl_framework.mod_api.geometry import quaternion_to_euler_array
 from bxi_rl_framework.runtime.native_engine import (
     create_normal_kernel,
     resolve_native_model,
 )
 
 
-def quaternion_to_euler_array(quat):
-    # Ensure quaternion is in the correct format [x, y, z, w]
-    x, y, z, w = quat
-
-    # Roll (x-axis rotation)
-    t0 = +2.0 * (w * x + y * z)
-    t1 = +1.0 - 2.0 * (x * x + y * y)
-    roll_x = np.arctan2(t0, t1)
-
-    # Pitch (y-axis rotation)
-    t2 = +2.0 * (w * y - z * x)
-    t2 = np.clip(t2, -1.0, 1.0)
-    pitch_y = np.arcsin(t2)
-
-    # Yaw (z-axis rotation)
-    t3 = +2.0 * (w * z + x * y)
-    t4 = +1.0 - 2.0 * (y * y + z * z)
-    yaw_z = np.arctan2(t3, t4)
-
-    return np.array([roll_x, pitch_y, yaw_z])
+def _parse_meta_floats(raw: str) -> np.ndarray:
+    return np.fromstring(raw.strip("[]() "), sep=",", dtype=np.float32)
 
 
 class BxiExample(Node):
@@ -131,10 +113,10 @@ class BxiExample(Node):
         )
         params = JointParameterSet.from_arrays(
             model_layout,
-            default_position=ast.literal_eval(metadata["default_joint_pos"]),
-            kp=ast.literal_eval(metadata["joint_stiffness"]),
-            kd=ast.literal_eval(metadata["joint_damping"]),
-            action_scale=ast.literal_eval(metadata["action_scale"]),
+            default_position=_parse_meta_floats(metadata["default_joint_pos"]),
+            kp=_parse_meta_floats(metadata["joint_stiffness"]),
+            kd=_parse_meta_floats(metadata["joint_damping"]),
+            action_scale=_parse_meta_floats(metadata["action_scale"]),
         )
         self._model_cmd = MotorFrame(
             model_layout, params.default_position.copy(), params.kp, params.kd

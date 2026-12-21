@@ -1,17 +1,3 @@
-"""Minimal control cycle result type (scheduling runs in C++ RtControlEngine)."""
+"""Retired Python 50 Hz scheduler shim (superseded by C++ RtScheduler in bxi_fast_io)."""
 
-from __future__ import annotations
-
-from dataclasses import dataclass
-
-
-@dataclass(frozen=True)
-class ControlCycleResult:
-    """State produced by one control cycle."""
-
-    state: str
-    active: bool = True
-    next_period_sec: float | None = None
-
-
-__all__ = ["ControlCycleResult"]
+__all__: list[str] = []

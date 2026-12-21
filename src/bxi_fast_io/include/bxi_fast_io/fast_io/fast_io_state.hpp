@@ -424,58 +424,74 @@ class FastIoState {
       for (size_t i = 0; i < n; ++i) {
         incoming_remap_[i] = i;
       }
-      working_joints_.dof = static_cast<int32_t>(n);
-      working_joints_.has_effort = 0;
     } else if (n != canonical_names_.size()) {
       joint_invalid_count_.fetch_add(1, std::memory_order_relaxed);
       return false;
-    } else if (names != last_incoming_names_) {
-      std::vector<size_t> remap(n, 0);
-      std::vector<uint8_t> covered(n, 0);
-      bool is_identity = true;
+    } else {
+      bool same_order = true;
       for (size_t i = 0; i < n; ++i) {
-        const auto it = canonical_index_.find(names[i]);
-        if (it == canonical_index_.end() || covered[it->second]) {
-          joint_invalid_count_.fetch_add(1, std::memory_order_relaxed);
-          return false;
-        }
-        covered[it->second] = 1;
-        remap[i] = it->second;
-        if (it->second != i) {
-          is_identity = false;
+        const auto& a = names[i];
+        const auto& b = last_incoming_names_[i];
+        if (a.size() != b.size() ||
+            (a.size() > 0 && (a.front() != b.front() || a.back() != b.back() || a != b))) {
+          same_order = false;
+          break;
         }
       }
-      last_incoming_names_ = names;
-      incoming_remap_ = std::move(remap);
-      incoming_is_identity_ = is_identity;
+      if (!same_order) {
+        std::vector<size_t> remap(n, 0);
+        std::vector<uint8_t> covered(n, 0);
+        bool is_identity = true;
+        for (size_t i = 0; i < n; ++i) {
+          const auto it = canonical_index_.find(names[i]);
+          if (it == canonical_index_.end() || covered[it->second]) {
+            joint_invalid_count_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+          }
+          covered[it->second] = 1;
+          remap[i] = it->second;
+          if (it->second != i) {
+            is_identity = false;
+          }
+        }
+        last_incoming_names_ = names;
+        incoming_remap_ = std::move(remap);
+        incoming_is_identity_ = is_identity;
+      }
     }
 
     const bool has_effort = (effort.size() == n);
-    // Raw bit-exact passthrough (no filtering).
-    if (incoming_is_identity_) {
-      for (size_t i = 0; i < n; ++i) {
-        working_joints_.pos[i] = static_cast<float>(position[i]);
-        working_joints_.vel[i] = static_cast<float>(velocity[i]);
-        if (has_effort) {
-          working_joints_.effort[i] = static_cast<float>(effort[i]);
+    // Raw bit-exact passthrough directly into target snapshot slot (only n floats).
+    joint_snapshots_.publish_with([&](JointSnapshotSlot& slot) noexcept {
+      slot.dof = static_cast<int32_t>(n);
+      slot.timestamp_ns = timestamp_ns;
+      if (incoming_is_identity_) {
+        for (size_t i = 0; i < n; ++i) {
+          slot.pos[i] = static_cast<float>(position[i]);
+          slot.vel[i] = static_cast<float>(velocity[i]);
+          if (has_effort) {
+            slot.effort[i] = static_cast<float>(effort[i]);
+          }
+        }
+      } else {
+        for (size_t i = 0; i < n; ++i) {
+          const size_t dst = incoming_remap_[i];
+          slot.pos[dst] = static_cast<float>(position[i]);
+          slot.vel[dst] = static_cast<float>(velocity[i]);
+          if (has_effort) {
+            slot.effort[dst] = static_cast<float>(effort[i]);
+          }
         }
       }
-    } else {
-      for (size_t i = 0; i < n; ++i) {
-        const size_t dst = incoming_remap_[i];
-        working_joints_.pos[dst] = static_cast<float>(position[i]);
-        working_joints_.vel[dst] = static_cast<float>(velocity[i]);
-        if (has_effort) {
-          working_joints_.effort[dst] = static_cast<float>(effort[i]);
-        }
+      // Effort is optional. A recycled slot may hold a much older sample.
+      if (has_effort) {
+        std::copy_n(slot.effort.begin(), n, last_effort_.begin());
+        ever_had_effort_ = 1;
+      } else if (ever_had_effort_) {
+        std::copy_n(last_effort_.begin(), n, slot.effort.begin());
       }
-    }
-    if (has_effort) {
-      working_joints_.has_effort = 1;
-    }
-    working_joints_.timestamp_ns = timestamp_ns;
-
-    joint_snapshots_.publish(working_joints_);
+      slot.has_effort = ever_had_effort_;
+    });
     if (!joint_ready_.load(std::memory_order_relaxed)) {
       canonical_dof_.store(static_cast<int32_t>(n), std::memory_order_release);
       joint_ready_.store(true, std::memory_order_release);
@@ -637,29 +653,33 @@ class FastIoState {
       return -1;
     }
 
-    JointSnapshotSlot slot{};
-    if (!joint_snapshots_.read(&slot)) {
+    const size_t bytes = static_cast<size_t>(expected_dof) * sizeof(float);
+    const bool ok = joint_snapshots_.read_with([&](const JointSnapshotSlot& slot) noexcept {
+      if (out_pos != nullptr) {
+        std::memcpy(out_pos, slot.pos.data(), bytes);
+      }
+      if (out_vel != nullptr) {
+        std::memcpy(out_vel, slot.vel.data(), bytes);
+      }
+      if (out_effort != nullptr) {
+        if (slot.has_effort) {
+          std::memcpy(out_effort, slot.effort.data(), bytes);
+        } else {
+          std::memset(out_effort, 0, bytes);
+        }
+      }
+      if (out_has_effort != nullptr) {
+        *out_has_effort = slot.has_effort;
+      }
+      if (out_timestamp_ns != nullptr) {
+        *out_timestamp_ns = slot.timestamp_ns;
+      }
+    });
+    if (!ok) {
       if (out_has_effort != nullptr) {
         *out_has_effort = 0;
       }
       return 0;
-    }
-
-    const size_t bytes = static_cast<size_t>(expected_dof) * sizeof(float);
-    if (out_pos != nullptr) {
-      std::memcpy(out_pos, slot.pos.data(), bytes);
-    }
-    if (out_vel != nullptr) {
-      std::memcpy(out_vel, slot.vel.data(), bytes);
-    }
-    if (out_effort != nullptr) {
-      std::memcpy(out_effort, slot.effort.data(), bytes);
-    }
-    if (out_has_effort != nullptr) {
-      *out_has_effort = slot.has_effort;
-    }
-    if (out_timestamp_ns != nullptr) {
-      *out_timestamp_ns = slot.timestamp_ns;
     }
     return 1;
   }
@@ -729,12 +749,13 @@ class FastIoState {
   std::vector<std::string> last_incoming_names_;
   std::vector<size_t> incoming_remap_;
   bool incoming_is_identity_ = true;
-  JointSnapshotSlot working_joints_{};
+  uint8_t ever_had_effort_ = 0;
+  std::array<float, kMaxFastIoDof> last_effort_{};
 
-  // Wait-free SPMC latest-value buffers for zero-lock readers:
-  LatestSnapshotBuffer<JointSnapshotSlot, 16> joint_snapshots_;
-  LatestSnapshotBuffer<ImuSnapshot, 16> imu_snapshots_;
-  LatestSnapshotBuffer<MotionCommandSample, 16> motion_cmd_snapshots_;
+  // Wait-free SPMC latest-value buffers (4 cache-line-aligned slots):
+  LatestSnapshotBuffer<JointSnapshotSlot, 4> joint_snapshots_;
+  LatestSnapshotBuffer<ImuSnapshot, 4> imu_snapshots_;
+  LatestSnapshotBuffer<MotionCommandSample, 4> motion_cmd_snapshots_;
   int32_t last_slots_[kMotionCommandSlots]{};
   SpscRingQueue<MotionCommandSample, 128> motion_cmd_edge_queue_;
   NativeMotorOverride motor_override_;

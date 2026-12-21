@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-
 import bxi_rt_native
 import numpy as np
 
@@ -70,7 +68,7 @@ class NormalMotionPolicyMjlab(JointPolicy):
 
     @staticmethod
     def _metadata_array(metadata: dict[str, str], key: str) -> np.ndarray:
-        return np.asarray(ast.literal_eval(metadata[key]), dtype=np.float32)
+        return np.fromstring(metadata[key].strip("[]() "), sep=",", dtype=np.float32)
 
     def reset(self, frame: InferenceFrame) -> None:
         if self._native_policy is None:

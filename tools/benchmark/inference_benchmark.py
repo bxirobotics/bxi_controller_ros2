@@ -27,7 +27,11 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[2]
+FRAMEWORK_ROOT = ROOT / "src/bxi_rl_framework"
 PACKAGE_ROOT = ROOT / "src/bxi_example_py_elf3"
+for _src in (str(FRAMEWORK_ROOT), str(PACKAGE_ROOT)):
+    if _src not in sys.path:
+        sys.path.insert(0, _src)
 ASSETS = PACKAGE_ROOT / "mods/com.bxi.basic_actions/assets"
 DEPTH_ASSETS = PACKAGE_ROOT / "mods/com.bxi.normal_depth/assets"
 BACK_FLIP_ASSETS = PACKAGE_ROOT / "mods/com.bxi.back_flip/assets"
@@ -121,25 +125,28 @@ def _load_baseline(case: str) -> types.ModuleType:
     # Baseline source uses its historical flat import paths. Alias those names
     # only inside this isolated benchmark worker; the installed package keeps
     # no compatibility modules.
+    sys.modules.setdefault(
+        "bxi_example_py_elf3.framework",
+        importlib.import_module("bxi_rl_framework"),
+    )
+    for subpkg in ("inference", "joints", "mod_api", "mod_api.geometry"):
+        mod_obj = importlib.import_module(f"bxi_rl_framework.{subpkg}")
+        sys.modules.setdefault(f"bxi_example_py_elf3.framework.{subpkg}", mod_obj)
     for old_name, current_name in (
         ("history", "history"),
         ("model", "model"),
         ("runtime", "runtime"),
     ):
-        qualified = f"bxi_example_py_elf3.inference.{old_name}"
-        sys.modules.setdefault(
-            qualified,
-            importlib.import_module(
-                f"bxi_example_py_elf3.framework.inference.{current_name}"
-            ),
-        )
+        mod_obj = importlib.import_module(f"bxi_rl_framework.inference.{current_name}")
+        sys.modules.setdefault(f"bxi_example_py_elf3.inference.{old_name}", mod_obj)
+        sys.modules.setdefault(f"bxi_example_py_elf3.framework.inference.{current_name}", mod_obj)
     sys.modules.setdefault(
         "bxi_example_py_elf3.mod_api",
-        importlib.import_module("bxi_example_py_elf3.framework.mod_api"),
+        importlib.import_module("bxi_rl_framework.mod_api"),
     )
     sys.modules.setdefault(
         "bxi_example_py_elf3.mod_api.geometry",
-        importlib.import_module("bxi_example_py_elf3.framework.mod_api.geometry"),
+        importlib.import_module("bxi_rl_framework.mod_api.geometry"),
     )
     sys.modules.setdefault(
         "bxi_example_py_elf3.joints",
@@ -155,8 +162,8 @@ def _load_baseline(case: str) -> types.ModuleType:
         text=True,
     )
     if "/bxi_example_py_elf3/inference/" in source_path:
-        module_name = f"bxi_example_py_elf3.framework.inference._baseline_{case}"
-        package = "bxi_example_py_elf3.framework.inference"
+        module_name = f"bxi_rl_framework.inference._baseline_{case}"
+        package = "bxi_rl_framework.inference"
     elif "/bxi_example_py_elf3/policies/" in source_path:
         module_name = f"bxi_example_py_elf3.policies._baseline_{case}"
         package = "bxi_example_py_elf3.policies"
@@ -220,7 +227,7 @@ def _construct_baseline(cls, *args, **kwargs):
 def _baseline_runtime():
     """Supply removed options only to historical code in the benchmark worker."""
 
-    from bxi_example_py_elf3.framework.inference import InferenceRuntime
+    from bxi_rl_framework.inference import InferenceRuntime
 
     runtime = InferenceRuntime()
     runtime.options = types.SimpleNamespace(
@@ -251,8 +258,8 @@ def _make_runner(case: str, version: str):
     omega, command = state["omega"], state["command"]
 
     def inference_frame_for(policy):
-        from bxi_example_py_elf3.framework.inference import InferenceFrame
-        from bxi_example_py_elf3.framework.joints import JointStateView
+        from bxi_rl_framework.inference import InferenceFrame
+        from bxi_rl_framework.joints import JointStateView
         from bxi_example_py_elf3.policies.joints import ELF3_POLICY_JOINTS
 
         return InferenceFrame(
@@ -380,7 +387,7 @@ def _make_runner(case: str, version: str):
 
         return policy, baseline_depth_fresh
 
-    from bxi_example_py_elf3.framework.inference import (
+    from bxi_rl_framework.inference import (
         InferenceFrame,
         InferenceRuntime,
     )
@@ -391,7 +398,7 @@ def _make_runner(case: str, version: str):
         HumanoidGaitPolicyLiteIsaaclab,
         NormalMotionPolicyMjlab,
     )
-    from bxi_example_py_elf3.framework.joints import JointStateView
+    from bxi_rl_framework.joints import JointStateView
     from bxi_example_py_elf3.policies.joints import ELF3_POLICY_JOINTS
 
     runtime = InferenceRuntime()
@@ -620,7 +627,7 @@ def _run_child(args, case: str, version: str):
         str(args.alloc_iterations),
     ]
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(PACKAGE_ROOT)
+    env["PYTHONPATH"] = os.pathsep.join((str(FRAMEWORK_ROOT), str(PACKAGE_ROOT)))
     env.setdefault("PYTHONHASHSEED", "0")
     env["INFERENCE_BENCHMARK_BASELINE_REF"] = args.baseline_ref
     completed = subprocess.run(
