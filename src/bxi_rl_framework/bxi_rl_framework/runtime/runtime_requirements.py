@@ -176,20 +176,10 @@ def check_runtime_requirements(
             mod_root,
             requirement.import_name,
         )
-        legacy_vendor = _vendor_python_module_exists(
-            mod_root / "vendor" / "python",
-            requirement.import_name,
-        )
         if incompatible_targets:
             warnings.append(
                 f"ignored bundled Python module '{requirement.import_name}' "
                 f"for incompatible targets {list(incompatible_targets)}"
-            )
-        if legacy_vendor:
-            warnings.append(
-                f"ignored legacy flat vendor Python module "
-                f"'{requirement.import_name}'; move it under "
-                f"vendor/python/{runtime_python_tag()} or vendor/python/common"
             )
         if _host_python_module_exists(requirement.import_name):
             probe_error = _probe_python_import(requirement.import_name, ())

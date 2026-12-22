@@ -305,9 +305,6 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
       - name: Download Build Artifacts
         uses: actions/download-artifact@v4
         with:
@@ -340,108 +337,6 @@ jobs:
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
             dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
           generate_release_notes: true
-
-      - name: Prepare Legacy Download Site Archives
-        id: legacy_ssh
-        env:
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-        run: |
-          if [ -z "${SSH_HOST:-}" ] || [ -z "${DEPLOY_PATH:-}" ]; then
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          TAG="${{ needs.prepare.outputs.tag_name }}"
-          mkdir -p legacy/x86_64 legacy/arm64
-          cp "dist/${PACKAGE_NAME}_${TAG}_x86_64.tar.gz" "legacy/x86_64/${PACKAGE_NAME}_${TAG}.tar.gz"
-          cp "dist/${PACKAGE_NAME}_${TAG}_arm64.tar.gz" "legacy/arm64/${PACKAGE_NAME}_${TAG}.tar.gz"
-          (cd legacy/x86_64 && sha256sum "${PACKAGE_NAME}_${TAG}.tar.gz" > "${PACKAGE_NAME}_${TAG}.tar.gz.sha256")
-          (cd legacy/arm64 && sha256sum "${PACKAGE_NAME}_${TAG}.tar.gz" > "${PACKAGE_NAME}_${TAG}.tar.gz.sha256")
-          echo "enabled=true" >> "$GITHUB_OUTPUT"
-
-      - name: SCP Upload Legacy x86_64 Package
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: "legacy/x86_64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz,legacy/x86_64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz.sha256"
-          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
-          strip_components: 2
-
-      - name: Keep three newest legacy x86_64 versions
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        env:
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-        run: |
-          bash .github/scripts/prune-downloads.sh "bxi_rl_controller_ros2_example" bxi_rl_controller_ros2_example_ .tar.gz
-
-      - name: SCP Upload Legacy arm64 Package
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: "legacy/arm64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz,legacy/arm64/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}.tar.gz.sha256"
-          target: ${{ secrets.DEPLOY_PATH }}/arm64/${{ env.PACKAGE_NAME }}
-          strip_components: 2
-
-      - name: Keep three newest legacy arm64 versions
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        env:
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          SSH_HOST: ${{ secrets.SSH_HOST }}
-          SSH_USERNAME: ${{ secrets.SSH_USERNAME }}
-          SSH_KEY: ${{ secrets.SSH_KEY }}
-          SSH_PORT: ${{ secrets.SSH_PORT }}
-        run: |
-          bash .github/scripts/prune-downloads.sh "arm64/bxi_rl_controller_ros2_example" bxi_rl_controller_ros2_example_ .tar.gz
-
-      - name: Package Source Archive
-        if: steps.legacy_ssh.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
-        run: |
-          git archive --format=tar.gz --prefix="${PACKAGE_NAME}/" \
-            --output="${PACKAGE_NAME}.tar.gz" HEAD
-
-      - name: SCP Upload Source Archive
-        if: steps.legacy_ssh.outputs.enabled == 'true' && github.ref == 'refs/heads/main'
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: bxi_rl_controller_ros2_example.tar.gz
-          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}/bxi_ws
-          overwrite: true
-
-      - name: Stage Deployment Scripts
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        run: |
-          bash -n script/usr_pro.sh script/test_pro.sh
-          install -Dm 0755 script/usr_pro.sh deployment-scripts/bxi_ws/usr_pro.sh
-          install -Dm 0755 script/test_pro.sh deployment-scripts/robot_test/test_pro.sh
-
-      - name: SCP Upload Deployment Scripts
-        if: steps.legacy_ssh.outputs.enabled == 'true'
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: deployment-scripts/bxi_ws/usr_pro.sh,deployment-scripts/robot_test/test_pro.sh
-          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}
-          strip_components: 1
-          overwrite: true
 
   ota-sign-and-ingest:
     needs: [prepare, release]

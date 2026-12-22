@@ -81,16 +81,9 @@ speed_t baud_to_termios_speed(int baud_rate)
 int option_int(
     const InputDeviceConfig &config,
     const std::string &name,
-    int fallback,
-    const std::string &legacy_name = "")
+    int fallback)
 {
-    const auto find_option = [&config](const std::string &option_name) {
-        return config.options.find(option_name);
-    };
-    auto option = find_option(name);
-    if (option == config.options.end() && !legacy_name.empty()) {
-        option = find_option(legacy_name);
-    }
+    const auto option = config.options.find(name);
     if (option == config.options.end()) {
         return fallback;
     }
@@ -205,7 +198,7 @@ public:
               mapper_lock,
               std::move(output_handler),
               std::move(log_handler)),
-          baud_rate_(option_int(config_, "baud_rate", kDefaultBaudRate, "baudrate")),
+          baud_rate_(option_int(config_, "baud_rate", kDefaultBaudRate)),
           channel_min_(option_int(config_, "channel_min", kDefaultChannelMin)),
           channel_max_(option_int(config_, "channel_max", kDefaultChannelMax)),
           probe_parser_(
