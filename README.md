@@ -85,24 +85,15 @@ IMU 按 USB VID/PID 匹配，不区分架构或物理 USB 口，统一映射为 
 
 重新插拔 Battle Dragon 手柄后，应能看到 `/dev/input/jsBattleDragon`。如果只是本地调试，也可以临时将 `src/remote_controller/config/xbox_default.yaml` 中的 `sources.gamepad.device` 改成当前系统对应的 `/dev/input/js0`。
 
-5. 如需设置遥控器开机自启动，先根据实际路径和 ROS 配置编辑 `./script/ros_elf_launch.service`，然后复制到 `/etc/systemd/system/` 并启用服务：
-
-```bash
-sudo cp ./script/ros_elf_launch.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now ros_elf_launch.service
-sudo systemctl status ros_elf_launch.service
-```
+5. 如需配置常驻运控管理器（`bxi-rl-controller.service`）与遥控器（`ros_elf_launch.service`）开机自启动，可运行 `bash ./script/deploy_autostart.sh`（OTA 升级时由 `scripts/postinstall.sh` 自动同步两个 unit 并经 `scripts/healthcheck.sh` 校验一致性）。两者统一加载 `/etc/bxi/dds.env`（默认 Domain 0，严禁硬编码 `ROS_DOMAIN_ID`）与 `/etc/bxi/rt_pinning.env`。
 
 部署相关文件的用途见 [`script/README.md`](script/README.md)。
 
-### 源码发布包
+### OTA 2.0 自动发布
 
-`main` 的 AMD64 发布流程在编译成功后，用 `git archive` 打包当前提交的源码，
-不包含 `.git` 或未跟踪的构建产物。压缩包顶层目录为 `bxi_rl_controller_ros2_example/`。
-CI 复用现有 SSH Secrets，将固定文件名上传到
-`${DEPLOY_PATH}/bxi_rl_controller_ros2_example/bxi_ws/`，覆盖旧源码包。
-下载地址：[bxi_rl_controller_ros2_example.tar.gz](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/bxi_ws/bxi_rl_controller_ros2_example.tar.gz)。
+`.github/workflows/auto_release.yml` 完成 x86_64 与 ARM64（含 RKNN）编译、打包与自检后，统一创建 Draft GitHub Release 并调用 `bxirobotics/bxi_rc_web` 的 `reusable-ota-sign-ingest.yml` 离线 Ed25519 签名、上传 `.sig.json` 并原子转正发布，再由 `bxi_rc_web` GitHub App Webhook 自动同步入库至 `/OTA2/`（已移除旧下载站 SSH/SCP 上传与 `.github/scripts/prune-downloads.sh`）。
+
+> 近期架构收口说明：已移除 3 个零引用空兼容 shim（`bxi_example_py_elf3/imu_diagnostics.py`、`bxi_example_py_elf3/imu_freshness.py`、`bxi_rl_framework/runtime/control_scheduler.py`）以及 `crsf_input_driver` 旧配置键 `baudrate` 兼容（统一使用 `baud_rate`）。
 
 ### RK3588 / RKNN 发布包
 

@@ -85,14 +85,7 @@ IMUs match by USB VID/PID on any architecture and USB port and share `/dev/ttyIM
 
 After reconnecting the Battle Dragon controller, `/dev/input/jsBattleDragon` should be available. For local debugging only, you can temporarily change `sources.gamepad.device` in `src/remote_controller/config/xbox_default.yaml` to the current system device, such as `/dev/input/js0`.
 
-5. To set up remote controller auto-start, edit `./script/ros_elf_launch.service` according to the actual workspace path and ROS settings, copy it to `/etc/systemd/system/`, and enable it with `systemctl`:
-
-```bash
-sudo cp ./script/ros_elf_launch.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now ros_elf_launch.service
-sudo systemctl status ros_elf_launch.service
-```
+5. To enable resident RL controller (`bxi-rl-controller.service`) and remote controller (`ros_elf_launch.service`) auto-start, run `bash ./script/deploy_autostart.sh` (during OTA updates, `scripts/postinstall.sh` automatically synchronizes both units and `scripts/healthcheck.sh` verifies them). Both services load `/etc/bxi/dds.env` (default ROS Domain 0, no hardcoded `ROS_DOMAIN_ID`) and `/etc/bxi/rt_pinning.env`.
 
 ### Running a Demo Control Program in the Simulator
 
