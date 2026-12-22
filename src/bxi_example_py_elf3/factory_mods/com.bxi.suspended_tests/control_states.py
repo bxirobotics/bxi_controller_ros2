@@ -275,9 +275,9 @@ class TestSession:
                     unmapped, DEFAULT_TORQUE_LIMIT_C - TEST_STOP_MARGIN_C,
                     DEFAULT_TORQUE_LIMIT_C,
                 )
-        logger.warning("========== FULL B TEST #%d START ==========" % self.sequence_id)
+        logger.warning("[RL] ========== FULL B TEST #%d START ==========" % self.sequence_id)
         logger.warning(
-            "B TEST #%d COMMAND: input=B; joint range -> vibration %.0f s "
+            "[RL] B TEST #%d COMMAND: input=B; joint range -> vibration %.0f s "
             "(%.0f..%.0f Hz, amplitude %.2f rad) -> running trajectory "
             "(%.0f Hz, until exit=B or LB+RB+B or safety stop); %s"
             % (
@@ -286,14 +286,14 @@ class TestSession:
                 RUNNING_TRAJECTORY_RATE_HZ, joint_command,
             )
         )
-        logger.warning("B TEST #%d MOTOR LIMITS: %s" % (self.sequence_id, temperature_command))
-        logger.warning("B TEST #%d STAGE 1/3: joint range started" % self.sequence_id)
+        logger.warning("[RL] B TEST #%d MOTOR LIMITS: %s" % (self.sequence_id, temperature_command))
+        logger.warning("[RL] B TEST #%d STAGE 1/3: joint range started" % self.sequence_id)
 
     def enter_sequence_stage(self, stage, label):
         if self.sequence_active:
             self.sequence_stage = stage
             self.sequence_logger.warning(
-                "B TEST #%d %s started" % (self.sequence_id, label)
+                "[RL] B TEST #%d %s started" % (self.sequence_id, label)
             )
 
     def observe_sequence_state(self, state_name):
@@ -305,12 +305,12 @@ class TestSession:
         elapsed = time.monotonic() - self.sequence_started_at
         if self.sequence_fault_reason is not None:
             self.sequence_logger.error(
-                "========== B TEST #%d FAILED after %.1f s at %s: %s =========="
+                "[RL] ========== B TEST #%d FAILED after %.1f s at %s: %s =========="
                 % (self.sequence_id, elapsed, self.sequence_stage, self.sequence_fault_reason)
             )
         elif (self.sequence_exit_requested or self.sequence_cancel_requested) and self.sequence_stage == SEQUENCE_RUNNING:
             self.sequence_logger.warning(
-                "========== B TEST #%d SUCCESS after %.1f s: operator ended running stage; "
+                "[RL] ========== B TEST #%d SUCCESS after %.1f s: operator ended running stage; "
                 "final_state=%s ==========" % (self.sequence_id, elapsed, state_name)
             )
         else:
@@ -320,7 +320,7 @@ class TestSession:
                 else "unexpected state transition"
             )
             self.sequence_logger.error(
-                "========== B TEST #%d INCOMPLETE after %.1f s at %s: %s; final_state=%s =========="
+                "[RL] ========== B TEST #%d INCOMPLETE after %.1f s at %s: %s; final_state=%s =========="
                 % (self.sequence_id, elapsed, self.sequence_stage, reason, state_name)
             )
         self.sequence_active = False
@@ -365,7 +365,7 @@ class SuspendedState(RobotControlState):
         self.session.faulted = True
         if self.session.sequence_active and self.session.sequence_fault_reason is None:
             self.session.sequence_fault_reason = reason
-        self.logger.error("suspended test fault: %s; switching to zero torque" % reason)
+        self.logger.error("[RL] suspended test fault: %s; switching to zero torque" % reason)
         ctx.request_state(ZERO_TORQUE, trigger="test_safety_fault", force=True)
 
     def _command(self, ctx, position, kp=JOINT_KP, kd=JOINT_KD):
@@ -406,7 +406,7 @@ class SuspendedState(RobotControlState):
         if newly_exceeded:
             self._warned_limit_joints.update(newly_exceeded)
             self.logger.warning(
-                "command outside original software limits (within %.2f deg allowance): %s"
+                "[RL] command outside original software limits (within %.2f deg allowance): %s"
                 % (
                     math.degrees(self.command_limit_slack_rad),
                     "; ".join(
@@ -443,7 +443,7 @@ class SuspendedState(RobotControlState):
         self.stopping = True
         self.stop_started_at = time.monotonic()
         self.stop_from[:] = self.last_command
-        self.logger.info("stopping suspended test; returning to center")
+        self.logger.info("[RL] stopping suspended test; returning to center")
         return True
 
     def _update_stop(self, ctx, center):
@@ -535,7 +535,7 @@ class SuspendedIdleState(SuspendedState):
         if measured is not None:
             self.start[:] = measured
             self.logger.warning(
-                "suspended test preparation started: %.1fs, kp_scale=%.2f, kd_scale=%.2f; "
+                "[RL] suspended test preparation started: %.1fs, kp_scale=%.2f, kd_scale=%.2f; "
                 "hold the robot suspended"
                 % (self.prepare_sec, self.prepare_kp_scale, self.center_kd_scale)
             )
@@ -574,7 +574,7 @@ class SuspendedIdleState(SuspendedState):
         if elapsed >= self.prepare_sec and not self.session.ready:
             if np.max(np.abs(measured - JOINT_NOMINAL_POS)) <= IDLE_CENTER_TOLERANCE_RAD:
                 self.session.ready = True
-                self.logger.info("suspended test preparation complete; X/Y/A ready")
+                self.logger.info("[RL] suspended test preparation complete; X/Y/A ready")
             elif elapsed >= self.prepare_sec + 5.0:
                 errors = np.abs(measured - JOINT_NOMINAL_POS)
                 index = int(np.argmax(errors))
@@ -784,7 +784,7 @@ class SuspendedLimbTestState(SuspendedState):
         now = time.monotonic()
         if now >= self.next_start_warning_at:
             self.logger.warning(
-                "full-range test waiting for center: %s error=%.2f deg, limit=%.2f deg"
+                "[RL] full-range test waiting for center: %s error=%.2f deg, limit=%.2f deg"
                 % (joint, math.degrees(error), math.degrees(self.start_tolerance_rad))
             )
             self.next_start_warning_at = now + 2.0
@@ -813,11 +813,11 @@ class SuspendedLimbTestState(SuspendedState):
         self.holding = False
         self.last_command[:] = measured
         self.logger.warning(
-            "joint range preparation: moving all joints to 0 rad in %.1f s"
+            "[RL] joint range preparation: moving all joints to 0 rad in %.1f s"
             % ZERO_PREPARE_SEC
         )
         self.logger.warning(
-            "joint-range MuJoCo collision checks are disabled; using joint limits and feedback checks"
+            "[RL] joint-range MuJoCo collision checks are disabled; using joint limits and feedback checks"
         )
 
     def on_update(self, ctx, dt):
@@ -839,7 +839,7 @@ class SuspendedLimbTestState(SuspendedState):
                 if errors[index] <= self.start_tolerance_rad:
                     self.zeroing = False
                     self.segment_started_at = time.monotonic()
-                    self.logger.warning("joint range preparation complete: all joints at 0 rad")
+                    self.logger.warning("[RL] joint range preparation complete: all joints at 0 rad")
                 elif elapsed >= ZERO_PREPARE_SEC + 5.0:
                     self._fault(
                         ctx, "joint range zero pose did not settle: %s error=%.2f deg, limit=%.2f deg"
@@ -860,7 +860,7 @@ class SuspendedLimbTestState(SuspendedState):
             error = float(np.max(np.abs(measured[indices] - target[indices])))
             if error > self.tracking_tolerance_rad:
                 self.logger.warning(
-                    "joint-test segment %d tracking error %.3f rad"
+                    "[RL] joint-test segment %d tracking error %.3f rad"
                     % (self.segment_index + 1, error)
                 )
             self.segment_index += 1
@@ -895,7 +895,7 @@ class SequentialTemperatureGuard:
             defaulted = [name for name in sample.names if policy.limits_for(name)[3]]
             if defaulted:
                 self.logger.warning(
-                    "using default %.1f C motor torque limit and %.1f C test stop for %d "
+                    "[RL] using default %.1f C motor torque limit and %.1f C test stop for %d "
                     "unconfigured joints: %s"
                     % (DEFAULT_TORQUE_LIMIT_C, DEFAULT_TORQUE_LIMIT_C - TEST_STOP_MARGIN_C,
                        len(defaulted), ", ".join(defaulted))

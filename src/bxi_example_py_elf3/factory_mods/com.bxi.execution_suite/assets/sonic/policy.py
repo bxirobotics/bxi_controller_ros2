@@ -8,9 +8,11 @@ RobotControlState.
 
 from __future__ import annotations
 
+from datetime import datetime
 import hashlib
 import json
 import math
+import sys
 import time
 import queue
 from dataclasses import dataclass
@@ -1123,7 +1125,9 @@ class SonicTeleopPolicy(JointPolicy):
         if self.last_status != self._reported_status:
             if self._logger is None:
                 raise RuntimeError("SONIC policy logger is not bound")
-            self._logger.info(f"SONIC playout={PLAYOUT_RELEASE}; reference status: {self.last_status}")
+            self._logger.info(
+                f"[RL] SONIC playout={PLAYOUT_RELEASE}; reference status: {self.last_status}"
+            )
             self._reported_status = self.last_status
         if self.active_reference_kind == "source_chunk":
             advanced = self.stream_merger.advance_after_successful_tick()
@@ -1170,11 +1174,16 @@ class SonicTeleopPolicy(JointPolicy):
                 "stream_epoch": telemetry.stream_epoch,
                 "successful_inference_tick": telemetry.successful_inference_tick,
             }
-            print(
-                "[sonic-playback-telemetry] "
-                + json.dumps(payload, sort_keys=True, separators=(",", ":")),
-                flush=True,
+            telemetry_msg = (
+                "[RL] [sonic-playback-telemetry] "
+                + json.dumps(payload, sort_keys=True, separators=(",", ":"))
             )
+            if self._logger is not None:
+                self._logger.info(telemetry_msg)
+            else:
+                ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+                sys.stderr.write(f"{ts} [INFO] [bxi.sonic] {telemetry_msg}\n")
+                sys.stderr.flush()
 
     def step(
         self,

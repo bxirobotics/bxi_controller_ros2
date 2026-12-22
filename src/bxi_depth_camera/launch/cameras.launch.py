@@ -101,7 +101,7 @@ def _camera_node(context):
             executable="cameras",
             output="screen",
             output_format="{line}",
-            emulate_tty=True,
+            emulate_tty=False,
             parameters=parameter_sources,
         )
     ]

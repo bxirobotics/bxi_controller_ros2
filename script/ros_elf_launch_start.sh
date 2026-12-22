@@ -23,7 +23,11 @@ else
             chmod 0644 "$LOG_FILE" 2>/dev/null || true
             export BXI_LOG_FILE="$LOG_FILE"
             exec > >(tee -a "$LOG_FILE") 2>&1
+        else
+            printf '%s [WARN] [Sys] 无法创建日志文件，降级仅输出到控制台 path=%s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$LOG_FILE" >&2
         fi
+    else
+        printf '%s [WARN] [Sys] 日志目录创建失败或不可写，降级仅输出到控制台 log_dir=%s ros_dir=%s\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')" "$LOG_DIR" "$ROS_DIR" >&2
     fi
 fi
 

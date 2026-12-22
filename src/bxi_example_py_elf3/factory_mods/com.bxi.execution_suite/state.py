@@ -41,7 +41,7 @@ class DanceTestState(MotionReplayState):
     def _mark(self, status, reason="", **details):
         severity = "error" if status == "failed" else "warning" if status in ("cancelled", "interrupted") else "info"
         code = ' ['+details['code']+']' if details.get('code') else ''
-        message = f"MODEL_TEST {self.name}{code} {status}: {reason}"
+        message = f"[RL] MODEL_TEST {self.name}{code} {status}: {reason}"
         if severity == "error":
             self.logger.error(message)
         elif severity == "warning":
@@ -52,7 +52,7 @@ class DanceTestState(MotionReplayState):
 
     def on_prepare(self, ctx, from_state):
         if not self.recorder.ready_now():
-            self.logger.warning("MODEL_TEST recorder unavailable at entry; capture may be incomplete")
+            self.logger.warning("[RL] MODEL_TEST recorder unavailable at entry; capture may be incomplete")
         self.result = "preparing"
         self._last_stamp = ctx.robot_joints.timestamp_ns
         self._last_feedback_at = time.monotonic()
@@ -74,7 +74,7 @@ class DanceTestState(MotionReplayState):
         self._mark("started")
         if (self.policy.asset_info.get("source_type") != "smpl"
                 and not self.policy.asset_info.get("motion_names_observed", False)):
-            self.logger.warning("dance NPZ has no joint_names; order follows existing policy/model contract")
+            self.logger.warning("[RL] dance NPZ has no joint_names; order follows existing policy/model contract")
 
     def _fail(self, ctx, reason, *, code=None, category=None, details=None):
         if self.result == "failed":

@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 import importlib.util
+import logging
 import os
+import sys
 
 import numpy as np
 from numpy.typing import NDArray
@@ -45,6 +48,7 @@ class OnnxBackend(InferenceBackend):
         spec: ModelSpec,
         *,
         model_source: str | bytes | None = None,
+        logger: object | None = None,
     ) -> None:
         import onnxruntime as ort
 
@@ -92,6 +96,40 @@ class OnnxBackend(InferenceBackend):
         self._bound_inputs: tuple[NDArray[np.generic], ...] = ()
         self._output_ortvalues = []
         self._binding_failed = False
+        self._logger = logger
+
+    def set_logger(self, logger: object | None) -> None:
+        self._logger = logger
+
+    def _log_warning(self, message: str) -> None:
+        logger = self._logger
+        if logger is None:
+            try:
+                from ..runtime import get_default_runtime_logger
+
+                logger = get_default_runtime_logger()
+            except Exception:
+                logger = None
+        if logger is not None and hasattr(logger, "warning"):
+            logger.warning(message)
+            return
+        try:
+            from rclpy.logging import get_logger as ros_get_logger
+        except Exception:
+            ros_get_logger = None
+        if ros_get_logger is not None:
+            try:
+                ros_get_logger("bxi.onnxruntime").warning(message)
+                return
+            except Exception:
+                pass
+        py_logger = logging.getLogger(__name__)
+        if py_logger.hasHandlers():
+            py_logger.warning("%s", message)
+            return
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        sys.stderr.write(f"{ts} [WARN] [bxi.onnxruntime] {message}\n")
+        sys.stderr.flush()
 
     @property
     def metadata(self) -> Mapping[str, str]:
@@ -120,12 +158,9 @@ class OnnxBackend(InferenceBackend):
                 # Some execution providers or unusual tensor layouts cannot
                 # bind caller-owned CPU buffers. Correct inference remains
                 # available through session.run; do not retry every cycle.
-                import logging
-
-                logging.getLogger(__name__).warning(
-                    "[RL] ONNX IO 绑定不可用，回退 session.run artifact=%s err=%s",
-                    self._artifact_path,
-                    exc,
+                self._log_warning(
+                    f"[RL] ONNX IO 绑定不可用，回退 session.run "
+                    f"artifact={self._artifact_path} err={exc}"
                 )
                 self._binding_failed = True
                 self._io_binding = None

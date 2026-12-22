@@ -1,5 +1,7 @@
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <ctime>
 #include <deque>
 #include <map>
 #include <memory>
@@ -441,7 +443,19 @@ int main(int argc, const char *argv[])
     }
 
     if (config_path.empty()) {
-        fprintf(stderr, "[ERROR] [RL] 启动失败，缺少必需参数 --config <yaml_path>\n");
+        const auto now = std::chrono::system_clock::now();
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            now.time_since_epoch()) % 1000;
+        const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+        std::tm local_tm{};
+        localtime_r(&tt, &local_tm);
+        char ts_buf[32];
+        std::strftime(ts_buf, sizeof(ts_buf), "%Y-%m-%d %H:%M:%S", &local_tm);
+        std::fprintf(
+            stderr,
+            "%s.%03lld [ERROR] [remote_controller] [RL] 启动失败，缺少必需参数 --config <yaml_path>\n",
+            ts_buf,
+            static_cast<long long>(ms.count()));
         return 1;
     }
 

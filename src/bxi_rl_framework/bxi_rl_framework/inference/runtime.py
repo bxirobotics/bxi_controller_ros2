@@ -225,6 +225,7 @@ class InferenceRuntime:
                 source,
                 missing_outputs,
                 providers=self._onnx_providers(spec, source),
+                logger=self._logger,
             )
             return CompositeBackend(primary, sidecar, spec)
         except Exception:
@@ -286,6 +287,8 @@ class InferenceRuntime:
                 skipped.append(detail)
                 continue
 
+            if self._logger is not None and hasattr(selected, "set_logger"):
+                selected.set_logger(self._logger)
             self._log_selection(
                 spec=spec,
                 requested=requested,

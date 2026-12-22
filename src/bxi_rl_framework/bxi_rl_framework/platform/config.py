@@ -17,8 +17,8 @@ class ControlRuntimeConfig:
     compute_budget_sec: float = 0.002
     deadline_tolerance_sec: float = 0.001
     maintenance_hz: float = 5.0
-    statistics_interval_sec: float = 30.0
-    deadline_warning_interval_sec: float = 1.0
+    statistics_interval_sec: float = 15.0
+    deadline_warning_interval_sec: float = 5.0
     maintenance_guard_sec: float = 0.005
     python_switch_interval_sec: float = 0.001
     cpu_affinity: CpuAffinitySpec = CpuAffinitySpec(

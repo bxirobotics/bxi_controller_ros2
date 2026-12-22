@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 import importlib.metadata
 import json
@@ -19,20 +20,22 @@ _LOGGER = logging.getLogger("bxi.rknn_builder")
 
 
 def _log_info(message: str) -> None:
+    text = message if message.startswith("[RL]") else f"[RL] {message}"
     try:
         from rclpy.logging import get_logger as ros_get_logger
     except Exception:
         ros_get_logger = None
     if ros_get_logger is not None:
         try:
-            ros_get_logger("bxi.rknn_builder").info(message)
+            ros_get_logger("bxi.rknn_builder").info(text)
             return
         except Exception:
             pass
     if _LOGGER.hasHandlers():
-        _LOGGER.info("%s", message)
+        _LOGGER.info("%s", text)
     else:
-        sys.stderr.write(f"[INFO] [bxi.rknn_builder] {message}\n")
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        sys.stderr.write(f"{ts} [INFO] [bxi.rknn_builder] {text}\n")
         sys.stderr.flush()
 
 

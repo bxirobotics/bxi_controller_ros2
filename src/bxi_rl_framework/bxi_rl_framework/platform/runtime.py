@@ -451,6 +451,13 @@ class RobotControlRuntime:
         interval = timing["frame_interval_ms"]
         period_ms = float(timing["period_ms"])
         budget_ms = self.config.compute_budget_sec * 1000.0
+        avg_ms = float(cycle.get("avg", cycle.get("p50", 0.0)))
+        max_ms = float(cycle.get("max", 0.0))
+        summary_message = (
+            f"[RL] 控制时序摘要 state={timing['state']} ticks={cycles_since_report} "
+            f"avg_ms={avg_ms:.2f} max_ms={max_ms:.2f} "
+            f"overrun={budget_overruns_since_report} budget_ms={budget_ms:.2f}"
+        )
         miss_rate = (
             100.0 * misses_since_report / cycles_since_report
             if cycles_since_report > 0
@@ -464,16 +471,17 @@ class RobotControlRuntime:
             )
         else:
             cpu_detail = f"cpu=unavailable cpu_invalid={cpu.unavailable_samples}"
-        message = (
+        detail_message = (
             f"[RL] 控制周期性能统计 state={timing['state']} cycles={cycles_since_report} "
             f"misses={misses_since_report} miss_rate={miss_rate:.2f}% "
             f"budget_over={budget_overruns_since_report} skipped={skipped_since_report} "
             f"p99_wake_ms={wake['p99']:.2f} p99_cycle_ms={cycle['p99']:.2f} "
-            f"max_cycle_ms={cycle['max']:.2f} p99_interval_ms={interval['p99']:.2f} "
+            f"max_cycle_ms={max_ms:.2f} p99_interval_ms={interval['p99']:.2f} "
             f"max_interval_ms={interval['max']:.2f} period_ms={period_ms:.2f} "
             f"budget_ms={budget_ms:.2f} total_misses={total_misses} {cpu_detail}"
         )
-        logged = self._log("debug", message)
+        logged = self._log("info", summary_message)
+        self._log("debug", detail_message)
         if logged:
             self._cpu_usage.snapshot(reset_window=True)
             self._last_reported_total_cycles = total_cycles

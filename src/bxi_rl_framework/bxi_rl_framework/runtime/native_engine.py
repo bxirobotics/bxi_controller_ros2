@@ -546,7 +546,13 @@ class NativeControlCoordinator:
             self._runtime._log("warning", f"[RL] C++ 实时控制线程调度降级 detail={text}")
 
     def _on_fatal_callback(self, text: str) -> None:
-        msg = text or "[RL] C++ 控制线程致命异常"
+        raw = (text or "").strip()
+        if not raw:
+            msg = "[RL] C++ 控制线程致命异常"
+        elif raw.startswith("[RL]"):
+            msg = raw
+        else:
+            msg = f"[RL] {raw}"
         self._fatal_error = msg
         self._runtime._log("error", msg)
         self._runtime._on_control_fatal(msg)

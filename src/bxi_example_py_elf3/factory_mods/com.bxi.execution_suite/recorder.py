@@ -41,7 +41,7 @@ class Recorder:
                  node.get_fully_qualified_name(), str(int(node.get_parameter("use_sim_time").value))],
                 env=env, pass_fds=(sender,), stdin=subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
-            node.get_logger().error(f'MODEL_TEST recorder startup failed: {exc}')
+            node.get_logger().error(f'[RL] MODEL_TEST recorder startup failed: {exc}')
         finally:
             os.close(sender)
 

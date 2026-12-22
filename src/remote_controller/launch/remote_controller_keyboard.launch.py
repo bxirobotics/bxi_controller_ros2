@@ -25,7 +25,8 @@ def launch_setup(context):
             executable="remote_controller",
             name="remote_controller",
             output="screen",
-            emulate_tty=True,
+            output_format="{line}",
+            emulate_tty=False,
             arguments=arguments,
         ),
     ]

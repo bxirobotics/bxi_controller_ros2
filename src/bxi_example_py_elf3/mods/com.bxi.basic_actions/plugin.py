@@ -185,7 +185,11 @@ def create_mod(context: ModLoadContext) -> ModDefinition:
                 kd=state.float_param("kd", 1.0),
             ),
             "pd_brake": lambda state: PdBrakeState(
-                state.name, state.state_id, normal_policy
+                state.name,
+                state.state_id,
+                normal_policy,
+                startup_ramp_sec=state.float_param("startup_ramp_sec", 3.0),
+                startup_gain_from=state.float_param("startup_gain_from", 0.2),
             ),
             "initial_pos": lambda state: InitialPosState(
                 state.name, state.state_id

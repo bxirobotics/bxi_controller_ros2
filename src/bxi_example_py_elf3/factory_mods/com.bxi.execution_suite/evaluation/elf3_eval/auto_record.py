@@ -4,8 +4,10 @@ No controller state requests or command publishers. Only the recorder's bounded
 writer thread touches files; analysis runs in a separate process.
 """
 from collections import Counter, deque
+from datetime import datetime
 import gzip
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -25,11 +27,23 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
-def log(message):
+_LOGGER = logging.getLogger("elf3_eval.auto_record")
+
+
+def log(message, *, level="info"):
     # The launch may have exited while the detached worker finishes a report.
     # A closed stdout pipe must not change a saved result into a failure.
-    try:print(message, flush=True)
-    except (BrokenPipeError, OSError):pass
+    text = message if str(message).startswith("[RL]") else f"[RL] {message}"
+    if _LOGGER.hasHandlers():
+        getattr(_LOGGER, level, _LOGGER.info)("%s", text)
+        return
+    severity = str(level).upper()
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+    try:
+        sys.stdout.write(f"{ts} [{severity}] [elf3_eval] {text}\n")
+        sys.stdout.flush()
+    except (BrokenPipeError, OSError):
+        pass
 
 
 class ActionRuns:
@@ -200,7 +214,7 @@ def report_run(path, profile):
         return True
     except Exception as exc:
         atomic_json(result_path, dict(status='failed', error=repr(exc)))
-        log(f'ELF3_EVAL report_failed {path}: {exc}')
+        log(f'ELF3_EVAL report_failed {path}: {exc}', level='error')
         return False
 
 

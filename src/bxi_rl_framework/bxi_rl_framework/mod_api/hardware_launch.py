@@ -119,8 +119,9 @@ def hardware_nodes_from_context(
             executable=package_name,
             name=package_name,
             output="screen",
+            output_format="{line}",
             parameters=[hardware_config],
-            emulate_tty=True,
+            emulate_tty=False,
         )
     ]
     if include_external_imu and launch_external_imu:

@@ -35,7 +35,7 @@ def generate_launch_description():
                         )
                     },
                 ],
-                emulate_tty=True,
+                emulate_tty=False,
                 sigkill_timeout="18.0",
             ),
         ]

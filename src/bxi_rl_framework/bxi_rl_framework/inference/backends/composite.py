@@ -121,6 +121,7 @@ def create_onnx_output_sidecar(
     output_names: tuple[str, ...],
     *,
     providers: tuple[str, ...] | None = None,
+    logger: object | None = None,
 ) -> OnnxBackend:
     """Extract exact output branches in memory and execute them with ORT."""
 
@@ -149,6 +150,7 @@ def create_onnx_output_sidecar(
         artifact,
         sidecar_spec,
         model_source=extracted.SerializeToString(),
+        logger=logger,
     )
 
 
