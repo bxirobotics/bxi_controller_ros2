@@ -113,6 +113,22 @@ jobs:
           test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
           test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
+          (
+            set +u
+            source /opt/ros/humble/setup.bash
+            source /opt/bxi/bxi_ros2_pkg/setup.bash
+            source "${PACKAGE_TARGET_PATH}/setup.bash"
+            set -u
+            for bin in \
+              "${PACKAGE_TARGET_PATH}/lib/bxi_depth_camera/cameras" \
+              "${PACKAGE_TARGET_PATH}/lib/libbxi_depth_camera_core.so" \
+              "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
+              "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
+              [ -e "$bin" ] || continue
+              out="$(LC_ALL=C ldd "$bin" 2>&1)"
+              ! grep -q 'not found' <<<"$out" || { echo "Unresolved libs in $bin:" >&2; grep 'not found' <<<"$out" >&2; exit 1; }
+            done
+          )
 
       - name: Write Package Metadata
         run: |
@@ -252,6 +268,22 @@ jobs:
           test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
           test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
+          (
+            set +u
+            source /opt/ros/humble/setup.bash
+            source /opt/bxi/bxi_ros2_pkg/setup.bash
+            source "${PACKAGE_TARGET_PATH}/setup.bash"
+            set -u
+            for bin in \
+              "${PACKAGE_TARGET_PATH}/lib/bxi_depth_camera/cameras" \
+              "${PACKAGE_TARGET_PATH}/lib/libbxi_depth_camera_core.so" \
+              "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
+              "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
+              [ -e "$bin" ] || continue
+              out="$(LC_ALL=C ldd "$bin" 2>&1)"
+              ! grep -q 'not found' <<<"$out" || { echo "Unresolved libs in $bin:" >&2; grep 'not found' <<<"$out" >&2; exit 1; }
+            done
+          )
 
       - name: Write Package Metadata
         run: |

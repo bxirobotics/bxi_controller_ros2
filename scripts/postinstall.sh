@@ -73,6 +73,20 @@ else
     bash "${ROOT}/deploy_environment.sh" --python /usr/bin/python3
 fi
 
+is_dual_board_master() {
+    [ -f /etc/bxi/dual_board ] && return 0
+    local peers_file="${BXI_CLUSTER_PEERS_FILE:-/var/lib/bxi/cluster_peers.json}"
+    [ -r "$peers_file" ] || return 1
+    /usr/bin/python3 - "$peers_file" <<'PY' 2>/dev/null
+import json, sys
+try:
+    peers = (json.load(open(sys.argv[1], 'r', encoding='utf-8')) or {}).get('peers')
+    sys.exit(0 if isinstance(peers, dict) and len(peers) > 0 else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
 unit=bxi-rl-controller.service
 launch_unit=ros_elf_launch.service
 camera_unit=bxi-camera.service
@@ -81,14 +95,23 @@ test -x "${ROOT}/script/bxi_rl_controller_start.sh"
 test -x "${ROOT}/script/ros_elf_launch_start.sh"
 if command -v systemctl >/dev/null 2>&1; then
     launch_should_enable=0
+    camera_should_enable=0
     if [ -f "${ROOT}/script/$launch_unit" ]; then
         if [ ! -e "/etc/systemd/system/$launch_unit" ] || systemctl is-enabled --quiet "$launch_unit" 2>/dev/null; then
             launch_should_enable=1
         fi
         install -m 0644 "${ROOT}/script/$launch_unit" "/etc/systemd/system/$launch_unit"
     fi
-    if [ -f "${ROOT}/script/$camera_unit" ] && [ -f "/etc/systemd/system/$camera_unit" ]; then
-        install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
+    if [ -f "${ROOT}/script/$camera_unit" ]; then
+        if is_dual_board_master; then
+            if [ -f "/etc/systemd/system/$camera_unit" ]; then
+                install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
+                systemctl disable --now "$camera_unit" >/dev/null 2>&1 || true
+            fi
+        else
+            install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
+            camera_should_enable=1
+        fi
     fi
     install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
     systemctl daemon-reload
@@ -97,6 +120,10 @@ if command -v systemctl >/dev/null 2>&1; then
     if [ "${launch_should_enable}" -eq 1 ]; then
         systemctl enable "$launch_unit"
         systemctl is-enabled --quiet "$launch_unit"
+    fi
+    if [ "${camera_should_enable}" -eq 1 ]; then
+        systemctl enable "$camera_unit"
+        systemctl is-enabled --quiet "$camera_unit"
     fi
 fi
 

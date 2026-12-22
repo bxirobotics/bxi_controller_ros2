@@ -242,6 +242,25 @@ if(NOT BXI_USING_SYSTEM_REALSENSE)
     USE_SOURCE_PERMISSIONS
   )
 endif()
+# Rebuild vendor SONAME symlinks during install so builds from Windows/non-symlink
+# git checkouts never ship plain-text stub files in place of ELF symlinks.
+install(CODE "
+  set(_bxi_lib_dir \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/lib\")
+  if(EXISTS \"\${_bxi_lib_dir}/libOrbbecSDK.so.2.9.3\")
+    file(REMOVE \"\${_bxi_lib_dir}/libOrbbecSDK.so.2\" \"\${_bxi_lib_dir}/libOrbbecSDK.so\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"libOrbbecSDK.so.2.9.3\" \"\${_bxi_lib_dir}/libOrbbecSDK.so.2\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"libOrbbecSDK.so.2\" \"\${_bxi_lib_dir}/libOrbbecSDK.so\")
+  endif()
+  if(EXISTS \"\${_bxi_lib_dir}/extensions/depthengine/libdepthengine.so.2.0\")
+    file(REMOVE \"\${_bxi_lib_dir}/extensions/depthengine/libdepthengine.so\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"libdepthengine.so.2.0\" \"\${_bxi_lib_dir}/extensions/depthengine/libdepthengine.so\")
+  endif()
+  if(EXISTS \"\${_bxi_lib_dir}/librealsense2.so.2.57.7\")
+    file(REMOVE \"\${_bxi_lib_dir}/librealsense2.so.2.57\" \"\${_bxi_lib_dir}/librealsense2.so\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"librealsense2.so.2.57.7\" \"\${_bxi_lib_dir}/librealsense2.so.2.57\")
+    execute_process(COMMAND \"${CMAKE_COMMAND}\" -E create_symlink \"librealsense2.so.2.57\" \"\${_bxi_lib_dir}/librealsense2.so\")
+  endif()
+")
 install(
   DIRECTORY "${BXI_ORBBEC_ROOT}/shared/"
   DESTINATION share/${PROJECT_NAME}/vendor/orbbec_sdk_v2
