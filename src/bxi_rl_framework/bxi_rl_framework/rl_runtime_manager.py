@@ -210,12 +210,12 @@ def prepare_worker_log_paths(
     env: dict[str, str] | None = None,
     reuse_log_path: Path | None = None,
 ) -> tuple[Path | None, Path | None]:
-    """Resolve unified control/<HH-MM-SS>_rl.log and ros/ paths.
+    """Resolve unified control/rl_<HH-MM-SS>.log and ros/ paths.
 
     Prefers the resident manager's exported BXI_LOG_FILE (when writable) so the
-    manager and every supervised worker append to the same control/*_rl.log.
+    manager and every supervised worker append to the same control/rl_*.log.
     Falls back to a previously created manager-lifetime path or a new
-    <log_root>/<YYYY-MM-DD>/control/<HH-MM-SS>_rl.log when BXI_LOG_FILE is unset.
+    <log_root>/<YYYY-MM-DD>/control/rl_<HH-MM-SS>.log when BXI_LOG_FILE is unset.
     """
     env_map = os.environ if env is None else env
     root_str = (
@@ -258,7 +258,7 @@ def prepare_worker_log_paths(
         control_dir.mkdir(parents=True, exist_ok=True)
         fallback_ros_dir.mkdir(parents=True, exist_ok=True)
         _update_current_log_symlink(root, day)
-        candidate = control_dir / f"{ts}_rl.log"
+        candidate = control_dir / f"rl_{ts}.log"
         if not _is_writable_log_file(candidate):
             return None, ros_dir
         try:

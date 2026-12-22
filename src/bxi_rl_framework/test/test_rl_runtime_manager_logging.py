@@ -1,4 +1,4 @@
-"""Unit tests for unified control/*_rl.log handling in RlLifecycleController."""
+"""Unit tests for unified control/rl_*.log handling in RlLifecycleController."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from bxi_rl_framework.rl_runtime_manager import (  # noqa: E402
     prepare_worker_log_paths,
 )
 
-_UNIFIED_RL_LOG_RE = re.compile(r"^\d{2}-\d{2}-\d{2}_rl\.log$")
+_UNIFIED_RL_LOG_RE = re.compile(r"^rl_\d{2}-\d{2}-\d{2}\.log$")
 
 
 def _default_selection() -> RlSelection:
@@ -44,7 +44,7 @@ def test_prepare_and_build_reuse_exported_bxi_log_file(tmp_path: Path, monkeypat
     ros_dir = log_root / "2026-12-22" / "ros"
     control_dir.mkdir(parents=True)
     ros_dir.mkdir(parents=True)
-    shared_log = control_dir / "09-15-00_rl.log"
+    shared_log = control_dir / "rl_09-15-00.log"
     shared_log.write_text("2026-12-22 09:15:00.000 [INFO] [Sys] manager started\n", encoding="utf-8")
 
     monkeypatch.setenv("BXI_LOG_FILE", str(shared_log))
@@ -60,8 +60,8 @@ def test_prepare_and_build_reuse_exported_bxi_log_file(tmp_path: Path, monkeypat
     assert spec_log == shared_log
     assert env["BXI_LOG_FILE"] == str(shared_log)
     assert env["ROS_LOG_DIR"] == str(ros_dir)
-    # Must not create any extra *_elf.log or second *_rl.log file.
-    assert sorted(p.name for p in control_dir.iterdir()) == ["09-15-00_rl.log"]
+    # Must not create any extra *_elf.log or second rl_*.log file.
+    assert sorted(p.name for p in control_dir.iterdir()) == ["rl_09-15-00.log"]
     assert "manager started" in shared_log.read_text(encoding="utf-8")
 
 
@@ -105,7 +105,7 @@ def test_prepare_falls_back_when_bxi_log_file_is_directory(tmp_path: Path, monke
 
 
 def test_subprocess_worker_appends_and_close_preserves_manager_log(tmp_path: Path):
-    shared_log = tmp_path / "09-20-00_rl.log"
+    shared_log = tmp_path / "rl_09-20-00.log"
     manager_fh = open(shared_log, "a", encoding="utf-8")
     try:
         manager_fh.write("[Sys] manager before worker\n")
@@ -224,7 +224,7 @@ def test_lifecycle_default_spawn_reuses_single_rl_log_and_logs_banner(
 def test_lifecycle_default_spawn_uses_exported_bxi_log_file(tmp_path: Path, monkeypatch):
     control_dir = tmp_path / "2026-12-22" / "control"
     control_dir.mkdir(parents=True)
-    shared_log = control_dir / "08-30-00_rl.log"
+    shared_log = control_dir / "rl_08-30-00.log"
     shared_log.write_text("[Sys] resident manager header\n", encoding="utf-8")
 
     monkeypatch.setenv("BXI_LOG_FILE", str(shared_log))
@@ -268,7 +268,7 @@ def test_lifecycle_default_spawn_uses_exported_bxi_log_file(tmp_path: Path, monk
 
     ctrl.on_control_owner("")
     assert ctrl.set_active(False)["success"] is True
-    assert sorted(p.name for p in control_dir.iterdir()) == ["08-30-00_rl.log"]
+    assert sorted(p.name for p in control_dir.iterdir()) == ["rl_08-30-00.log"]
     text = shared_log.read_text(encoding="utf-8")
     assert "[Sys] resident manager header" in text
     assert "[RL] worker_under_shared_log" in text
@@ -277,9 +277,9 @@ def test_lifecycle_default_spawn_uses_exported_bxi_log_file(tmp_path: Path, monk
 @pytest.mark.parametrize(
     ("script_rel", "expected_pattern"),
     [
-        ("script/bxi_rl_controller_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/\$\{LOG_TIME\}_rl\.log"'),
-        ("script/ros_elf_launch_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/\$\{LOG_TIME\}_remote\.log"'),
-        ("script/bxi_camera_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/\$\{LOG_TIME\}_camera\.log"'),
+        ("script/bxi_rl_controller_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/rl_\$\{LOG_TIME\}\.log"'),
+        ("script/ros_elf_launch_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/remote_\$\{LOG_TIME\}\.log"'),
+        ("script/bxi_camera_start.sh", r'LOG_FILE="\$\{LOG_DIR\}/camera_\$\{LOG_TIME\}\.log"'),
     ],
 )
 def test_start_scripts_fallback_filenames_and_bxi_log_file_export(
