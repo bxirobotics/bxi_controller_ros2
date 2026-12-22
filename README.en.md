@@ -136,6 +136,7 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. In the `bxi_rl_controller_ros2_example` directory, run `bash build.sh` to compile all sources in `./src`. After compilation, run `source ./install/setup.bash` to activate the current package environment.
+   - **On-robot local development install**: After editing source files on the robot (e.g., `/home/bxi/bxi_ws/bxi_rl_controller_ros2_example`), run `bash build.sh --install` to incrementally build and atomically install into `/opt/bxi/bxi_rl_controller_ros2_example` (sets `.version` to `local-dev`, syncs domain-free systemd units, and restarts `bxi-rl-controller` and `ros_elf_launch` so both the App and joystick launch your local build; OTA can still overwrite back to an official release anytime).
 3. Run the whole-body control policy:
 
 ```bash

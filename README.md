@@ -180,6 +180,7 @@ source /opt/bxi/bxi_ros2_pkg/setup.bash
 ```
 
 2. 在 `bxi_rl_controller_ros2_example` 目录中运行 `bash build.sh`，编译 `./src` 目录下的所有源码。若当前系统是 RK3588/aarch64，脚本会先检查每个 ONNX 的 RKNN 和构建契约；缺失时自动检查或安装匹配的 `rknn-toolkit2==2.3.2`，再生成 RKNN。编译完成后运行 `source ./install/setup.bash` 激活当前包环境。
+   - **真机本地二次开发一键安装**：在机器人源码目录（如 `/home/bxi/bxi_ws/bxi_rl_controller_ros2_example`）修改代码后，运行 `bash build.sh --install` 即可增量编译并原子安装到 `/opt/bxi/bxi_rl_controller_ros2_example`（自动将 `.version` 标记为 `local-dev`、同步不带 `ROS_DOMAIN_ID` 的 systemd unit 并重启 `bxi-rl-controller` 与 `ros_elf_launch` 服务），使 App 与手柄直接启动最新代码；后续仍可随时通过 OTA 覆盖回正式版本。
 3. 运行全身控制策略：
 
 ```bash
