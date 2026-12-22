@@ -27,6 +27,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(rcl_interfaces REQUIRED)
 find_package(sensor_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs calib3d)
 
 option(BXI_DEPTH_CAMERA_USE_REALSENSE2_CAMERA_MSGS
@@ -158,6 +159,7 @@ ament_target_dependencies(bxi_depth_camera_core
   rclcpp
   rcl_interfaces
   sensor_msgs
+  std_msgs
 )
 if(realsense2_camera_msgs_FOUND)
   ament_target_dependencies(bxi_depth_camera_core realsense2_camera_msgs)
@@ -288,6 +290,7 @@ ament_export_dependencies(
   rclcpp
   rcl_interfaces
   sensor_msgs
+  std_msgs
 )
 if(realsense2_camera_msgs_FOUND)
   ament_export_dependencies(realsense2_camera_msgs)

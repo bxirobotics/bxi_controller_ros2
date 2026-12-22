@@ -7,6 +7,8 @@
     # 仅在没有健康相机流时用于发现兜底；在线热插拔由设备事件触发。
     discovery_interval_sec: 1.0
     retry_interval_sec: 2.0
+    # 深度相机遇到报错时默认立即熔断停止并上报 /hardware/camera_status，避免反复轰炸共享 USB 控制器
+    halt_on_error: true
     device_timeout_sec: 3.0
 
     enable_depth: true

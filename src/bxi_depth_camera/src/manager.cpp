@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <regex>
+#include <sstream>
 #include <stdexcept>
 
 namespace bxi_depth_camera
@@ -88,8 +89,32 @@ const std::map<std::string, rclcpp::ParameterValue> &manager_defaults()
     static const std::map<std::string, rclcpp::ParameterValue> values = {
         { "discovery_interval_sec", rclcpp::ParameterValue(1.0) },
         { "retry_interval_sec", rclcpp::ParameterValue(2.0) },
+        { "halt_on_error", rclcpp::ParameterValue(true) },
     };
     return values;
+}
+
+std::string json_escape(const std::string &input)
+{
+    std::string out;
+    out.reserve(input.size() + 8);
+    for (unsigned char ch : input) {
+        switch (ch) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (ch < 0x20) {
+                out += ' ';
+            } else {
+                out.push_back(static_cast<char>(ch));
+            }
+            break;
+        }
+    }
+    return out;
 }
 
 double number(const rclcpp::Parameter &parameter)
@@ -154,15 +179,24 @@ CameraManager::CameraManager(const rclcpp::NodeOptions &options)
                        .automatically_declare_parameters_from_overrides(true))
 {
     declare_defaults();
-    read_config().validate();
+    const auto root_cfg = read_config();
+    root_cfg.validate();
     serial_mappings();
+    auto status_qos = rclcpp::QoS(1).reliable().transient_local();
+    const std::string status_topic =
+        "/" + root_cfg.camera_namespace + "/camera_status";
+    status_pub_ =
+        create_publisher<std_msgs::msg::String>(status_topic, status_qos);
     parameter_callback_ = add_on_set_parameters_callback(
         std::bind(&CameraManager::on_parameters, this, std::placeholders::_1));
     timer_ = create_wall_timer(std::chrono::milliseconds(100),
                                std::bind(&CameraManager::reconcile, this));
+    publish_status();
     RCLCPP_INFO(
         get_logger(),
-        "[RL] 深度相机管理器启动完成 providers=RealSense:librealsense2,Orbbec:OrbbecSDK_v2_2.9.3");
+        "[RL] 深度相机管理器启动完成 providers=RealSense:librealsense2,Orbbec:OrbbecSDK_v2_2.9.3 status_topic=%s halt_on_error=%s",
+        status_topic.c_str(),
+        get_parameter("halt_on_error").as_bool() ? "true" : "false");
 }
 
 CameraManager::~CameraManager()
@@ -503,7 +537,9 @@ void CameraManager::reconcile()
     std::vector<std::string> stale_workers;
     for (const auto &entry : workers_) {
         if (entry.second->has_received_frame()) {
-            failures_.erase(entry.first);
+            if (failures_.erase(entry.first) > 0) {
+                publish_status();
+            }
         }
         if (entry.second->stale(now)) {
             stale_workers.push_back(entry.first);
@@ -514,12 +550,17 @@ void CameraManager::reconcile()
             }
         }
     }
+    bool any_retryable_stale = false;
     for (const auto &key : stale_workers) {
         const auto descriptor = workers_.at(key)->descriptor();
         remove_camera(key, "stream_timeout");
         record_failure(descriptor, "stream_timeout");
+        const auto it = failures_.find(key);
+        if (it == failures_.end() || !it->second.halted) {
+            any_retryable_stale = true;
+        }
     }
-    if (!stale_workers.empty()) {
+    if (any_retryable_stale) {
         next_discovery_ = std::chrono::steady_clock::time_point::min();
         force_discovery = true;
     }
@@ -581,13 +622,15 @@ void CameraManager::reconcile()
             continue;
         }
         const auto failure = failures_.find(entry.first);
-        if (failure != failures_.end() && !failure->second.retry.due(now)) {
+        if (failure != failures_.end() &&
+            (failure->second.halted || !failure->second.retry.due(now))) {
             continue;
         }
         start_camera(entry.second);
     }
     for (auto iterator = failures_.begin(); iterator != failures_.end();) {
-        if (discovered.count(iterator->first) == 0 &&
+        if (!iterator->second.halted &&
+            discovered.count(iterator->first) == 0 &&
             workers_.count(iterator->first) == 0) {
             iterator = failures_.erase(iterator);
         } else {
@@ -626,6 +669,7 @@ void CameraManager::start_camera(const DeviceDescriptor &descriptor)
                 config.camera_namespace.c_str(), logical.c_str(),
                 stream_part.c_str());
         }
+        publish_status();
     } catch (const std::exception &error) {
         record_failure(descriptor, error.what());
     }
@@ -635,7 +679,26 @@ void CameraManager::record_failure(const DeviceDescriptor &descriptor,
                                    const std::string &reason)
 {
     auto &failure = failures_[descriptor.key()];
+    failure.backend = descriptor.backend;
+    failure.serial = descriptor.serial;
     failure.logical_name = logical_name_for(descriptor.serial);
+    failure.reason = reason;
+
+    const bool halt_on_error = get_parameter("halt_on_error").as_bool();
+    const bool usb_fault = is_usb_or_hardware_fault(reason);
+    if (halt_on_error || usb_fault) {
+        failure.retry.halt();
+        failure.halted = true;
+        RCLCPP_ERROR(
+            get_logger(),
+            "[RL] 深度相机发生故障，已立即停止并上报（保护 USB 总线） backend=%s serial=%s logical=%s usb_fault=%s halted=true reason=%s",
+            descriptor.backend.c_str(), descriptor.serial.c_str(),
+            failure.logical_name.c_str(), usb_fault ? "true" : "false",
+            reason.c_str());
+        publish_status();
+        return;
+    }
+
     const auto delay = failure.retry.schedule(
         CameraRetry::Clock::now(), positive(get_parameter("retry_interval_sec")));
     if (delay) {
@@ -646,12 +709,70 @@ void CameraManager::record_failure(const DeviceDescriptor &descriptor,
             failure.retry.scheduled, CameraRetry::max_retries, *delay,
             reason.c_str());
     } else {
+        failure.halted = true;
         RCLCPP_ERROR(
             get_logger(),
-            "[RL] 深度相机重试耗尽，停止重试 backend=%s serial=%s retries=%u reason=%s",
+            "[RL] 深度相机重试耗尽，已停止并上报 backend=%s serial=%s retries=%u halted=true reason=%s",
             descriptor.backend.c_str(), descriptor.serial.c_str(),
             CameraRetry::max_retries, reason.c_str());
     }
+    publish_status();
+}
+
+void CameraManager::publish_status()
+{
+    if (!status_pub_ || !rclcpp::ok()) {
+        return;
+    }
+    std::size_t halted_count = 0;
+    for (const auto &entry : failures_) {
+        if (entry.second.halted) {
+            ++halted_count;
+        }
+    }
+    const char *overall = "ok";
+    if (halted_count > 0) {
+        overall = workers_.empty() ? "fault" : "degraded";
+    } else if (!failures_.empty()) {
+        overall = "degraded";
+    }
+
+    std::ostringstream os;
+    os << "{\"status\":\"" << overall << "\""
+       << ",\"active_count\":" << workers_.size()
+       << ",\"fault_count\":" << failures_.size()
+       << ",\"halted_count\":" << halted_count
+       << ",\"cameras\":[";
+    bool first_cam = true;
+    for (const auto &entry : workers_) {
+        if (!first_cam) {
+            os << ',';
+        }
+        first_cam = false;
+        const auto &desc = entry.second->descriptor();
+        os << "{\"backend\":\"" << json_escape(desc.backend) << "\""
+           << ",\"serial\":\"" << json_escape(desc.serial) << "\""
+           << ",\"logical\":\"" << json_escape(entry.second->logical_name()) << "\"}";
+    }
+    os << "],\"faults\":[";
+    bool first_fault = true;
+    for (const auto &entry : failures_) {
+        if (!first_fault) {
+            os << ',';
+        }
+        first_fault = false;
+        const auto &f = entry.second;
+        os << "{\"backend\":\"" << json_escape(f.backend) << "\""
+           << ",\"serial\":\"" << json_escape(f.serial) << "\""
+           << ",\"logical\":\"" << json_escape(f.logical_name) << "\""
+           << ",\"halted\":" << (f.halted ? "true" : "false")
+           << ",\"reason\":\"" << json_escape(f.reason) << "\"}";
+    }
+    os << "]}";
+
+    std_msgs::msg::String msg;
+    msg.data = os.str();
+    status_pub_->publish(msg);
 }
 
 void CameraManager::remove_camera(const std::string &key,
@@ -671,6 +792,7 @@ void CameraManager::remove_camera(const std::string &key,
             "[RL] 深度相机离线 backend=%s serial=%s logical=%s reason=%s",
             descriptor.backend.c_str(), descriptor.serial.c_str(),
             logical.c_str(), reason.c_str());
+        publish_status();
     }
 }
 
@@ -684,6 +806,8 @@ void CameraManager::validate_parameter(const std::string &name,
         name == "retry_interval_sec" || name == "device_timeout_sec" ||
         name == "pointcloud.max_fps") {
         positive(parameter);
+    } else if (name == "halt_on_error") {
+        boolean(parameter);
     }
 }
 

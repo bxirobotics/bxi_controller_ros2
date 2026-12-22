@@ -12,6 +12,7 @@ ARGUMENTS = {
     "camera_namespace": str,
     "discovery_interval_sec": float,
     "retry_interval_sec": float,
+    "halt_on_error": bool,
     "device_timeout_sec": float,
     "enable_depth": bool,
     "enable_color": bool,

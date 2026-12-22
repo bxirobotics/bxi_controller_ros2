@@ -5,6 +5,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
+#include <std_msgs/msg/string.hpp>
 
 #include <chrono>
 #include <map>
@@ -29,7 +30,11 @@ private:
 
     struct Failure {
         CameraRetry retry;
+        std::string backend;
+        std::string serial;
         std::string logical_name;
+        std::string reason;
+        bool halted{ false };
     };
 
     void declare_defaults();
@@ -39,6 +44,7 @@ private:
     void start_camera(const DeviceDescriptor &descriptor);
     void record_failure(const DeviceDescriptor &descriptor, const std::string &reason);
     void remove_camera(const std::string &key, const std::string &reason);
+    void publish_status();
     void close() noexcept;
 
     CameraConfig read_config(const std::string &logical_name = {},
@@ -62,6 +68,7 @@ private:
 
     rclcpp::Clock steady_clock_{ RCL_STEADY_TIME };
     rclcpp::TimerBase::SharedPtr timer_;
+    rclcpp::Publisher<std_msgs::msg::String>::SharedPtr status_pub_;
     OnSetParametersCallbackHandle::SharedPtr parameter_callback_;
     std::unordered_map<std::string, std::unique_ptr<CameraDevice>> workers_;
     std::unordered_map<std::string, Failure> failures_;

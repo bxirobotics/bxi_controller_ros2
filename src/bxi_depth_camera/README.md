@@ -501,10 +501,12 @@ ros2 param set /depth_camera_manager depth_module.depth_profile "640x480x30"
 ```
 
 参数会先检查名称、类型和取值范围。具体 profile 是否受设备支持由 SDK 在重建
-pipeline 时确认。启动失败或启动后持续无帧时，每台相机最多自动重试 5 次。
-默认从每次失败起分别等待 2、4、8、16、32 秒。`retry_interval_sec` 调整首次等待，
-后续逐次翻倍，单次最长 32 秒。收到帧后清零；耗尽后，检测到该相机拔出再插入、
-修改该相机的流配置或重启节点可重新尝试。
+pipeline 时确认。默认开启 `halt_on_error: true`：深度相机启动配置、USB/UVC 传输
+（如 `errno=110` 超时、`errno=71` 协议错误）或流超时报错时，**立即熔断停止该相机并
+通过 `/hardware/camera_status`（`std_msgs/msg/String` JSON，`Reliable + TransientLocal`）
+上报故障，不再反复重试轰炸共享 USB 主控制器**（需排查后重启服务恢复）。如显式配置
+`halt_on_error: false`，非 USB 硬件类错误会按 `retry_interval_sec`（默认 2、4、8、16、32 秒）
+最多重试 5 次后熔断上报。
 
 运行节点和探测工具均为原生 C++ 可执行文件：
 

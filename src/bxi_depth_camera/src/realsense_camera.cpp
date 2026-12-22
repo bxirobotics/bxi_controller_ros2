@@ -1,4 +1,5 @@
 #include "bxi_depth_camera/camera_worker.hpp"
+#include "bxi_depth_camera/camera_retry.hpp"
 
 #include <librealsense2/rs.hpp>
 #include <opencv2/core.hpp>
@@ -645,6 +646,9 @@ private:
                     apply_roi(sensor, "depth");
                 }
             } catch (const std::exception &error) {
+                if (is_usb_or_hardware_fault(error.what())) {
+                    throw;
+                }
                 warn_throttled("realsense-options",
                                "配置 RealSense 相机参数失败 serial=" +
                                    descriptor_.serial + " err=" + error.what());
