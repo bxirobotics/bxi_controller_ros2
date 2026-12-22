@@ -13,7 +13,7 @@ logging:
 
 control_runtime:
   period_sec: 0.02
-  compute_budget_sec: 0.005
+  compute_budget_sec: 0.003
   deadline_tolerance_sec: 0.001
 
   maintenance_hz: 5.0

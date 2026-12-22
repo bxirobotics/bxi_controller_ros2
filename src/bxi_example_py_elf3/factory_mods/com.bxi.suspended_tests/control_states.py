@@ -518,8 +518,7 @@ class SuspendedIdleState(SuspendedState):
         if self.session.faulted:
             return False
         node = getattr(ctx, "ros_node", None)
-        runtime = getattr(node, "runtime", None)
-        if getattr(runtime, "current_state_name", None) == PD_BRAKE:
+        if getattr(ctx, "current_state_name", None) == PD_BRAKE:
             return str(getattr(node, "topic_prefix", "")).startswith("simulation/")
         return True
 

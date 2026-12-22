@@ -7,7 +7,7 @@ import gc
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import sys
-from threading import current_thread, Event, Lock, Thread
+from threading import current_thread, Event, Lock, RLock, Thread
 import time
 from typing import Callable
 
@@ -61,7 +61,7 @@ class RobotControlRuntime:
         )
         self._logger = self.loggers.framework("runtime")
         self._external_fatal_callback = fatal_callback
-        self._framework_lock = Lock()
+        self._framework_lock = RLock()
         self._remote_event_lock = Lock()
         self._stop_event = Event()
         self._maintenance_thread: Thread | None = None
