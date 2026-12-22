@@ -286,14 +286,18 @@ private:
         if (ok) {
             RCLCPP_INFO(
                 this->get_logger(),
-                "[RL] 系统动作执行完成 action=system.%s dur_ms=%lld",
+                "[RL] 系统动作执行完成 action=system.%s service=%s enable=%s dur_ms=%lld",
                 task.action.c_str(),
+                task.service_config.service.c_str(),
+                task.service_config.value ? "true" : "false",
                 static_cast<long long>(dur_ms));
         } else {
             RCLCPP_ERROR(
                 this->get_logger(),
-                "[RL] 系统动作执行失败 action=system.%s dur_ms=%lld",
+                "[RL] 系统动作执行失败 action=system.%s service=%s enable=%s dur_ms=%lld",
                 task.action.c_str(),
+                task.service_config.service.c_str(),
+                task.service_config.value ? "true" : "false",
                 static_cast<long long>(dur_ms));
         }
         if (task.reset_motion_after) {
@@ -370,7 +374,7 @@ private:
         }
         auto req = std::make_shared<std_srvs::srv::SetBool::Request>();
         req->data = svc.value;
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
             this->get_logger(),
             "[RL] 调用系统服务 action=system.%s service=%s enable=%s",
             action.c_str(),
@@ -407,7 +411,7 @@ private:
                 resp->message.c_str());
             return false;
         }
-        RCLCPP_INFO(
+        RCLCPP_DEBUG(
             this->get_logger(),
             "[RL] 系统服务调用成功 action=system.%s service=%s detail=%s",
             action.c_str(),

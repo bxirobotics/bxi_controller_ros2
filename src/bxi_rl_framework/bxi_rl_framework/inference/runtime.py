@@ -133,8 +133,13 @@ class InferenceRuntime:
         dur_ms: float = 0.0,
     ) -> None:
         model_path = self._model_path(spec)
-        prefix = (
+        summary = (
             "[RL] 推理模型加载完成 "
+            f"model={model_path.name} backend={selected.backend_name} "
+            f"dur_ms={dur_ms:.1f}"
+        )
+        detail = (
+            "[RL] 推理模型加载明细 "
             f"model={model_path.name} model_path={model_path} "
             f"requested={requested} selected_backend={selected.backend_name} "
             f"artifact={artifact_path} dur_ms={dur_ms:.1f}"
@@ -144,11 +149,11 @@ class InferenceRuntime:
             route_text = ", ".join(
                 f"{name}:{routes[name]}" for name in selected.output_names
             )
-            prefix += f" output_routes={{{route_text}}}"
+            detail += f" output_routes={{{route_text}}}"
         logger = self._logger
         if requested == "auto" and skipped and self.options.warn_on_fallback:
             message = (
-                prefix
+                detail
                 + " fallback_reasons="
                 + " | ".join(skipped)
             )
@@ -162,7 +167,9 @@ class InferenceRuntime:
                 warnings.warn(message, RuntimeWarning, stacklevel=3)
             return
         if logger is not None:
-            logger.info(prefix)
+            logger.info(summary)
+            if hasattr(logger, "debug"):
+                logger.debug(detail)
 
     @staticmethod
     def _onnx_providers(

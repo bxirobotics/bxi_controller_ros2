@@ -177,36 +177,97 @@ def load_rl_selection(
     )
 
 
-def prepare_worker_log_paths(log_root: str | None = None) -> tuple[Path | None, Path | None]:
-    """Ensure /var/log/bxi_log/<YYYY-MM-DD>/{control,ros} and current symlink exist."""
+def _is_writable_log_file(path: Path) -> bool:
+    if path.is_dir():
+        return False
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "ab"):
+            pass
+        return True
+    except OSError:
+        return False
+
+
+def _update_current_log_symlink(root: Path, day: str) -> None:
+    tmp_link = root / f".current.tmp.{os.getpid()}"
+    try:
+        if tmp_link.is_symlink() or tmp_link.exists():
+            tmp_link.unlink()
+        os.symlink(day, tmp_link)
+        os.replace(tmp_link, root / "current")
+    except OSError:
+        try:
+            if tmp_link.is_symlink() or tmp_link.exists():
+                tmp_link.unlink()
+        except OSError:
+            pass
+
+
+def prepare_worker_log_paths(
+    log_root: str | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    reuse_log_path: Path | None = None,
+) -> tuple[Path | None, Path | None]:
+    """Resolve unified control/<HH-MM-SS>_rl.log and ros/ paths.
+
+    Prefers the resident manager's exported BXI_LOG_FILE (when writable) so the
+    manager and every supervised worker append to the same control/*_rl.log.
+    Falls back to a previously created manager-lifetime path or a new
+    <log_root>/<YYYY-MM-DD>/control/<HH-MM-SS>_rl.log when BXI_LOG_FILE is unset.
+    """
+    env_map = os.environ if env is None else env
     root_str = (
-        (log_root or os.environ.get("BXI_LOG_ROOT", "").strip()).rstrip("/")
+        (log_root or env_map.get("BXI_LOG_ROOT", "").strip()).rstrip("/")
         or DEFAULT_LOG_ROOT
     )
     root = Path(root_str)
     now = datetime.now()
     day = now.strftime("%Y-%m-%d")
     ts = now.strftime("%H-%M-%S")
+
+    ros_env = env_map.get("ROS_LOG_DIR", "").strip()
+    ros_dir: Path | None = Path(ros_env) if ros_env else None
+
+    log_path: Path | None = None
+    env_log_file = env_map.get("BXI_LOG_FILE", "").strip()
+    if env_log_file:
+        candidate = Path(env_log_file)
+        if _is_writable_log_file(candidate):
+            log_path = candidate
+
+    if log_path is None and reuse_log_path is not None:
+        if _is_writable_log_file(reuse_log_path):
+            log_path = reuse_log_path
+
+    if log_path is not None:
+        if ros_dir is None:
+            candidate_ros_dir = root / day / "ros"
+            try:
+                candidate_ros_dir.mkdir(parents=True, exist_ok=True)
+                _update_current_log_symlink(root, day)
+                ros_dir = candidate_ros_dir
+            except OSError:
+                ros_dir = None
+        return log_path, ros_dir
+
     control_dir = root / day / "control"
-    ros_dir = root / day / "ros"
+    fallback_ros_dir = root / day / "ros"
     try:
         control_dir.mkdir(parents=True, exist_ok=True)
-        ros_dir.mkdir(parents=True, exist_ok=True)
-        tmp_link = root / f".current.tmp.{os.getpid()}"
+        fallback_ros_dir.mkdir(parents=True, exist_ok=True)
+        _update_current_log_symlink(root, day)
+        candidate = control_dir / f"{ts}_rl.log"
+        if not _is_writable_log_file(candidate):
+            return None, ros_dir
         try:
-            if tmp_link.is_symlink() or tmp_link.exists():
-                tmp_link.unlink()
-            os.symlink(day, tmp_link)
-            os.replace(tmp_link, root / "current")
+            os.chmod(candidate, 0o644)
         except OSError:
-            try:
-                if tmp_link.is_symlink() or tmp_link.exists():
-                    tmp_link.unlink()
-            except OSError:
-                pass
-        return control_dir / f"rl_controller_{ts}_elf.log", ros_dir
+            pass
+        return candidate, ros_dir or fallback_ros_dir
     except OSError:
-        return None, None
+        return None, ros_dir
 
 
 class ManagedWorker(Protocol):
@@ -234,23 +295,34 @@ class SubprocessManagedWorker:
         env: dict[str, str],
         log_path: Path | None = None,
     ) -> None:
+        self.log_path: Path | None = log_path
         self._log_file = None
         stdout_target: Any = subprocess.DEVNULL
         stderr_target: Any = subprocess.STDOUT
+        log_file = None
         if log_path is not None:
             try:
-                self._log_file = open(log_path, "ab", buffering=0)
-                stdout_target = self._log_file
+                log_file = open(log_path, "ab", buffering=0)
+                stdout_target = log_file
             except OSError:
-                self._log_file = None
-        self._proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=stdout_target,
-            stderr=stderr_target,
-            env=env,
-            start_new_session=True,
-        )
+                log_file = None
+                self.log_path = None
+        try:
+            self._proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=stdout_target,
+                stderr=stderr_target,
+                env=env,
+                start_new_session=True,
+            )
+        finally:
+            if log_file is not None:
+                try:
+                    # Child inherits the duplicated FD; close parent handle immediately.
+                    log_file.close()
+                except OSError:
+                    pass
 
     @property
     def pid(self) -> int:
@@ -297,10 +369,17 @@ def build_worker_launch_spec(
     base_env: dict[str, str] | None = None,
     opt_root: str | None = None,
     log_root: str | None = None,
+    reuse_log_path: Path | None = None,
 ) -> tuple[list[str], dict[str, str], Path | None]:
     """Build argv + env for launching the selected RL launch file cleanly."""
     env = dict(os.environ if base_env is None else base_env)
-    log_path, ros_dir = prepare_worker_log_paths(log_root=log_root)
+    log_path, ros_dir = prepare_worker_log_paths(
+        log_root=log_root,
+        env=env,
+        reuse_log_path=reuse_log_path,
+    )
+    if log_path is not None:
+        env["BXI_LOG_FILE"] = str(log_path)
     if ros_dir is not None:
         env["ROS_LOG_DIR"] = str(ros_dir)
     env.setdefault(
@@ -387,6 +466,12 @@ class RlLifecycleController:
         self._fault: dict[str, Any] | None = None
         self._generation = 0
         self._worker: ManagedWorker | None = None
+        self._log_path: Path | None = None
+        env_log_file = os.environ.get("BXI_LOG_FILE", "").strip()
+        if env_log_file:
+            candidate = Path(env_log_file)
+            if _is_writable_log_file(candidate):
+                self._log_path = candidate
         self._start_started_ns = 0
 
         self._worker_id = ""
@@ -396,9 +481,27 @@ class RlLifecycleController:
         self._start_done_event.set()
         self._shutdown_requested = False
 
+    @property
+    def worker_log_path(self) -> Path | None:
+        with self._lock:
+            return self._log_path
+
     def _default_spawn_worker(self, selection: RlSelection) -> ManagedWorker:
-        argv, env, log_path = build_worker_launch_spec(selection)
+        with self._lock:
+            reuse_path = self._log_path
+            generation = self._generation
+        argv, env, log_path = build_worker_launch_spec(
+            selection,
+            reuse_log_path=reuse_path,
+        )
+        with self._lock:
+            self._log_path = log_path
         env["BXI_RL_WORKER_ID"] = self._worker_id
+        self._log_info(
+            f"[RL] -------- 启动受管 Worker gen={generation} "
+            f"package={selection.package_name} launch={selection.launch_file} "
+            f"source={selection.source} log_path={log_path or 'none'} --------"
+        )
         return SubprocessManagedWorker(argv, env=env, log_path=log_path)
 
     def status_snapshot(self) -> dict[str, Any]:
@@ -416,6 +519,7 @@ class RlLifecycleController:
             "launch": self._launch,
             "active_owner": self._active_owner,
             "pid": self._worker.pid if self._worker is not None else 0,
+            "log_path": str(self._log_path) if self._log_path is not None else "",
             "fault": self._fault,
             "generation": self._generation,
             "ts_ms": int(time.time() * 1000),

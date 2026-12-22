@@ -250,7 +250,7 @@ class BxiExample(Node):
             frame_id=robot_name,
             owner_id=self.owner_id,
         )
-        self.get_logger().info(
+        self.get_logger().debug(
             f"[RL] 已启用 C++ 快速 I/O 桥接 topic_prefix={self.topic_prefix} "
             f"io_cpu={self._fast_io.io_cpu}"
         )
@@ -277,7 +277,7 @@ class BxiExample(Node):
                     if self._imu_startup_started_at is not None
                     else ""
                 )
-                self.get_logger().info(
+                self.get_logger().debug(
                     f"[RL] 通过 C++ 快速 I/O 收到首帧 IMU 数据 "
                     f"topic={self.topic_prefix}imu_data{wait_suffix}"
                 )
@@ -296,7 +296,7 @@ class BxiExample(Node):
                     linear_acceleration=self._linear_acceleration_snapshot,
                 )
                 self._joint_received = True
-                self.get_logger().info(
+                self.get_logger().debug(
                     f"[RL] 已通过 C++ 快速 I/O 初始化关节布局 joints={layout.dof_num}"
                 )
         return self._joint_received

@@ -18,9 +18,12 @@ else
             export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
         fi
         export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
-        LOG_FILE="${LOG_DIR}/bxi_camera_${LOG_TIME}_camera.log"
-        touch "$LOG_FILE" 2>/dev/null && chmod 0644 "$LOG_FILE" 2>/dev/null || true
-        exec > >(tee -a "$LOG_FILE") 2>&1
+        LOG_FILE="${LOG_DIR}/${LOG_TIME}_camera.log"
+        if touch "$LOG_FILE" 2>/dev/null; then
+            chmod 0644 "$LOG_FILE" 2>/dev/null || true
+            export BXI_LOG_FILE="$LOG_FILE"
+            exec > >(tee -a "$LOG_FILE") 2>&1
+        fi
     fi
 fi
 

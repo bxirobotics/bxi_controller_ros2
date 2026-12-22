@@ -1121,7 +1121,7 @@ class ModNodeManager:
                     )
             else:
                 self._stopping_processes[node_id] = stopping
-        self._log("info", f"Mod 节点已停止 node={node_id}", node_id=node_id)
+        self._log("debug", f"Mod 节点已停止 node={node_id}", node_id=node_id)
 
     def _poll_stopping_processes(self, now: float) -> None:
         for node_id, stopping in tuple(self._stopping_processes.items()):
@@ -1437,7 +1437,10 @@ class ModNodeManager:
         formatted = message if message.startswith("[RL] ") else f"[RL] {message}"
         # rclpy identifies a Python log call by its source location and rejects
         # later calls from that location with a different severity.
-        if level == "info":
+        if level == "debug":
+            if hasattr(logger, "debug"):
+                logger.debug(formatted)
+        elif level == "info":
             logger.info(formatted)
         elif level == "warning":
             logger.warning(formatted)

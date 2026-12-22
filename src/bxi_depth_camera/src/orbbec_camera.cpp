@@ -38,7 +38,7 @@ void configure_orbbec_logging()
     static std::once_flag configured;
     std::call_once(configured, [] {
         ob::Context::setLoggerToFile(OB_LOG_SEVERITY_OFF, "");
-        ob::Context::setLoggerToConsole(OB_LOG_SEVERITY_WARN);
+        ob::Context::setLoggerToConsole(OB_LOG_SEVERITY_ERROR);
     });
 }
 
