@@ -1,0 +1,61 @@
+# 工厂模式系统级配置：加载内置基础 Mod 与 factory_mods（悬挂测试与模型执行评测），
+# 不加载 /opt/bxi/mods 外部业务 Mod，避免按键冲突与外部依赖干扰产线测试。
+initial_state: com.bxi.basic_actions/pd_brake
+
+mod_paths: []
+
+logging:
+  default_level: info
+  levels: {}
+  subprocess:
+    max_line_bytes: 16384
+    max_lines_per_sec: 200
+
+control_runtime:
+  period_sec: 0.02
+  compute_budget_sec: 0.005
+  deadline_tolerance_sec: 0.001
+
+  maintenance_hz: 5.0
+  maintenance_guard_sec: 0.005
+  statistics_interval_sec: 60.0
+  deadline_warning_interval_sec: 5.0
+
+  python_switch_interval_sec: 0.001
+  cpu_affinity: [4]
+  realtime_priority: 90
+
+graph:
+  validate: false
+  export:
+    dot: /tmp/elf3_factory_state_machine.dot
+    mermaid: /tmp/elf3_factory_state_machine.mmd
+
+default_transition: instant
+
+transition_profiles:
+  instant:
+    type: instant
+
+  soft_switch:
+    type: hold
+    duration: 0.02
+
+  first_frame_switch:
+    type: sequence
+    steps:
+      - type: hold
+        duration: 0.02
+      - type: entry_gain_ramp
+        duration: 1.0
+        kp_from: zero
+        kd_from: target
+
+  dual_running_blend:
+    type: running_blend
+    duration: 0.3
+    curve: smoothstep
+    sample_from: true
+    sample_to: true
+    advance_from: true
+    advance_to: true

@@ -2,6 +2,8 @@
 
 | 文件 | 用途 |
 | --- | --- |
+| `switch_test_pro.sh` | 一键切至**工厂模式**（写 `/var/lib/bxi/rl_controller.conf` 为 `example_factory_hw.launch.py`，启用 `factory_mods` 悬挂测试与执行评测，不覆盖 `bxi_ws` 与 systemd unit）。 |
+| `switch_usr_pro.sh` | 一键切回**正式用户模式**（写 `/var/lib/bxi/rl_controller.conf` 为 `example_demo_hw.launch.py`，不加载工厂测试 Mod）。 |
 | `usr_pro.sh` | 正式版部署辅助脚本。 |
 | `test_pro.sh` | 测试版部署辅助脚本。 |
 | `download_imu_tool.sh` | 按 Linux x86_64／ARM64 下载 IMU 配置工具，校验 ELF 架构后保存为 `imu-tool`。 |

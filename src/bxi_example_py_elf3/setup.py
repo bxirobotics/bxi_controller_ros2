@@ -24,8 +24,12 @@ class SyncInstalledModsMixin:
         super().run()
 
     def _reset_installed_mods(self):
-        source_root = Path(__file__).resolve().parent / "mods"
-        installed_root = Path(self.install_dir) / "share" / package_name / "mods"
+        for folder in ("mods", "factory_mods"):
+            self._reset_mod_tree(folder)
+
+    def _reset_mod_tree(self, folder: str):
+        source_root = Path(__file__).resolve().parent / folder
+        installed_root = Path(self.install_dir) / "share" / package_name / folder
 
         # A symlinked root already follows the source tree and must never be
         # traversed for deletion: doing so could remove source files.
@@ -184,9 +188,15 @@ def get_config_files():
 
 
 def get_mod_files():
+    return _collect_mod_files("mods") + _collect_mod_files("factory_mods")
+
+
+def _collect_mod_files(folder_name: str):
     data_files = []
-    source_dir = "mods"
-    target_dir = os.path.join("share", package_name, "mods")
+    source_dir = folder_name
+    if not os.path.isdir(source_dir):
+        return data_files
+    target_dir = os.path.join("share", package_name, folder_name)
 
     for root, dirs, files in os.walk(source_dir):
         dirs[:] = [directory for directory in dirs if directory != "__pycache__"]

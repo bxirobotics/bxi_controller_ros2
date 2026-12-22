@@ -167,8 +167,16 @@ FastIoBridge::FastIoBridge(
               return;
             }
             const int64_t ts_ns = RtWallNowNs();
+            const int64_t mono_ns = RtMonotonicNowNs();
             raw->state.update_joints(
-                msg->name, msg->position, msg->velocity, msg->effort, ts_ns);
+                msg->name,
+                msg->position,
+                msg->velocity,
+                msg->effort,
+                msg->motor_temperature,
+                msg->driver_temperature,
+                ts_ns,
+                mono_ns);
           });
 #else
   throw std::runtime_error(
@@ -404,6 +412,18 @@ int32_t FastIoBridge::snapshot_joints_full(
   }
   return impl_->state.snapshot_joints_full(
       out_pos, out_vel, out_effort, expected_dof, out_has_effort, out_timestamp_ns);
+}
+
+int32_t FastIoBridge::snapshot_temperatures(
+    float* out_motor_c,
+    float* out_driver_c,
+    int32_t expected_dof,
+    int64_t* out_mono_ns) const noexcept {
+  if (!impl_) {
+    return -1;
+  }
+  return impl_->state.snapshot_temperatures(
+      out_motor_c, out_driver_c, expected_dof, out_mono_ns);
 }
 
 void FastIoBridge::snapshot_imu(ImuSnapshot* out_imu) const noexcept {

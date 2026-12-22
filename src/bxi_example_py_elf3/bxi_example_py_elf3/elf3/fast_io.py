@@ -80,6 +80,13 @@ class FastIoBridge:
         ts_ns, has_effort = self._native.snapshot_joints_full_into(out_pos, out_vel, out_effort, int(expected_dof))
         return ts_ns, bool(has_effort)
 
+    def snapshot_temperatures_into(
+        self, out_motor_c: NDArray[np.float32], out_driver_c: NDArray[np.float32], expected_dof: int
+    ) -> float | None:
+        if self._native is None:
+            return None
+        return self._native.snapshot_temperatures_into(out_motor_c, out_driver_c, int(expected_dof))
+
     def snapshot_imu_status(self) -> tuple[bool, float | None]:
         if self._native is None:
             return False, None

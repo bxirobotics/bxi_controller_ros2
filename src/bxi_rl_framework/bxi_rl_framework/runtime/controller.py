@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import math
 from pathlib import Path
-from threading import Event
+from threading import Event, RLock
 import time
 from typing import TYPE_CHECKING
 
@@ -55,6 +55,7 @@ class RobotControlFramework:
         cpu_affinity_plan: CpuAffinityPlan | None = None,
         cancel_event: Event | None = None,
     ) -> None:
+        self._remote_event_lock = RLock()
         self._ros_node = ros_node
         self._loggers = loggers
         self._logger = loggers.framework("controller")
@@ -75,6 +76,7 @@ class RobotControlFramework:
         self._command_defaults = command_defaults
         self._robot_layout: JointLayout | None = None
         self._robot_joints: JointStateView | None = None
+        self.actuator_temperatures = None
         self._inference_frame: InferenceFrame | None = None
         self._command_resolver: JointCommandResolver | None = None
         self._resolved_motor_frame: MotorFrame | None = None
@@ -89,13 +91,18 @@ class RobotControlFramework:
         node_manager: ModNodeManager | None = None
         states_bound = False
         try:
-            if extra_mod_roots is None:
-                raw_mod_paths = base_config.get("mod_paths", ())
-                if not isinstance(raw_mod_paths, list) or not all(
-                    isinstance(path, str) for path in raw_mod_paths
-                ):
-                    raise ValueError("mod_paths must be a list of directory strings")
-                extra_mod_roots = tuple(Path(path) for path in raw_mod_paths)
+            raw_mod_paths = base_config.get("mod_paths", ())
+            if not isinstance(raw_mod_paths, (list, tuple)) or not all(
+                isinstance(path, str) for path in raw_mod_paths
+            ):
+                raise ValueError("mod_paths must be a list of directory strings")
+            merged_mod_roots: list[Path] = [Path(path) for path in raw_mod_paths]
+            if extra_mod_roots is not None:
+                for path in extra_mod_roots:
+                    p = Path(path)
+                    if p not in merged_mod_roots:
+                        merged_mod_roots.append(p)
+            extra_mod_roots = tuple(merged_mod_roots)
             runtime = load_mod_runtime(
                 base_config,
                 built_in_root=built_in_mod_root,
@@ -168,6 +175,7 @@ class RobotControlFramework:
             self.remote_event_adapter = RemoteEventAdapter(
                 self.config.get("remote_events", {})
             )
+            self._notify_state_observers()
         except BaseException:
             if states_bound:
                 try:
@@ -263,6 +271,7 @@ class RobotControlFramework:
                 torque=frame.torque,
             )
         self.loop_count += 1
+        self._notify_state_observers()
         return frame
 
     def maintenance_update(self) -> None:
@@ -277,7 +286,25 @@ class RobotControlFramework:
         *,
         sync_only: bool = False,
     ) -> list[str]:
-        return self.remote_event_adapter.extract_events(values, sync_only=sync_only)
+        with self._remote_event_lock:
+            events = self.remote_event_adapter.extract_events(
+                values, sync_only=sync_only
+            )
+            if sync_only or not self.mod_runtime.remote_event_filters:
+                return events
+            filtered: Sequence[str] = events
+            current_state = self.current_state_name
+            for event_filter in self.mod_runtime.remote_event_filters:
+                filtered = event_filter(values, filtered, current_state)
+            return list(filtered)
+
+    def _notify_state_observers(self) -> None:
+        if not self.mod_runtime.state_observers:
+            return
+        with self._remote_event_lock:
+            current_state = self.current_state_name
+            for observer in self.mod_runtime.state_observers:
+                observer(current_state)
 
     def request_state(
         self,
@@ -295,13 +322,15 @@ class RobotControlFramework:
                 (state_name, trigger, transition, float(delay), force)
             )
             return True
-        return self.state_machine.request_transition(
+        accepted = self.state_machine.request_transition(
             state_name,
             trigger=trigger,
             transition=transition,
             delay=delay,
             force=force,
         )
+        self._notify_state_observers()
+        return accepted
 
     def _apply_pending_state_requests(self) -> None:
         if not self._pending_state_requests:
@@ -498,6 +527,7 @@ class RobotControlFramework:
                 f"initial={self._robot_layout.names}, current={joints.layout.names}"
             )
         self._robot_joints = joints
+        self.actuator_temperatures = observation.actuator_temperatures
         self.inference_frame.joints = joints
         self.inference_frame.timestamp_ns = joints.timestamp_ns
 
@@ -521,6 +551,7 @@ class RobotControlFramework:
         if not self._initial_state_entered:
             self.state_machine.current.on_enter(self)
             self._initial_state_entered = True
+            self._notify_state_observers()
 
     def _bind_robot_layout(self, joints: JointStateView) -> None:
         layout = joints.layout

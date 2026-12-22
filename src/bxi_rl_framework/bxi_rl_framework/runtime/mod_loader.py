@@ -27,8 +27,10 @@ from bxi_rl_framework.mod_api_version import (
 from bxi_rl_framework.mod_api.mod import (
     ModDefinition,
     ModLoadContext,
+    RemoteEventFilter,
     StateBuildContext,
     StateFactory,
+    StateObserver,
 )
 from bxi_rl_framework.mod_api.node import NodeFactory
 from bxi_rl_framework.platform.cpu_affinity import (
@@ -189,9 +191,11 @@ class ModRuntime:
     disabled_mods: tuple[LoadedMod, ...]
     unavailable_mods: tuple[LoadedMod, ...]
     node_specs: tuple[ModNodeSpec, ...]
-    _module_prefixes: tuple[str, ...] = field(repr=False)
-    _python_exports: _PythonExportSession = field(repr=False)
-    _vendor_session: _VendorSession = field(repr=False)
+    remote_event_filters: tuple[RemoteEventFilter, ...] = ()
+    state_observers: tuple[StateObserver, ...] = ()
+    _module_prefixes: tuple[str, ...] = field(repr=False, default=())
+    _python_exports: _PythonExportSession = field(repr=False, default=None)  # type: ignore[assignment]
+    _vendor_session: _VendorSession = field(repr=False, default=None)  # type: ignore[assignment]
 
     def close(self) -> None:
         try:
@@ -380,6 +384,16 @@ def load_mod_runtime(
         disabled_mods=disabled,
         unavailable_mods=unavailable,
         node_specs=tuple(node_specs),
+        remote_event_filters=tuple(
+            definitions[mod.id].remote_event_filter
+            for mod in ordered
+            if definitions[mod.id].remote_event_filter is not None
+        ),
+        state_observers=tuple(
+            definitions[mod.id].state_observer
+            for mod in ordered
+            if definitions[mod.id].state_observer is not None
+        ),
         _module_prefixes=tuple(
             module.__name__.split(".", 1)[0] for module in loaded_modules
         ),

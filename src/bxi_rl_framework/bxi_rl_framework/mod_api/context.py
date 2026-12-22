@@ -10,6 +10,7 @@ from bxi_rl_framework.joints import JointLayout, JointStateView
 
 if TYPE_CHECKING:
     from bxi_rl_framework.inference import InferenceFrame
+    from bxi_rl_framework.platform.api import ActuatorTemperatures
     from rclpy.node import Node
 
     from .frame import MotorFrame
@@ -57,6 +58,7 @@ class RobotControlContext(Protocol):
     current_cmd_vel: FloatArray
     last_motor_frame: "MotorFrame"
     speed_profiles: Mapping[str, object]
+    actuator_temperatures: "ActuatorTemperatures | None"
 
     @property
     def ros_node(self) -> "Node":

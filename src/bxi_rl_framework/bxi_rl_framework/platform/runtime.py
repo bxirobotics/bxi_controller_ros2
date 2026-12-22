@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import gc
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -34,6 +34,7 @@ class RobotControlRuntime:
         system_config: Mapping[str, object],
         *,
         built_in_mod_root: Path,
+        extra_mod_roots: Sequence[Path] | None = None,
         command_defaults: JointCommandDefaults,
         ros_node: object,
         platform: ControlPlatformAdapter,
@@ -85,6 +86,7 @@ class RobotControlRuntime:
         self.framework = RobotControlFramework(
             framework_config,
             built_in_mod_root=built_in_mod_root,
+            extra_mod_roots=extra_mod_roots,
             command_defaults=command_defaults,
             ros_node=ros_node,
             loggers=self.loggers,

@@ -57,6 +57,12 @@ class FastIoBridge {
       uint8_t* out_has_effort,
       int64_t* out_timestamp_ns) const noexcept;
 
+  int32_t snapshot_temperatures(
+      float* out_motor_c,
+      float* out_driver_c,
+      int32_t expected_dof,
+      int64_t* out_mono_ns) const noexcept;
+
   void snapshot_imu(ImuSnapshot* out_imu) const noexcept;
   bool snapshot_motion(MotionCommandSample* out_motion) const noexcept;
   bool pop_motion_edge(MotionCommandSample* out_motion) noexcept;

@@ -16,6 +16,16 @@ from bxi_rl_framework.mod_api import MotorFrame
 FloatArray = NDArray[np.floating]
 
 
+@dataclass(frozen=True, slots=True)
+class ActuatorTemperatures:
+    """Latest motor and driver temperatures in Celsius keyed by canonical joint names."""
+
+    names: tuple[str, ...]
+    motor_c: tuple[float, ...]
+    driver_c: tuple[float, ...]
+    received_at: float
+
+
 @dataclass(slots=True)
 class RobotObservation:
     """One coherent platform observation for a control cycle."""
@@ -26,6 +36,7 @@ class RobotObservation:
     omega: FloatArray
     raw_cmd_vel: FloatArray
     linear_acceleration: FloatArray | None = None
+    actuator_temperatures: ActuatorTemperatures | None = None
 
 
 class ControlPlatformAdapter(Protocol):
@@ -48,4 +59,4 @@ class ControlPlatformAdapter(Protocol):
         ...
 
 
-__all__ = ["ControlPlatformAdapter", "RobotObservation"]
+__all__ = ["ActuatorTemperatures", "ControlPlatformAdapter", "RobotObservation"]

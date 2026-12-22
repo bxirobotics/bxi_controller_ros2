@@ -1029,6 +1029,29 @@ PYBIND11_MODULE(bxi_rt_native, m) {
           py::arg("out_vel"),
           py::arg("out_effort"),
           py::arg("expected_dof"))
+      .def(
+          "snapshot_temperatures_into",
+          [](const FastIoBridge& self,
+             py::array_t<float>& out_motor_c,
+             py::array_t<float>& out_driver_c,
+             int32_t expected_dof) -> py::object {
+            if (expected_dof <= 0) {
+              return py::none();
+            }
+            const auto dof = static_cast<size_t>(expected_dof);
+            float* motor_ptr = RequireWritable1D(out_motor_c, dof, "out_motor_c");
+            float* driver_ptr = RequireWritable1D(out_driver_c, dof, "out_driver_c");
+            int64_t mono_ns = 0;
+            const int32_t rc = self.snapshot_temperatures(
+                motor_ptr, driver_ptr, expected_dof, &mono_ns);
+            if (rc != 1) {
+              return py::none();
+            }
+            return py::float_(static_cast<double>(mono_ns) / 1e9);
+          },
+          py::arg("out_motor_c"),
+          py::arg("out_driver_c"),
+          py::arg("expected_dof"))
       .def("snapshot_imu", [](const FastIoBridge& self) {
         ImuSnapshot snap{};
         self.snapshot_imu(&snap);

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -49,6 +50,14 @@ struct JointSnapshotSlot {
   int32_t dof = 0;
   uint8_t has_effort = 0;
   int64_t timestamp_ns = 0;
+};
+
+struct TemperatureSnapshotSlot {
+  std::array<float, kMaxFastIoDof> motor_c{};
+  std::array<float, kMaxFastIoDof> driver_c{};
+  int32_t dof = 0;
+  int64_t mono_ns = 0;
+  uint8_t received = 0;
 };
 
 /**
@@ -393,6 +402,20 @@ class FastIoState {
       const std::vector<double>& velocity,
       const std::vector<double>& effort,
       int64_t timestamp_ns) {
+    static const std::vector<double> kEmptyTemp;
+    return update_joints(
+        names, position, velocity, effort, kEmptyTemp, kEmptyTemp, timestamp_ns, 0);
+  }
+
+  bool update_joints(
+      const std::vector<std::string>& names,
+      const std::vector<double>& position,
+      const std::vector<double>& velocity,
+      const std::vector<double>& effort,
+      const std::vector<double>& motor_temperature,
+      const std::vector<double>& driver_temperature,
+      int64_t timestamp_ns,
+      int64_t mono_now_ns) {
     const size_t n = names.size();
     if (n == 0 || n > kMaxFastIoDof ||
         position.size() != n || velocity.size() != n) {
@@ -492,6 +515,28 @@ class FastIoState {
       }
       slot.has_effort = ever_had_effort_;
     });
+    const bool has_motor_temp = (motor_temperature.size() == n);
+    const bool has_driver_temp = (driver_temperature.size() == n);
+    if (has_motor_temp || has_driver_temp) {
+      temp_snapshots_.publish_with([&](TemperatureSnapshotSlot& slot) noexcept {
+        slot.dof = static_cast<int32_t>(n);
+        slot.mono_ns = mono_now_ns;
+        slot.received = 1;
+        constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+        if (incoming_is_identity_) {
+          for (size_t i = 0; i < n; ++i) {
+            slot.motor_c[i] = has_motor_temp ? static_cast<float>(motor_temperature[i]) : kNan;
+            slot.driver_c[i] = has_driver_temp ? static_cast<float>(driver_temperature[i]) : kNan;
+          }
+        } else {
+          for (size_t i = 0; i < n; ++i) {
+            const size_t dst = incoming_remap_[i];
+            slot.motor_c[dst] = has_motor_temp ? static_cast<float>(motor_temperature[i]) : kNan;
+            slot.driver_c[dst] = has_driver_temp ? static_cast<float>(driver_temperature[i]) : kNan;
+          }
+        }
+      });
+    }
     if (!joint_ready_.load(std::memory_order_relaxed)) {
       canonical_dof_.store(static_cast<int32_t>(n), std::memory_order_release);
       joint_ready_.store(true, std::memory_order_release);
@@ -684,6 +729,35 @@ class FastIoState {
     return 1;
   }
 
+  int32_t snapshot_temperatures(
+      float* out_motor_c,
+      float* out_driver_c,
+      int32_t expected_dof,
+      int64_t* out_mono_ns) const noexcept {
+    if (expected_dof <= 0 || out_motor_c == nullptr || out_driver_c == nullptr) {
+      return -1;
+    }
+    if (!joint_ready_.load(std::memory_order_acquire)) {
+      return 0;
+    }
+    if (canonical_dof_.load(std::memory_order_relaxed) != expected_dof) {
+      return -1;
+    }
+    const size_t bytes = static_cast<size_t>(expected_dof) * sizeof(float);
+    uint8_t received = 0;
+    const bool ok = temp_snapshots_.read_with([&](const TemperatureSnapshotSlot& slot) noexcept {
+      received = slot.received;
+      if (slot.received && slot.dof == expected_dof) {
+        std::memcpy(out_motor_c, slot.motor_c.data(), bytes);
+        std::memcpy(out_driver_c, slot.driver_c.data(), bytes);
+        if (out_mono_ns != nullptr) {
+          *out_mono_ns = slot.mono_ns;
+        }
+      }
+    });
+    return (ok && received) ? 1 : 0;
+  }
+
   bool try_snapshot_imu(ImuSnapshot* out_imu) const noexcept {
     return imu_snapshots_.read(out_imu);
   }
@@ -754,6 +828,7 @@ class FastIoState {
 
   // Wait-free SPMC latest-value buffers (4 cache-line-aligned slots):
   LatestSnapshotBuffer<JointSnapshotSlot, 4> joint_snapshots_;
+  LatestSnapshotBuffer<TemperatureSnapshotSlot, 4> temp_snapshots_;
   LatestSnapshotBuffer<ImuSnapshot, 4> imu_snapshots_;
   LatestSnapshotBuffer<MotionCommandSample, 4> motion_cmd_snapshots_;
   int32_t last_slots_[kMotionCommandSlots]{};

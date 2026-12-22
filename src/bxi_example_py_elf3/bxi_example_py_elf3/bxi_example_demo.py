@@ -27,7 +27,7 @@ from bxi_example_py_elf3.elf3.ros_messages import make_owner_id
 from bxi_example_py_elf3.elf3.worker import init_worker, release_hardware, reset_hardware, spin_worker
 from bxi_rl_framework.joints import JointLayout, JointStateBuffer
 from bxi_rl_framework.mod_api import MotorFrame
-from bxi_rl_framework.platform import RobotControlRuntime, RobotObservation
+from bxi_rl_framework.platform import ActuatorTemperatures, RobotControlRuntime, RobotObservation
 from bxi_rl_framework.platform.status import CachedGraphStatusEncoder
 from bxi_rl_framework.runtime.resource_manager import StartupCancelledError
 from bxi_rl_framework.runtime.state_machine import load_state_machine_config
@@ -58,6 +58,9 @@ class BxiExample(Node):
         self.raw_cmd_vel = np.zeros(3, dtype=np.float32)
         self._joint_received = False
         self._joint_snapshot: JointStateBuffer | None = None
+        self._motor_temp_buf: np.ndarray | None = None
+        self._driver_temp_buf: np.ndarray | None = None
+        self._last_temp_mono_sec: float | None = None
         self._quat_xyzw_snapshot = np.zeros(4, dtype=np.float64)
         self._quat_wxyz_snapshot = np.zeros(4, dtype=np.float64)
         self._omega_snapshot = np.zeros(3, dtype=np.float64)
@@ -96,6 +99,7 @@ class BxiExample(Node):
             self.runtime = RobotControlRuntime(
                 self.state_machine_config,
                 built_in_mod_root=self.package_share / "mods",
+                extra_mod_roots=self.extra_mod_roots,
                 command_defaults=ELF3_COMMAND_DEFAULTS,
                 ros_node=self,
                 platform=self,
@@ -162,6 +166,16 @@ class BxiExample(Node):
         )
         state_machine_config_path = self.get_parameter("/state_machine_config").value
         self.state_machine_config = load_state_machine_config(state_machine_config_path)
+
+        self.declare_parameter("/extra_mod_paths", "")
+        raw_extra_mods = (
+            self.get_parameter("/extra_mod_paths").get_parameter_value().string_value
+        )
+        self.extra_mod_roots: tuple[Path, ...] | None = (
+            tuple(Path(p.strip()) for p in raw_extra_mods.split(os.pathsep) if p.strip())
+            if raw_extra_mods.strip()
+            else None
+        )
 
         self.declare_parameter("/state_machine_info_topic", "")
         self.state_machine_info_topic = (
@@ -287,6 +301,8 @@ class BxiExample(Node):
                 layout = JointLayout.create(names, label="incoming joint state")
                 self._fast_io_layout = layout
                 self._joint_snapshot = JointStateBuffer(layout, dtype=np.float32)
+                self._motor_temp_buf = np.zeros(layout.dof_num, dtype=np.float32)
+                self._driver_temp_buf = np.zeros(layout.dof_num, dtype=np.float32)
                 self._observation = RobotObservation(
                     joints=self._joint_snapshot.view,
                     quat_xyzw=self._quat_xyzw_snapshot,
@@ -395,6 +411,20 @@ class BxiExample(Node):
         )
         if ts_ns is not None:
             self._joint_snapshot.view.timestamp_ns = ts_ns
+        if self._motor_temp_buf is not None and self._driver_temp_buf is not None and self._fast_io_layout is not None:
+            temp_mono = fast_io.snapshot_temperatures_into(
+                self._motor_temp_buf,
+                self._driver_temp_buf,
+                self._fast_io_layout.dof_num,
+            )
+            if temp_mono is not None and temp_mono != self._last_temp_mono_sec:
+                self._last_temp_mono_sec = temp_mono
+                self._observation.actuator_temperatures = ActuatorTemperatures(
+                    names=self._fast_io_layout.names,
+                    motor_c=tuple(float(x) for x in self._motor_temp_buf),
+                    driver_c=tuple(float(x) for x in self._driver_temp_buf),
+                    received_at=temp_mono,
+                )
         imu_received, last_rx = fast_io.snapshot_imu_into(
             self._quat_xyzw_snapshot,
             self._quat_wxyz_snapshot,

@@ -651,9 +651,11 @@ class NativeControlCoordinator:
                                 sm.state_elapsed = max(0.0, sm.state_elapsed - dt_sec)
                             frame = fw.update(obs, (), dt_sec)
                         else:
+                            fw._notify_state_observers()
                             return (0, int(fw.current_state_id), int(round(fw.desired_control_period * 1e9)))
 
                 self._commit_current_plan()
+                fw._notify_state_observers()
                 state_id = int(fw.current_state_id)
                 next_period_ns = int(round(fw.desired_control_period * 1e9))
                 if frame is not None and out_pos.shape[0] == frame.layout.dof_num:
