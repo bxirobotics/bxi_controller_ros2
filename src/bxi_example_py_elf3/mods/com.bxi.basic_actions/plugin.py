@@ -55,7 +55,7 @@ def _load_normal_policy(
     context: ResourceLoadContext,
 ) -> HumanoidGaitPolicyLiteIsaaclab:
     return HumanoidGaitPolicyLiteIsaaclab(
-        str(context.asset("assets/dwaq_10w.onnx"))
+        str(context.asset("assets/amp_terrain.onnx"))
     )
 
 
