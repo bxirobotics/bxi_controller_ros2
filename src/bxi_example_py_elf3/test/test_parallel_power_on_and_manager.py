@@ -318,7 +318,7 @@ def test_lifecycle_aborts_start_on_blocking_diagnostic_and_surfaces_fault():
         time.sleep(0.08)
         ctrl.on_diagnostic_event(
             {
-                "source": "hardware_elf3",
+                "source": "bxi_hardware",
                 "code": 0x2021,  # bit 13 blocking set
                 "description": {"zh": "电机初始化失败", "en": "Motor init failed"},
             },

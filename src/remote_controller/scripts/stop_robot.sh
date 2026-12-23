@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stop only the RL controller worker processes. Resident systemd services
-# (hardware_elf3, bxi_imu, bxi_bms, bxi-voice, bxi-rl-controller) stay running continuously.
+# (bxi_hardware, bxi_imu, bxi_bms, bxi-voice, bxi-rl-controller) stay running continuously.
 set -u
 
 control_pattern='[b]xi_example_py_elf3_demo|[b]xi_example_py_elf3_mjlab'

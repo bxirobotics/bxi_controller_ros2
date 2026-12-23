@@ -26,7 +26,7 @@ def identify():
             continue
         for arg in argv:
             for role, suffix in (("example", "/lib/bxi_example_py_elf3/bxi_example_py_elf3_demo"),
-                                 ("hardware", "/lib/hardware_elf3/hardware_elf3"),
+                                 ("hardware", "/lib/bxi_hardware/bxi_hardware"),
                                  ("imu", "/lib/bxi_imu/imu_node")):
                 if arg.endswith(suffix):
                     if role in found and found[role] != int(p.name):

@@ -34,7 +34,7 @@ control_runtime:
   python_switch_interval_sec: 0.001
   # 推理与主控循环默认绑定 control 角色核（RK3588 由 /etc/bxi/rt_pinning.env 注入 BXI_RL_CONTROL_CPU=4，x86 按物理核动态规划）
   cpu_affinity: control
-  realtime_priority: 90 # 严格高于 hardware_elf3(85)、bxi-imu(80)、内核中断(50)及全部普通线程
+  realtime_priority: 90 # 严格高于 bxi_hardware(85)、bxi-imu(80)、内核中断(50)及全部普通线程
 
 graph:
   validate: false

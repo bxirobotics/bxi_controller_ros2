@@ -123,7 +123,7 @@ warning、忽略该候选项，并自动使用下一个可用设备；没有任�
 bash "$(ros2 pkg prefix remote_controller)/share/remote_controller/scripts/stop_robot.sh"
 ```
 
-脚本优先调用常驻运控管理器的 `/rl/runtime/set_active`（`std_srvs/srv/SetBool`，`{data: false}`）优雅停机；若服务不可达或仍有残留，再按 `SIGINT → SIGTERM → SIGKILL` 仅停止按需 RL Worker（`bxi_example_py_elf3_demo` / `bxi_example_py_elf3_mjlab`）。**严禁误杀常驻的 `hardware_elf3`、`bxi-imu`、`bxi-bms`、`bxi-online-voice` 与 `bxi-rl-controller` systemd 服务**；若 RL Worker 仍未退出则返回非零，不伪报成功。命令可重复执行。
+脚本优先调用常驻运控管理器的 `/rl/runtime/set_active`（`std_srvs/srv/SetBool`，`{data: false}`）优雅停机；若服务不可达或仍有残留，再按 `SIGINT → SIGTERM → SIGKILL` 仅停止按需 RL Worker（`bxi_example_py_elf3_demo` / `bxi_example_py_elf3_mjlab`）。**严禁误杀常驻的 `bxi_hardware`、`bxi-imu`、`bxi-bms`、`bxi-online-voice` 与 `bxi-rl-controller` systemd 服务**；若 RL Worker 仍未退出则返回非零，不伪报成功。命令可重复执行。
 
 **App/API 若自行实现 pkill 而不读取 `system.stop`，也必须改为调用此入口。** 本仓库不包含
 外部 App/API server 的停机实现，更新 YAML 不会自动修复其硬编码顺序。不要先杀 IMU、再让

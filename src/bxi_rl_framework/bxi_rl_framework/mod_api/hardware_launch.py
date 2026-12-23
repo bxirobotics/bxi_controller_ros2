@@ -96,7 +96,7 @@ def hardware_nodes_from_context(
         hw_pkg_arg
         or cfg_pkg
         or os.environ.get("BXI_HARDWARE_PACKAGE", "").strip()
-        or "hardware_elf3"
+        or "bxi_hardware"
     )
     package_prefix = get_package_prefix(package_name)
     executable_path = os.path.join(package_prefix, "lib", package_name, package_name)
