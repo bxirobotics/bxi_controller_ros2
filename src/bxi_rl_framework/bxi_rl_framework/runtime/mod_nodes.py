@@ -1416,7 +1416,7 @@ class ModNodeManager:
 
         result: list[str] = []
         relative_runner = Path(
-            "bxi_example_py_elf3/framework/runtime/mod_node_runner.py"
+            "bxi_rl_framework/runtime/mod_node_runner.py"
         )
         for raw_path in sys.path:
             if not raw_path:
