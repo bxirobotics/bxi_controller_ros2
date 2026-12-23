@@ -1,8 +1,11 @@
 {
   "parallel_failures": {},
   "collision_failures": {},
-  "samples": 401758,
+  "samples": 198731,
   "max_motor_position": 0.9932683987226933,
+  "min_running_ankle_origin_separation_m": 0.22579254632579118,
+  "rom_min_foot_mesh_gap_m": 0.13801102293493225,
+  "rom_min_guard_gap_m": 0.07854239810797595,
   "ranges_deg": {
     "l_shoulder_y_joint": {
       "urdf": [
@@ -40,7 +43,7 @@
         174.99849936680735
       ],
       "tested": [
-        -7.0,
+        0.0,
         169.88733853924697
       ]
     },
@@ -51,7 +54,7 @@
       ],
       "tested": [
         -169.88733853924697,
-        7.0
+        0.0
       ]
     },
     "waist_x_joint": {
@@ -100,7 +103,7 @@
         95.00213201064179
       ],
       "tested": [
-        -23.0,
+        -14.999999999999998,
         93.00213201064179
       ]
     },
@@ -110,7 +113,7 @@
         95.00213201064179
       ],
       "tested": [
-        -23.0,
+        -14.999999999999998,
         82.0
       ]
     },
@@ -160,8 +163,8 @@
         133.58510993475144
       ],
       "tested": [
-        -9.0,
-        131.58510993475144
+        5.0,
+        126.0
       ]
     },
     "r_hip_x_joint": {
@@ -170,8 +173,8 @@
         27.9998744902482
       ],
       "tested": [
-        -131.58510993475144,
-        9.0
+        -126.0,
+        -5.0
       ]
     },
     "l_wrist_y_joint": {
@@ -297,5 +300,17 @@
   },
   "model_xml_sha256": "354d510bb6820af804fda23740c9d03e6c07ea0d8a06c559ead049e22a6a5047",
   "urdf_sha256": "2495a6518db307292a12696f0c6bd82f21043569420f6a6a174a4c2537da2cfd",
-  "method": "Static MuJoCo enabled collision meshes; all ROM paths and stop-to-zero paths, PD preparation, vibration wave and direct PD returns. No dynamics or hardware motion."
+  "method": "Static MuJoCo enabled collision meshes; 48 ROM segments, bilateral leg motion and returns via spread stance, PD transitions, vibration envelope, suspended running including cycle seam, fades and direct returns. No dynamics or hardware motion.",
+  "v2_1_cross_check": {
+    "parallel_failures": {},
+    "collision_failures": {},
+    "samples": 198731,
+    "max_motor_position": 0.9932683987226933,
+    "min_running_ankle_origin_separation_m": 0.22443569284222503,
+    "rom_min_foot_mesh_gap_m": 0.11894580013060292,
+    "rom_min_guard_gap_m": 0.07854239810797595,
+    "model_xml_sha256": "476aa7b06c3b34c045b3345a191e04149f6df5a6a1bc82778d1db2c579b39344",
+    "urdf_sha256": "d215a209ba9fb1ed1d2b281a519f0b0838b2696e9768df777255bde2b2259ead"
+  },
+  "rom_guard_threshold_m": 0.045
 }

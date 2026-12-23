@@ -1,6 +1,6 @@
 schema: 1
 id: com.xmz.motor_tests
-name: ARM-05 悬挂电机测试
+name: XMZ 悬挂电机测试
 version: 1.0.0
 api: '>=4,<5'
 enable: true
@@ -18,23 +18,32 @@ runtime_requirements:
     - package: communication
   system: []
 events:
+  running: {slot: btn_5, value: 1}
   vibration: {slot: btn_8, value: 1}
   full_range: {slot: btn_7, value: 1}
 states:
+  running:
+    inference_hz: 200
+    params: {duration_sec: 60.0}
+    manifest: {label: XMZ 斜胯悬空跑步, group: Tests, priority: 880, confirm: true, confirm_message: 必须可靠悬挂且双脚离地，留足摆腿摆臂空间。}
   vibration:
     inference_hz: 200
-    params: {amplitude_rad: 0.15, start_hz: 10.0, end_hz: 20.0, duration_sec: 300.0}
-    manifest: {label: ARM-05 扫频抖动测试, group: Tests, priority: 900, confirm: true, confirm_message: 必须可靠悬挂且双脚离地，周围留出全身动作空间。}
+    params: {amplitude_rad: 0.20, start_hz: 10.0, end_hz: 20.0, duration_sec: 300.0}
+    manifest: {label: XMZ 扫频抖动测试, group: Tests, priority: 900, confirm: true, confirm_message: 必须可靠悬挂且双脚离地，周围留出全身动作空间。}
   full_range:
     inference_hz: 200
     params: {range_speed_deg_s: 30.0, mechanical_margin_deg: 2.0}
-    manifest: {label: ARM-05 URDF 全行程测试, group: Tests, priority: 890, confirm: true, confirm_message: 必须可靠悬挂且双脚离地，逐关节运行；URDF 范围不代表实物已验收。}
+    manifest: {label: XMZ URDF 全行程测试, group: Tests, priority: 890, confirm: true, confirm_message: 必须可靠悬挂且双脚离地，左右同名关节同步，腰部逐轴，实物范围尚未验收。}
 routes:
+  - {from: com.bxi.basic_actions/pd_brake, event: running, to: running, transition: instant}
+  - {from: running, event: com.bxi.basic_actions/zero_torque, to: com.bxi.basic_actions/zero_torque, transition: instant}
   - {from: com.bxi.basic_actions/pd_brake, event: vibration, to: vibration, transition: instant}
   - {from: com.bxi.basic_actions/pd_brake, event: full_range, to: full_range, transition: instant}
   - {from: vibration, event: com.bxi.basic_actions/zero_torque, to: com.bxi.basic_actions/zero_torque, transition: instant}
   - {from: full_range, event: com.bxi.basic_actions/zero_torque, to: com.bxi.basic_actions/zero_torque, transition: instant}
 actions:
+  - {from: running, event: running, action: stop, manifest: {label: 停止悬空跑步}}
+  - {from: running, event: com.bxi.basic_actions/pd_brake, action: stop, manifest: {label: 跑步返回PD}}
   - {from: vibration, event: vibration, action: stop, manifest: {label: 停止扫频测试}}
   - {from: full_range, event: full_range, action: stop, manifest: {label: 停止行程测试}}
   - {from: vibration, event: com.bxi.basic_actions/pd_brake, action: stop, manifest: {label: 扫频返回PD}}

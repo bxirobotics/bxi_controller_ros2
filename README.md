@@ -2,7 +2,11 @@
 
 [English](./README.en.md)
 
-## ARM-05 当前按键与模型速查（2026-11-29）
+## ARM-03 悬挂测试（2026-12-21）
+
+从 PD 按 LB+B 测试双臂、双腿成对同步 ROM，LB+Y 扫频（峰值 ±0.20 rad，随频率限幅），LB+X 悬空跑步。只允许在可靠悬挂、双脚离地时使用。详见[测试说明](src/bxi_example_py_elf3/mods/com.xmz.motor_tests/README.md)。以下为 ARM-05 历史配置。
+
+## ARM-05 按键与模型速查（2026-11-29）
 
 适用设备：`elf3-arm-05`；工程：`/home/bxi/bxi_ws/bxi_rl_controller_ros2_example`。以下按已安装的遥控 YAML、启用 Mod 的事件/路由、模型加载入口与资产哈希核对，表示磁盘配置；不代表当前进程已重新加载或实机动作已验收。
 
