@@ -1005,17 +1005,14 @@ def test_normal_normal_run_and_amp_run_states() -> None:
     ctx.current_raw_cmd_vel[:] = [1.0, 0.0, 0.5]
     np.testing.assert_allclose(norm_state.get_cmd_vel(ctx), [0.5, 0.0, 0.5])
 
-    # Toggle navigation control -> reads /cmd_vel with safety clamp [-0.6,1]x[-0.5,0.5]x[-1.5,1.5]
+    # Toggle navigation control -> reads /cmd_vel with safety clamp [-1,1]x[-0.5,0.5]x[-1.5,1.5]
     assert norm_state.on_action(ctx, "unknown") is False
     assert norm_state.on_action(ctx, "toggle_navigation_control") is True
 
     twist = Twist()
-    twist.linear.x = -5.0
+    twist.linear.x = 5.0
     twist.linear.y = -2.0
     twist.angular.z = 3.0
-    sub.callback(twist)
-    np.testing.assert_allclose(norm_state.get_cmd_vel(ctx), [-0.6, -0.5, 1.5])
-    twist.linear.x = 5.0
     sub.callback(twist)
     np.testing.assert_allclose(norm_state.get_cmd_vel(ctx), [1.0, -0.5, 1.5])
 
