@@ -58,7 +58,7 @@ events:
     value: 8
 
 speed_profiles:
-  # 仅 normal（dwaq_10w.onnx）使用：后退限制在 0.6 m/s
+  # 仅 normal（amp_terrain.onnx）使用：后退限制在 0.6 m/s
   normal_walk:
     vx_scale: 1.0
     vx_min: -0.6
