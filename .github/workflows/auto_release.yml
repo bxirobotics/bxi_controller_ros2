@@ -167,7 +167,11 @@ jobs:
             STAGE_DIR="/bxi_cache/runs/${RUN_STAGE_KEY}"
             mkdir -p "${STAGE_DIR}"
             ARTIFACT="${PACKAGE_NAME}_${TAG_NAME}_${TARGET_ARCH}.tar.gz"
-            tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+            if command -v pigz >/dev/null 2>&1; then
+              tar --exclude='*.build.lock' -I "pigz -p 16" -cf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+            else
+              tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+            fi
             (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256" && sha256sum -c "${ARTIFACT}.sha256")
             chmod -R a+rwX "${STAGE_DIR}"
           fi
@@ -210,7 +214,11 @@ jobs:
           STAGE_DIR="/bxi_cache/runs/${RUN_STAGE_KEY}"
           mkdir -p "${STAGE_DIR}"
           ARTIFACT="${PACKAGE_NAME}_${TAG_NAME}_${TARGET_ARCH}.tar.gz"
-          tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          if command -v pigz >/dev/null 2>&1; then
+            tar --exclude='*.build.lock' -I "pigz -p 16" -cf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          else
+            tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          fi
           MODEL_COUNT="$(find "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" -type f -name '*.onnx' | wc -l)"
           test "$MODEL_COUNT" -gt 0
           test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
