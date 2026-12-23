@@ -30,26 +30,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAGS_OUT="$(git ls-remote --tags "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git")"
-          VERSION="$(printf '%s\n' "${TAGS_OUT}" | awk -v sha="${GITHUB_SHA}" '
-            $1 == sha {
-              ref = $2
-              sub(/^refs\/tags\//, "", ref)
-              sub(/\^\{\}$/, "", ref)
-              print ref
-            }' | sort -V | tail -n1 || true)"
-          if [ -z "${VERSION}" ]; then
-            ALL_TAGS="$(printf '%s\n' "${TAGS_OUT}" | awk '{ref=$2; sub(/^refs\/tags\//, "", ref); sub(/\^\{\}$/, "", ref); print ref}' | sort -u)"
-            BASE_TAG="v$(date -u +'%y%m%d')"
-            VERSION="${BASE_TAG}"
-            if printf '%s\n' "${ALL_TAGS}" | grep -qx "${BASE_TAG}"; then
-              SUFFIX=1
-              while printf '%s\n' "${ALL_TAGS}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
-                SUFFIX=$((SUFFIX + 1))
-              done
-              VERSION="${BASE_TAG}-${SUFFIX}"
-            fi
-          fi
+          VERSION="$(/usr/local/bin/bxi-next-version.sh "${PACKAGE_NAME}")"
           echo "Resolved tag_name=${VERSION}"
           echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
 
