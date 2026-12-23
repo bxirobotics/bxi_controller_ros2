@@ -18,14 +18,17 @@ env:
   PACKAGE_TARGET_PATH: /opt/bxi/bxi_rl_controller_ros2_example
 
 jobs:
-  prepare:
+  build-and-ingest:
+    name: Build (x86_64 + arm64 + RKNN) & Zero-Copy Ingest
     runs-on: [self-hosted, linux, x64, local-ota]
-    outputs:
-      tag_name: ${{ steps.version.outputs.tag_name }}
-    steps:
-      - name: Generate Version Tag (Zero-Checkout)
-        id: version
+    defaults:
+      run:
         shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve Version Tag
+        id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -34,40 +37,20 @@ jobs:
           echo "Resolved tag_name=${VERSION}"
           echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build (${{ matrix.arch }})
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x86_64
-            image_arch: amd64
-            bxi_ros2_ref: ""
-          - arch: arm64
-            image_arch: arm64
-            bxi_ros2_ref: arm64
-    runs-on: [self-hosted, linux, x64, local-ota]
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Build, Convert RKNN (arm64) & Package (${{ matrix.arch }})
+      - name: Parallel Build x86_64 & arm64 (+ Native RKNN), Sign & Zero-Copy Ingest
         env:
-          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
-          TARGET_ARCH: ${{ matrix.arch }}
-          IMAGE_ARCH: ${{ matrix.image_arch }}
-          BXI_ROS2_REF: ${{ matrix.bxi_ros2_ref }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
+          BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
+          BXI_OTA_TRUST_ROOTS_JSON: ${{ vars.BXI_OTA_TRUST_ROOTS_JSON }}
+          BXI_OTA_INGEST_TOKEN: ${{ secrets.BXI_OTA_INGEST_TOKEN }}
         run: |
           set -euo pipefail
-          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}"
-          INSTALL_STAGE="${RUN_STAGE}/install_${TARGET_ARCH}"
-          rm -rf "${INSTALL_STAGE}"
-          mkdir -p "${RUN_STAGE}" "${INSTALL_STAGE}"
-          chmod a+rwx "${RUN_STAGE}" "${INSTALL_STAGE}" 2>/dev/null || true
+          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          rm -rf "${RUN_STAGE}"
+          mkdir -p "${RUN_STAGE}/install_x86_64" "${RUN_STAGE}/install_arm64"
+          chmod a+rwx "${RUN_STAGE}" "${RUN_STAGE}/install_x86_64" "${RUN_STAGE}/install_arm64"
+          trap 'rm -f "${GITHUB_WORKSPACE}/.ci_build.sh" "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh"; rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
 
           cat > "${GITHUB_WORKSPACE}/.ci_build.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -82,21 +65,24 @@ jobs:
               ccache pybind11-dev ros-humble-librealsense2 python3-pip
           fi
 
-          # 2. 复用 /bxi_cache/repos 中的 bxi_ros2_pkg
+          # 2. 复用 /bxi_cache/repos 中的 bxi_ros2_pkg（加 flock 保护）
           REPO_CACHE="/bxi_cache/repos/bxi_ros2_pkg_${TARGET_ARCH}"
           mkdir -p /opt/bxi /bxi_cache/repos
-          if [ -d "${REPO_CACHE}/.git" ]; then
-            git config --global --add safe.directory "${REPO_CACHE}"
-            git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD \
-              || echo "WARN: bxi_ros2_pkg fetch failed; reusing cached local copy"
-          fi
-          if [ ! -d "${REPO_CACHE}/.git" ]; then
-            git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
-          fi
-          rm -rf /opt/bxi/bxi_ros2_pkg
-          cp -a "${REPO_CACHE}" /opt/bxi/bxi_ros2_pkg
+          (
+            flock -x 8
+            if [ -d "${REPO_CACHE}/.git" ]; then
+              git config --global --add safe.directory "${REPO_CACHE}"
+              git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD \
+                || echo "WARN: bxi_ros2_pkg fetch failed; reusing cached local copy"
+            fi
+            if [ ! -d "${REPO_CACHE}/.git" ]; then
+              git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
+            fi
+            rm -rf /opt/bxi/bxi_ros2_pkg
+            cp -a "${REPO_CACHE}" /opt/bxi/bxi_ros2_pkg
+          ) 8>"${REPO_CACHE}.lock"
 
-          # 3. colcon Release 构建（启用共享 ccache，直接安装至挂载目录供原生 amd64 接力 RKNN）
+          # 3. colcon Release 构建（启用持久化 colcon_build + ccache）
           set +u
           source /opt/ros/humble/setup.bash
           source /opt/bxi/bxi_ros2_pkg/setup.bash
@@ -170,8 +156,8 @@ jobs:
             else
               tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
             fi
-            (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256" && sha256sum -c "${ARTIFACT}.sha256")
-            chmod -R a+rwX "${STAGE_DIR}"
+            (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256")
+            chmod a+rw "${STAGE_DIR}/${ARTIFACT}" "${STAGE_DIR}/${ARTIFACT}.sha256"
           fi
           EOF
           chmod +x "${GITHUB_WORKSPACE}/.ci_build.sh"
@@ -221,73 +207,90 @@ jobs:
           test "$MODEL_COUNT" -gt 0
           test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
           test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
-          (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256" && sha256sum -c "${ARTIFACT}.sha256")
-          chmod -R a+rwX "${STAGE_DIR}"
+          (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256")
+          chmod a+rw "${STAGE_DIR}/${ARTIFACT}" "${STAGE_DIR}/${ARTIFACT}.sha256"
           EOF
           chmod +x "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh"
-          trap 'rm -f "${GITHUB_WORKSPACE}/.ci_build.sh" "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh"; rm -rf "${INSTALL_STAGE}"' EXIT
 
-          docker run --rm \
-            --platform "linux/${IMAGE_ARCH}" \
-            -v "${GITHUB_WORKSPACE}:/workspace" \
-            -v "${INSTALL_STAGE}:${PACKAGE_TARGET_PATH}" \
-            -v /opt/bxi_runner_cache:/bxi_cache \
-            -e "PACKAGE_NAME=${PACKAGE_NAME}" \
-            -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
-            -e "TAG_NAME=${TAG_NAME}" \
-            -e "TARGET_ARCH=${TARGET_ARCH}" \
-            -e "BXI_ROS2_REF=${BXI_ROS2_REF}" \
-            -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}" \
-            -e "http_proxy=http://172.17.0.1:7890" \
-            -e "https_proxy=http://172.17.0.1:7890" \
-            -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
-            "bxi-ros-humble:${IMAGE_ARCH}" \
-            bash /workspace/.ci_build.sh
-
-          if [ "${TARGET_ARCH}" = "arm64" ]; then
+          run_x86() {
             docker run --rm \
-              --platform "linux/amd64" \
+              --platform linux/amd64 \
               -v "${GITHUB_WORKSPACE}:/workspace" \
-              -v "${INSTALL_STAGE}:${PACKAGE_TARGET_PATH}" \
+              -v "${RUN_STAGE}/install_x86_64:${PACKAGE_TARGET_PATH}" \
               -v /opt/bxi_runner_cache:/bxi_cache \
               -e "PACKAGE_NAME=${PACKAGE_NAME}" \
               -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
               -e "TAG_NAME=${TAG_NAME}" \
-              -e "TARGET_ARCH=${TARGET_ARCH}" \
-              -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}" \
+              -e "TARGET_ARCH=x86_64" \
+              -e "BXI_ROS2_REF=" \
+              -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
               -e "http_proxy=http://172.17.0.1:7890" \
               -e "https_proxy=http://172.17.0.1:7890" \
               -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
               "bxi-ros-humble:amd64" \
-              bash /workspace/.ci_rknn_pack.sh
+              bash /workspace/.ci_build.sh > "${RUN_STAGE}/build_x86_64.log" 2>&1
+          }
+
+          run_arm64_and_rknn() {
+            {
+              docker run --rm \
+                --platform linux/arm64 \
+                -v "${GITHUB_WORKSPACE}:/workspace" \
+                -v "${RUN_STAGE}/install_arm64:${PACKAGE_TARGET_PATH}" \
+                -v /opt/bxi_runner_cache:/bxi_cache \
+                -e "PACKAGE_NAME=${PACKAGE_NAME}" \
+                -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
+                -e "TAG_NAME=${TAG_NAME}" \
+                -e "TARGET_ARCH=arm64" \
+                -e "BXI_ROS2_REF=arm64" \
+                -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+                -e "http_proxy=http://172.17.0.1:7890" \
+                -e "https_proxy=http://172.17.0.1:7890" \
+                -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
+                "bxi-ros-humble:arm64" \
+                bash /workspace/.ci_build.sh
+              docker run --rm \
+                --platform linux/amd64 \
+                -v "${GITHUB_WORKSPACE}:/workspace" \
+                -v "${RUN_STAGE}/install_arm64:${PACKAGE_TARGET_PATH}" \
+                -v /opt/bxi_runner_cache:/bxi_cache \
+                -e "PACKAGE_NAME=${PACKAGE_NAME}" \
+                -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
+                -e "TAG_NAME=${TAG_NAME}" \
+                -e "TARGET_ARCH=arm64" \
+                -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+                -e "http_proxy=http://172.17.0.1:7890" \
+                -e "https_proxy=http://172.17.0.1:7890" \
+                -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
+                "bxi-ros-humble:amd64" \
+                bash /workspace/.ci_rknn_pack.sh
+            } > "${RUN_STAGE}/build_arm64.log" 2>&1
+          }
+
+          echo ">>> Launching parallel pipelines: x86_64 & arm64 (+ Native RKNN)..."
+          run_x86 & P1=$!
+          run_arm64_and_rknn & P2=$!
+          RC1=0; RC2=0
+          wait $P1 || RC1=$?
+          wait $P2 || RC2=$?
+
+          echo "::group::Build (x86_64) [exit=${RC1}]"
+          cat "${RUN_STAGE}/build_x86_64.log" || true
+          echo "::endgroup::"
+          echo "::group::Build (arm64 + RKNN) [exit=${RC2}]"
+          cat "${RUN_STAGE}/build_arm64.log" || true
+          echo "::endgroup::"
+          if [ "${RC1}" -ne 0 ] || [ "${RC2}" -ne 0 ]; then
+            echo "::error::Build failed (x86_64=${RC1}, arm64=${RC2})"
+            exit 1
           fi
 
-  ota-sign-and-ingest:
-    needs: [prepare, build]
-    runs-on: [self-hosted, linux, x64, local-ota]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Sign with ota-sign & Zero-Copy Local Ingest
-        env:
-          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
-          BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
-          BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
-          BXI_OTA_TRUST_ROOTS_JSON: ${{ vars.BXI_OTA_TRUST_ROOTS_JSON }}
-          BXI_OTA_INGEST_TOKEN: ${{ secrets.BXI_OTA_INGEST_TOKEN }}
-          SPECS_JSON: |
-            [
-              {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"x86_64","allowPostinstall":true},
-              {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"arm64","allowPostinstall":true}
-            ]
-        run: |
-          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}"
-          trap 'rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
-          (
-            cd "${RUN_STAGE}"
-            for arch in x86_64 arm64; do
-              sha256sum -c "bxi_rl_controller_ros2_example_${TAG_NAME}_${arch}.tar.gz.sha256"
-            done
-          )
+          for arch in x86_64 arm64; do
+            test -s "${RUN_STAGE}/bxi_rl_controller_ros2_example_${TAG_NAME}_${arch}.tar.gz"
+          done
+
+          export SPECS_JSON="[
+            {\"file\":\"bxi_rl_controller_ros2_example_${TAG_NAME}_x86_64.tar.gz\",\"pkg\":\"bxi_rl_controller_ros2_example\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"x86_64\",\"allowPostinstall\":true},
+            {\"file\":\"bxi_rl_controller_ros2_example_${TAG_NAME}_arm64.tar.gz\",\"pkg\":\"bxi_rl_controller_ros2_example\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"arm64\",\"allowPostinstall\":true}
+          ]"
           /usr/local/bin/bxi-local-ota-ingest.sh "${RUN_STAGE}"
