@@ -26,7 +26,8 @@ stop_active_rl_if_needed() {
     if ! systemctl is-active --quiet bxi-rl-controller.service 2>/dev/null; then
         return 0
     fi
-    (
+    local out="" rc=0
+    out="$(
         set +u
         if [[ -r /etc/bxi/dds.env ]]; then
             set -a
@@ -36,8 +37,12 @@ stop_active_rl_if_needed() {
         fi
         [[ -r /opt/ros/humble/setup.bash ]] && source /opt/ros/humble/setup.bash
         command -v ros2 >/dev/null 2>&1 || exit 0
-        timeout 10s ros2 service call /rl/runtime/set_active std_srvs/srv/SetBool "{data: false}" >/dev/null 2>&1 || true
-    )
+        timeout 25s ros2 service call /rl/runtime/set_active std_srvs/srv/SetBool "{data: false}" 2>&1
+    )" || rc=$?
+    if [[ "$rc" -ne 0 ]] || { [[ -n "$out" ]] && ! grep -q "SetBool_Response(success=True," <<<"$out"; }; then
+        echo "[Sys] 错误：无法优雅停止运行中的运控（rc=${rc}），拒绝切换模式：${out}" >&2
+        return 1
+    fi
 }
 
 echo "[Sys] 正在切换回【正式用户模式】($TARGET_LAUNCH)..."

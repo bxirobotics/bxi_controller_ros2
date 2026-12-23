@@ -644,13 +644,14 @@ def main() -> None:
         action="store_true",
         help="show only each process main thread",
     )
-    parser.add_argument("--json", type=Path, help="write all collected snapshots as JSON")
+    parser.add_argument("--json", help="write all collected snapshots as JSON (use '-' for stdout)")
     args = parser.parse_args()
     if args.interval <= 0.0:
         parser.error("--interval must be positive")
     if args.count < 0:
         parser.error("--count must be non-negative")
 
+    json_stdout = args.json == "-"
     root_pid = _resolve_pid(args.pid, args.match)
     samples: list[dict[str, object]] = []
     previous = None
@@ -666,14 +667,16 @@ def main() -> None:
                 print(f"target process exited: {root_pid}", file=sys.stderr)
                 break
             previous = _add_rates(sample, previous)
-            if first:
-                _print_system(sample)
-                first = False
-            _print_sample(sample, show_threads=not args.no_threads)
+            if not json_stdout:
+                if first:
+                    _print_system(sample)
+                    first = False
+                _print_sample(sample, show_threads=not args.no_threads)
             samples.append(sample)
             index += 1
     except KeyboardInterrupt:
-        print("\nStopped.")
+        if not json_stdout:
+            print("\nStopped.")
 
     if args.json is not None:
         report = {
@@ -681,12 +684,15 @@ def main() -> None:
             "kernel": _kernel_scheduler_info(),
             "samples": samples,
         }
-        args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(
-            json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        print(f"JSON report: {args.json.resolve()}")
+        payload = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+        if json_stdout:
+            sys.stdout.write(payload)
+            sys.stdout.flush()
+        else:
+            out_path = Path(args.json)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(payload, encoding="utf-8")
+            print(f"JSON report: {out_path.resolve()}")
 
 """
 先找到主进程：

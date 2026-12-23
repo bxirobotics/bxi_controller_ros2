@@ -22,7 +22,7 @@ control_runtime:
   deadline_warning_interval_sec: 5.0
 
   python_switch_interval_sec: 0.001
-  cpu_affinity: [4]
+  cpu_affinity: control
   realtime_priority: 90
 
 graph:

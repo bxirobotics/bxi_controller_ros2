@@ -73,6 +73,7 @@ void init_tool_mode_from_argv(int argc, char **argv)
 
 struct Options {
     bool watch{ false };
+    bool json_output{ false };
     std::string serial;
     double interval{ 1.0 };
     unsigned int frame_timeout_ms{ 3000 };
@@ -203,6 +204,8 @@ Options parse_options(int argc, char **argv)
             }
         } else if (argument == "--watch") {
             options.watch = true;
+        } else if (argument == "--json") {
+            options.json_output = true;
         } else if (argument == "--serial") {
             if (++index >= argc) {
                 throw std::invalid_argument("--serial requires a value");
@@ -265,7 +268,7 @@ Options parse_options(int argc, char **argv)
             }
         } else if (argument == "-h" || argument == "--help") {
             std::cout << "Usage: " << kProgramName
-                      << " [--watch] [--serial SERIAL] [--interval SECONDS]";
+                      << " [--watch] [--json] [--serial SERIAL] [--interval SECONDS]";
             if (kValidationProgram) {
                 std::cout << " [--frame-timeout-ms MS]";
             }
@@ -298,6 +301,9 @@ Options parse_options(int argc, char **argv)
         } else {
             throw std::invalid_argument("unknown argument: " + argument);
         }
+    }
+    if (options.json_output && options.watch) {
+        throw std::invalid_argument("--json cannot be combined with --watch");
     }
     return options;
 }
@@ -1596,6 +1602,9 @@ Report inspect_inventory(const Identity &identity)
 
 Report run_selected_program(const Identity &identity, const Options &options)
 {
+    if (options.json_output) {
+        return inspect(identity, options, kValidationProgram, {}, {});
+    }
     return kValidationProgram ? inspect_with_display(identity, options) :
                                 inspect_inventory(identity);
 }
@@ -1609,6 +1618,87 @@ bool report_verified(const Report &report)
                            return stream.verification_attempted &&
                                   stream.verified;
                        });
+}
+
+std::string json_escape(const std::string &input)
+{
+    std::ostringstream out;
+    out << '"';
+    for (unsigned char c : input) {
+        switch (c) {
+        case '"':  out << "\\\""; break;
+        case '\\': out << "\\\\"; break;
+        case '\b': out << "\\b"; break;
+        case '\f': out << "\\f"; break;
+        case '\n': out << "\\n"; break;
+        case '\r': out << "\\r"; break;
+        case '\t': out << "\\t"; break;
+        default:
+            if (c < 0x20) {
+                static const char kHex[] = "0123456789abcdef";
+                out << "\\u00" << kHex[(c >> 4) & 0xf] << kHex[c & 0xf];
+            } else {
+                out << static_cast<char>(c);
+            }
+        }
+    }
+    out << '"';
+    return out.str();
+}
+
+void print_json_reports(const std::vector<Report> &reports, bool ok)
+{
+    const char *mode = kFpsTestProgram ? "fps-test" :
+                       kValidationProgram ? "validate" : "inspect";
+    std::cout << "{\"ok\":" << (ok ? "true" : "false")
+              << ",\"mode\":" << json_escape(mode)
+              << ",\"cameras\":[";
+    for (std::size_t ci = 0; ci < reports.size(); ++ci) {
+        if (ci > 0) std::cout << ',';
+        const auto &r = reports[ci];
+        const auto counts = verification_counts(r);
+        std::cout << "{\"backend\":" << json_escape(r.identity.backend)
+                  << ",\"serial\":" << json_escape(r.identity.serial)
+                  << ",\"name\":" << json_escape(r.identity.name)
+                  << ",\"uid\":" << json_escape(r.identity.uid)
+                  << ",\"verified\":" << (report_verified(r) ? "true" : "false")
+                  << ",\"passed_profiles\":" << counts.passed
+                  << ",\"failed_profiles\":" << counts.failed
+                  << ",\"total_profiles\":" << r.supported_profiles.size();
+        if (r.depth_scale_m.has_value()) {
+            std::cout << ",\"depth_scale_m\":" << *r.depth_scale_m;
+        }
+        std::cout << ",\"warnings\":[";
+        for (std::size_t wi = 0; wi < r.warnings.size(); ++wi) {
+            if (wi > 0) std::cout << ',';
+            std::cout << json_escape(r.warnings[wi]);
+        }
+        std::cout << "],\"profiles\":[";
+        for (std::size_t pi = 0; pi < r.supported_profiles.size(); ++pi) {
+            if (pi > 0) std::cout << ',';
+            const auto &s = r.supported_profiles[pi];
+            std::cout << "{\"sensor\":" << json_escape(s.sensor)
+                      << ",\"type\":" << json_escape(s.type)
+                      << ",\"width\":" << s.width
+                      << ",\"height\":" << s.height
+                      << ",\"fps\":" << s.fps
+                      << ",\"format\":" << json_escape(s.format)
+                      << ",\"is_default\":" << (s.is_default ? "true" : "false")
+                      << ",\"verification_attempted\":" << (s.verification_attempted ? "true" : "false")
+                      << ",\"verified\":" << (s.verified ? "true" : "false")
+                      << ",\"verification_ms\":" << s.verification_ms
+                      << ",\"measured_frames\":" << s.measured_frames
+                      << ",\"host_measured_fps\":" << s.host_measured_fps
+                      << ",\"device_measured_fps\":" << s.device_measured_fps
+                      << ",\"p95_interval_ms\":" << s.p95_interval_ms
+                      << ",\"max_interval_ms\":" << s.max_interval_ms
+                      << ",\"dropped_frames\":" << s.dropped_frames
+                      << ",\"verification_error\":" << json_escape(s.verification_error)
+                      << "}";
+        }
+        std::cout << "]}";
+    }
+    std::cout << "]}\n";
 }
 
 } // namespace
@@ -1625,8 +1715,11 @@ int main(int argc, char **argv)
         std::signal(SIGTERM, signal_handler);
         auto previous = scan(options.serial);
         bool verification_failed = false;
+        std::vector<Report> json_reports;
         if (previous.empty()) {
-            std::cout << "No matching supported camera found.\n";
+            if (!options.json_output) {
+                std::cout << "No matching supported camera found.\n";
+            }
         } else {
             for (const auto &entry : previous) {
                 const auto report = run_selected_program(entry.second, options);
@@ -1634,7 +1727,15 @@ int main(int argc, char **argv)
                                       (kValidationProgram ?
                                            !report_verified(report) :
                                            report.supported_profiles.empty());
+                if (options.json_output) {
+                    json_reports.push_back(report);
+                }
             }
+        }
+        if (options.json_output) {
+            const bool ok = !previous.empty() && !verification_failed;
+            print_json_reports(json_reports, ok);
+            return ok ? 0 : 1;
         }
         if (!options.watch) {
             return previous.empty() || verification_failed ? 1 : 0;

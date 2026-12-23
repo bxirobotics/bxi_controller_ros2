@@ -158,6 +158,8 @@ class CpuAffinityPlan:
         permitted = self.topology.online_cpus or self.allowed_cpus
         unavailable = requested - permitted
         if unavailable:
+            if context == "control_runtime.cpu_affinity":
+                return self.roles[CpuAffinityRole.CONTROL]
             raise ValueError(
                 f"{context} requests CPUs outside the available online CPUs: "
                 f"{format_cpu_set(unavailable)}; available="

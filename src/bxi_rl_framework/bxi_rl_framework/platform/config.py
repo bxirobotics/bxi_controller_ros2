@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
+import os
 
 from .cpu_affinity import CpuAffinityRole, CpuAffinitySpec, read_cpu_affinity
 
@@ -52,6 +53,39 @@ class ControlRuntimeConfig:
             )
 
         defaults = cls()
+        cpu_affinity = read_cpu_affinity(
+            raw.get("cpu_affinity"),
+            "control_runtime.cpu_affinity",
+            default=CpuAffinityRole.CONTROL,
+        )
+        env_ctrl_cpu = os.environ.get("BXI_RL_CONTROL_CPU", "").strip()
+        if env_ctrl_cpu:
+            if env_ctrl_cpu == "-1":
+                cpu_affinity = CpuAffinitySpec(role=CpuAffinityRole.INHERIT)
+            else:
+                try:
+                    parsed_cpus = frozenset(
+                        int(tok.strip())
+                        for tok in env_ctrl_cpu.replace(" ", ",").split(",")
+                        if tok.strip()
+                    )
+                    if parsed_cpus and all(c >= 0 for c in parsed_cpus):
+                        cpu_affinity = CpuAffinitySpec(cpus=parsed_cpus)
+                except ValueError:
+                    pass
+
+        realtime_priority = _integer(
+            raw, "realtime_priority", defaults.realtime_priority
+        )
+        env_rt_prio = os.environ.get("BXI_RL_CONTROL_RT_PRIO", "").strip()
+        if env_rt_prio:
+            try:
+                parsed_prio = int(env_rt_prio)
+                if 0 <= parsed_prio <= 99:
+                    realtime_priority = parsed_prio
+            except ValueError:
+                pass
+
         config = cls(
             period_sec=_number(raw, "period_sec", defaults.period_sec),
             compute_budget_sec=_number(
@@ -83,14 +117,8 @@ class ControlRuntimeConfig:
                 "python_switch_interval_sec",
                 defaults.python_switch_interval_sec,
             ),
-            cpu_affinity=read_cpu_affinity(
-                raw.get("cpu_affinity"),
-                "control_runtime.cpu_affinity",
-                default=CpuAffinityRole.CONTROL,
-            ),
-            realtime_priority=_integer(
-                raw, "realtime_priority", defaults.realtime_priority
-            ),
+            cpu_affinity=cpu_affinity,
+            realtime_priority=realtime_priority,
         )
         config._validate()
         return config

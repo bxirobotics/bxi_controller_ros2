@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: ota-release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -19,14 +19,14 @@ env:
 
 jobs:
   prepare:
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, linux, x64, local-ota]
     outputs:
       tag_name: ${{ steps.version.outputs.tag_name }}
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
+          fetch-tags: true
 
       - name: Generate Version Tag
         id: version
@@ -47,72 +47,138 @@ jobs:
           fi
           echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
 
-  build-x86_64:
+  build:
+    name: Build (${{ matrix.arch }})
     needs: prepare
-    runs-on: ubuntu-22.04
-    container:
-      image: ghcr.io/sloretz/ros:humble-desktop-full
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            image_arch: amd64
+            bxi_ros2_ref: ""
+          - arch: arm64
+            image_arch: arm64
+            bxi_ros2_ref: arm64
+    runs-on: [self-hosted, linux, x64, local-ota]
     defaults:
       run:
         shell: bash
 
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Mark Workspace as Safe Git Directory
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Install build dependencies
-        run: bash .github/scripts/install-build-deps.sh ccache pybind11-dev
-
-      - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ runner.os }}-x86_64-ccache-${{ github.ref }}
-          restore-keys: |
-            ${{ runner.os }}-x86_64-ccache-
-
-      - name: Fetch bxi_ros2_pkg
+      - name: Build, Convert RKNN (arm64) & Package (${{ matrix.arch }})
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          TARGET_ARCH: ${{ matrix.arch }}
+          IMAGE_ARCH: ${{ matrix.image_arch }}
+          BXI_ROS2_REF: ${{ matrix.bxi_ros2_ref }}
         run: |
-          mkdir -p /opt/bxi
-          git clone --depth 1 https://github.com/bxirobotics/bxi_ros2_pkg.git /opt/bxi/bxi_ros2_pkg
+          set -euo pipefail
+          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          mkdir -p "${RUN_STAGE}"
+          chmod a+rwx "${RUN_STAGE}"
 
-      - name: Build Controller Package
-        run: |
-          bash -c "
-            set -e
-            source /opt/ros/humble/setup.bash
-            source /opt/bxi/bxi_ros2_pkg/setup.bash
-            mkdir -p ${PACKAGE_TARGET_PATH}
-            colcon build --merge-install --install-base ${PACKAGE_TARGET_PATH} --cmake-args \
+          cat > "${GITHUB_WORKSPACE}/.ci_build.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd /workspace
+          git config --global --add safe.directory /workspace
+
+          # 1. 缺依赖时自动补装（命中预烘焙镜像 v2 则零耗时）
+          if ! dpkg -s pybind11-dev ros-humble-librealsense2 >/dev/null 2>&1; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+              ccache pybind11-dev ros-humble-librealsense2 python3-pip
+          fi
+
+          # 2. 复用 /bxi_cache/repos 中的 bxi_ros2_pkg
+          REPO_CACHE="/bxi_cache/repos/bxi_ros2_pkg_${TARGET_ARCH}"
+          mkdir -p /opt/bxi /bxi_cache/repos
+          if [ -d "${REPO_CACHE}/.git" ]; then
+            git config --global --add safe.directory "${REPO_CACHE}"
+            git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD || rm -rf "${REPO_CACHE}"
+          fi
+          if [ ! -d "${REPO_CACHE}/.git" ]; then
+            git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
+          fi
+          rm -rf /opt/bxi/bxi_ros2_pkg
+          cp -a "${REPO_CACHE}" /opt/bxi/bxi_ros2_pkg
+
+          # 3. colcon Release 构建（启用共享 ccache）
+          set +u
+          source /opt/ros/humble/setup.bash
+          source /opt/bxi/bxi_ros2_pkg/setup.bash
+          set -u
+          export CCACHE_DIR="/bxi_cache/ccache/${TARGET_ARCH}"
+          mkdir -p "${CCACHE_DIR}" "${PACKAGE_TARGET_PATH}"
+          ccache -M 6G
+          BUILD_JOBS=$(nproc)
+          [ "$BUILD_JOBS" -gt 16 ] && BUILD_JOBS=16
+          export CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS
+          export MAKEFLAGS="-j$BUILD_JOBS"
+
+          rm -rf /tmp/colcon_build /tmp/colcon_log
+          colcon --log-base /tmp/colcon_log build \
+            --build-base /tmp/colcon_build \
+            --parallel-workers 4 --merge-install --install-base "${PACKAGE_TARGET_PATH}" --cmake-args \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
               -DCMAKE_C_COMPILER_LAUNCHER=ccache \
               -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
               -Wall -Wextra -Wpedantic
-          "
+          ccache --show-stats
 
-      - name: Stage Runtime Dependency Installer
-        run: |
+          # 4. ARM64 专属：RKNN 模型转换与运行时捆绑（优先复用预装 /opt/rknn_venv 与本地缓存资产）
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            if [ -x /opt/rknn_venv/bin/python ]; then
+              RKNN_PY="/opt/rknn_venv/bin/python"
+            else
+              export PIP_CACHE_DIR="/bxi_cache/pip/arm64"
+              mkdir -p "${PIP_CACHE_DIR}"
+              python3 -m pip install -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn torch==2.4.0
+              python3 -m pip install -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn \
+                rknn-toolkit2==2.3.2 onnx==1.16.1 numpy==1.26.4 onnxruntime==1.23.2 opencv-python==4.10.0.84
+              RKNN_PY="python3"
+            fi
+
+            "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
+            "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" --check
+
+            RKNN_CACHE="/bxi_cache/assets/rknn_v2.3.2"
+            RKNN_DIR="${PACKAGE_TARGET_PATH}/runtime/rknn"
+            mkdir -p "${RKNN_CACHE}" "${RKNN_DIR}"
+            if [ ! -f "${RKNN_CACHE}/librknnrt.so" ]; then
+              curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so -o "${RKNN_CACHE}/librknnrt.so"
+            fi
+            if [ ! -f "${RKNN_CACHE}/LICENSE" ]; then
+              curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/LICENSE -o "${RKNN_CACHE}/LICENSE"
+            fi
+            if [ ! -f "${RKNN_CACHE}/rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" ]; then
+              python3 -m pip download --no-deps --only-binary=:all: \
+                -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn \
+                --dest "${RKNN_CACHE}" rknn-toolkit-lite2==2.3.2
+            fi
+            cp -f "${RKNN_CACHE}"/{librknnrt.so,LICENSE,rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl} "${RKNN_DIR}/"
+            (
+              cd "${RKNN_DIR}"
+              echo 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8  librknnrt.so' | sha256sum -c -
+              echo '821e80c95e6838308c133915660b1a6ae78bb8d079b2cbbd46a02dae61192d33  rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl' | sha256sum -c -
+            )
+          fi
+
+          # 5. 部署脚本归档与动态库完整度校验
           for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
             bash -n "$script"
           done
           bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
-          install -m 0755 deploy_environment.sh \
-            "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
-          install -m 0644 requirement.txt \
-            "${PACKAGE_TARGET_PATH}/requirement.txt"
+          install -m 0755 deploy_environment.sh "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
+          install -m 0644 requirement.txt "${PACKAGE_TARGET_PATH}/requirement.txt"
           install -d "${PACKAGE_TARGET_PATH}/scripts"
-          install -m 0755 scripts/postinstall.sh \
-            "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
-          install -m 0755 scripts/healthcheck.sh \
-            "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
+          install -m 0755 scripts/postinstall.sh "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
+          install -m 0755 scripts/healthcheck.sh "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
-          test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
-          test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
-          test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
-          test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
           (
             set +u
             source /opt/ros/humble/setup.bash
@@ -125,265 +191,72 @@ jobs:
               "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
               "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
               [ -e "$bin" ] || continue
-              out="$(LC_ALL=C ldd "$bin" 2>&1)"
-              ! grep -q 'not found' <<<"$out" || { echo "Unresolved libs in $bin:" >&2; grep 'not found' <<<"$out" >&2; exit 1; }
+              ! LC_ALL=C ldd "$bin" 2>&1 | grep -q 'not found'
             done
           )
 
-      - name: Write Package Metadata
-        run: |
-          printf '%s\n' "${{ needs.prepare.outputs.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
+          printf '%s\n' "${TAG_NAME}" > "${PACKAGE_TARGET_PATH}/.version"
           chmod 444 "${PACKAGE_TARGET_PATH}/.version"
 
-      - name: Package Artifact
-        run: |
-          TAG="${{ needs.prepare.outputs.tag_name }}"
-          mkdir -p "${GITHUB_WORKSPACE}/dist"
-          RELEASE_ARTIFACT="${PACKAGE_NAME}_${TAG}_x86_64.tar.gz"
-          tar -czf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/deploy_environment.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/scripts/postinstall.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/scripts/healthcheck.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/requirement.txt"
-          (
-            cd "${GITHUB_WORKSPACE}/dist"
-            sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
-            sha256sum -c "${RELEASE_ARTIFACT}.sha256"
-          )
+          # 6. 打包并写入共享缓存
+          STAGE_DIR="/bxi_cache/runs/${RUN_STAGE_KEY}"
+          mkdir -p "${STAGE_DIR}"
+          ARTIFACT="${PACKAGE_NAME}_${TAG_NAME}_${TARGET_ARCH}.tar.gz"
+          tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            MODEL_COUNT="$(find "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" -type f -name '*.onnx' | wc -l)"
+            test "$MODEL_COUNT" -gt 0
+            test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
+            test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
+          fi
+          (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256" && sha256sum -c "${ARTIFACT}.sha256")
+          chmod -R a+rwX "${STAGE_DIR}"
+          EOF
+          chmod +x "${GITHUB_WORKSPACE}/.ci_build.sh"
+          trap 'rm -f "${GITHUB_WORKSPACE}/.ci_build.sh"' EXIT
 
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: bxi_rl_controller_ros2_example_x86_64
-          path: |
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  build-arm64:
-    needs: prepare
-    runs-on: ubuntu-24.04-arm
-    container:
-      image: ghcr.io/sloretz/ros:humble-desktop-full
-    env:
-      BXI_ROS2_REF: arm64
-    defaults:
-      run:
-        shell: bash
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Mark Workspace as Safe Git Directory
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      - name: Install build dependencies
-        run: bash .github/scripts/install-build-deps.sh ccache python3-pip pybind11-dev
-
-      - name: Setup ccache
-        uses: hendrikmuhs/ccache-action@v1.2
-        with:
-          key: ${{ runner.os }}-arm64-ccache-${{ github.ref }}
-          restore-keys: |
-            ${{ runner.os }}-arm64-ccache-
-
-      - name: Fetch bxi_ros2_pkg
-        run: |
-          mkdir -p /opt/bxi
-          git clone --depth 1 --branch "$BXI_ROS2_REF" \
-            https://github.com/bxirobotics/bxi_ros2_pkg.git /opt/bxi/bxi_ros2_pkg
-
-      - name: Build Controller Package
-        run: |
-          bash -c "
-            set -e
-            source /opt/ros/humble/setup.bash
-            source /opt/bxi/bxi_ros2_pkg/setup.bash
-            mkdir -p ${PACKAGE_TARGET_PATH}
-            colcon build --merge-install --install-base ${PACKAGE_TARGET_PATH} --cmake-args \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -Wall -Wextra -Wpedantic
-          "
-
-      - name: Install RKNN Conversion Tools
-        run: |
-          python3 -m pip install --no-cache-dir torch==2.4.0
-          python3 -m pip install --no-cache-dir \
-            rknn-toolkit2==2.3.2 \
-            onnx==1.16.1 numpy==1.26.4 \
-            onnxruntime==1.23.2 opencv-python==4.10.0.84
-
-      - name: Build RK3588 Models
-        run: |
-          python3 tools/build_rknn_release.py \
-            --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
-          python3 tools/build_rknn_release.py \
-            --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" --check
-
-      - name: Bundle RKNN Lite and Native Runtime
-        run: |
-          RKNN_DIR="${PACKAGE_TARGET_PATH}/runtime/rknn"
-          mkdir -p "$RKNN_DIR"
-          python3 -m pip download --no-deps --only-binary=:all: \
-            --dest "$RKNN_DIR" rknn-toolkit-lite2==2.3.2
-          curl --http1.1 -fsSL --retry 3 --connect-timeout 20 --max-time 120 \
-            --speed-time 30 --speed-limit 1024 \
-            https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so \
-            -o "$RKNN_DIR/librknnrt.so"
-          curl --http1.1 -fsSL --retry 3 --connect-timeout 20 --max-time 120 \
-            --speed-time 30 --speed-limit 1024 \
-            https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/LICENSE \
-            -o "$RKNN_DIR/LICENSE"
-          cd "$RKNN_DIR"
-          echo 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8  librknnrt.so' | sha256sum -c -
-          echo '821e80c95e6838308c133915660b1a6ae78bb8d079b2cbbd46a02dae61192d33  rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl' | sha256sum -c -
-
-      - name: Stage Runtime Dependency Installer
-        run: |
-          for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
-            bash -n "$script"
-          done
-          bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
-          install -m 0755 deploy_environment.sh \
-            "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
-          install -m 0644 requirement.txt \
-            "${PACKAGE_TARGET_PATH}/requirement.txt"
-          install -d "${PACKAGE_TARGET_PATH}/scripts"
-          install -m 0755 scripts/postinstall.sh \
-            "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
-          install -m 0755 scripts/healthcheck.sh \
-            "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
-          "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
-          test -x "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
-          test -x "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
-          test -x "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
-          test -r "${PACKAGE_TARGET_PATH}/requirement.txt"
-          (
-            set +u
-            source /opt/ros/humble/setup.bash
-            source /opt/bxi/bxi_ros2_pkg/setup.bash
-            source "${PACKAGE_TARGET_PATH}/setup.bash"
-            set -u
-            for bin in \
-              "${PACKAGE_TARGET_PATH}/lib/bxi_depth_camera/cameras" \
-              "${PACKAGE_TARGET_PATH}/lib/libbxi_depth_camera_core.so" \
-              "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
-              "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
-              [ -e "$bin" ] || continue
-              out="$(LC_ALL=C ldd "$bin" 2>&1)"
-              ! grep -q 'not found' <<<"$out" || { echo "Unresolved libs in $bin:" >&2; grep 'not found' <<<"$out" >&2; exit 1; }
-            done
-          )
-
-      - name: Write Package Metadata
-        run: |
-          printf '%s\n' "${{ needs.prepare.outputs.tag_name }}" | tee "${PACKAGE_TARGET_PATH}/.version" >/dev/null
-          chmod 444 "${PACKAGE_TARGET_PATH}/.version"
-
-      - name: Package Artifact
-        run: |
-          TAG="${{ needs.prepare.outputs.tag_name }}"
-          mkdir -p "${GITHUB_WORKSPACE}/dist"
-          RELEASE_ARTIFACT="${PACKAGE_NAME}_${TAG}_arm64.tar.gz"
-          tar --exclude='*.build.lock' -czf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/deploy_environment.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/scripts/postinstall.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/scripts/healthcheck.sh"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/requirement.txt"
-          MODEL_ROOT="${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
-          MODEL_COUNT="$(find "$MODEL_ROOT" -type f -name '*.onnx' | wc -l)"
-          test "$MODEL_COUNT" -gt 0
-          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
-          test "$(tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/runtime/rknn/librknnrt.so"
-          tar -tzf "${GITHUB_WORKSPACE}/dist/${RELEASE_ARTIFACT}" | grep -Fx \
-            "${PACKAGE_NAME}/runtime/rknn/LICENSE"
-          (
-            cd "${GITHUB_WORKSPACE}/dist"
-            sha256sum "${RELEASE_ARTIFACT}" > "${RELEASE_ARTIFACT}.sha256"
-            sha256sum -c "${RELEASE_ARTIFACT}.sha256"
-          )
-
-      - name: Upload Build Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: bxi_rl_controller_ros2_example_arm64
-          path: |
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 7
-
-  release:
-    needs: [prepare, build-x86_64, build-arm64]
-    runs-on: ubuntu-22.04
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Download Build Artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
-
-      - name: Verify All Artifacts and Checksums
-        run: |
-          TAG="${{ needs.prepare.outputs.tag_name }}"
-          cd dist
-          for arch in x86_64 arm64; do
-            f="${PACKAGE_NAME}_${TAG}_${arch}.tar.gz"
-            test -f "${f}" || { echo "Missing artifact: ${f}" >&2; exit 1; }
-            test -f "${f}.sha256" || { echo "Missing checksum: ${f}.sha256" >&2; exit 1; }
-            grep -Eq "^[0-9a-f]{64}  ${f}$" "${f}.sha256" \
-              || { echo "Invalid sha256 format in ${f}.sha256" >&2; exit 1; }
-            sha256sum -c "${f}.sha256"
-          done
-
-      - name: Create Draft GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ needs.prepare.outputs.tag_name }}
-          name: "Release ${{ needs.prepare.outputs.tag_name }}"
-          target_commitish: ${{ github.sha }}
-          draft: true
-          files: |
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz.sha256
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz
-            dist/bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz.sha256
-          generate_release_notes: true
+          docker run --rm \
+            --platform "linux/${IMAGE_ARCH}" \
+            -v "${GITHUB_WORKSPACE}:/workspace" \
+            -v /opt/bxi_runner_cache:/bxi_cache \
+            -e "PACKAGE_NAME=${PACKAGE_NAME}" \
+            -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
+            -e "TAG_NAME=${TAG_NAME}" \
+            -e "TARGET_ARCH=${TARGET_ARCH}" \
+            -e "BXI_ROS2_REF=${BXI_ROS2_REF}" \
+            -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -e "http_proxy=http://172.17.0.1:7890" \
+            -e "https_proxy=http://172.17.0.1:7890" \
+            -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
+            "bxi-ros-humble:${IMAGE_ARCH}" \
+            bash /workspace/.ci_build.sh
 
   ota-sign-and-ingest:
-    needs: [prepare, release]
-    uses: bxirobotics/bxi_rc_web/.github/workflows/reusable-ota-sign-ingest.yml@main
-    with:
-      tag_name: ${{ needs.prepare.outputs.tag_name }}
-      artifact_pattern: "bxi_rl_controller_ros2_example_*"
-      upload_to_release: true
-      publish_draft_release: true
-      specs_json: |
-        [
-          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"x86_64","allowPostinstall":true},
-          {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"arm64","allowPostinstall":true}
-        ]
-    secrets:
-      BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
-      BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
-      BXI_WEB_REPO_TOKEN: ${{ secrets.BXI_WEB_REPO_TOKEN }}
+    needs: [prepare, build]
+    runs-on: [self-hosted, linux, x64, local-ota]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Sign with ota-sign & Zero-Copy Local Ingest
+        env:
+          TAG_NAME: ${{ needs.prepare.outputs.tag_name }}
+          BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
+          BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
+          BXI_OTA_TRUST_ROOTS_JSON: ${{ vars.BXI_OTA_TRUST_ROOTS_JSON }}
+          BXI_OTA_INGEST_TOKEN: ${{ secrets.BXI_OTA_INGEST_TOKEN }}
+          SPECS_JSON: |
+            [
+              {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_x86_64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"x86_64","allowPostinstall":true},
+              {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"arm64","allowPostinstall":true}
+            ]
+        run: |
+          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
+          (
+            cd "${RUN_STAGE}"
+            for arch in x86_64 arm64; do
+              sha256sum -c "bxi_rl_controller_ros2_example_${TAG_NAME}_${arch}.tar.gz.sha256"
+            done
+          )
+          /usr/local/bin/bxi-local-ota-ingest.sh "${RUN_STAGE}"

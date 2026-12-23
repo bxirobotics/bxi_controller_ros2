@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -16,6 +17,8 @@
 #ifdef __linux__
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
+#include <unistd.h>
 #endif
 
 #include <communication/msg/actuator_cmds.hpp>
@@ -52,7 +55,11 @@ void SetOwnerIdIfPresent(Msg& msg, const std::string& owner_id) {
 
 void PinCurrentThreadIfRequested(int cpu) {
 #ifdef __linux__
-  if (cpu < 0) {
+  if (cpu < 0 || cpu >= CPU_SETSIZE) {
+    return;
+  }
+  const long online_cpus = ::sysconf(_SC_NPROCESSORS_ONLN);
+  if (online_cpus > 0 && cpu >= online_cpus) {
     return;
   }
   cpu_set_t set;
@@ -61,6 +68,16 @@ void PinCurrentThreadIfRequested(int cpu) {
   (void)pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
 #else
   (void)cpu;
+#endif
+}
+
+bool IsPreemptRtKernel() {
+#ifdef __linux__
+  std::ifstream rt_file("/sys/kernel/realtime");
+  int val = 0;
+  return (rt_file >> val) && (val == 1);
+#else
+  return false;
 #endif
 }
 
@@ -73,6 +90,10 @@ void ApplyRealtimePriorityFromEnv(const char* env_name) {
   char* end = nullptr;
   const long parsed = std::strtol(raw, &end, 10);
   if (end == raw || parsed <= 0) {
+    return;
+  }
+  if (!IsPreemptRtKernel()) {
+    (void)setpriority(PRIO_PROCESS, 0, -15);
     return;
   }
   const int min_prio = sched_get_priority_min(SCHED_FIFO);
