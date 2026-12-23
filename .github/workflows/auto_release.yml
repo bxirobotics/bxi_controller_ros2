@@ -23,28 +23,34 @@ jobs:
     outputs:
       tag_name: ${{ steps.version.outputs.tag_name }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          fetch-tags: true
-
-      - name: Generate Version Tag
+      - name: Generate Version Tag (Zero-Checkout)
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --force --tags
-          VERSION="$(git tag --points-at "$GITHUB_SHA" --sort=-creatordate | head -n1)"
+          set -euo pipefail
+          TAGS_OUT="$(git ls-remote --tags "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git")"
+          VERSION="$(printf '%s\n' "${TAGS_OUT}" | awk -v sha="${GITHUB_SHA}" '
+            $1 == sha {
+              ref = $2
+              sub(/^refs\/tags\//, "", ref)
+              sub(/\^\{\}$/, "", ref)
+              print ref
+            }' | sort -V | tail -n1 || true)"
           if [ -z "${VERSION}" ]; then
+            ALL_TAGS="$(printf '%s\n' "${TAGS_OUT}" | awk '{ref=$2; sub(/^refs\/tags\//, "", ref); sub(/\^\{\}$/, "", ref); print ref}' | sort -u)"
             BASE_TAG="v$(date -u +'%y%m%d')"
             VERSION="${BASE_TAG}"
-            if git tag -l "${BASE_TAG}" | grep -qx "${BASE_TAG}"; then
+            if printf '%s\n' "${ALL_TAGS}" | grep -qx "${BASE_TAG}"; then
               SUFFIX=1
-              while git tag -l "${BASE_TAG}-${SUFFIX}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
+              while printf '%s\n' "${ALL_TAGS}" | grep -qx "${BASE_TAG}-${SUFFIX}"; do
                 SUFFIX=$((SUFFIX + 1))
               done
               VERSION="${BASE_TAG}-${SUFFIX}"
             fi
           fi
+          echo "Resolved tag_name=${VERSION}"
           echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
 
   build:
@@ -114,22 +120,32 @@ jobs:
           source /opt/bxi/bxi_ros2_pkg/setup.bash
           set -u
           export CCACHE_DIR="/bxi_cache/ccache/${TARGET_ARCH}"
-          mkdir -p "${CCACHE_DIR}" "${PACKAGE_TARGET_PATH}"
-          ccache -M 6G
+          PERSIST_BUILD="/bxi_cache/colcon_build/bxi_controller_ros2_${TARGET_ARCH}"
+          mkdir -p "${CCACHE_DIR}" "${PACKAGE_TARGET_PATH}" "$(dirname "${PERSIST_BUILD}")"
           BUILD_JOBS=$(nproc)
           [ "$BUILD_JOBS" -gt 16 ] && BUILD_JOBS=16
           export CMAKE_BUILD_PARALLEL_LEVEL=$BUILD_JOBS
           export MAKEFLAGS="-j$BUILD_JOBS"
 
-          rm -rf /tmp/colcon_build /tmp/colcon_log
-          colcon --log-base /tmp/colcon_log build \
-            --build-base /tmp/colcon_build \
-            --parallel-workers 4 --merge-install --install-base "${PACKAGE_TARGET_PATH}" --cmake-args \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
-              -DCMAKE_C_COMPILER_LAUNCHER=ccache \
-              -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-              -Wall -Wextra -Wpedantic
+          rm -rf /tmp/colcon_log
+          run_colcon_build() {
+            colcon --log-base /tmp/colcon_log build \
+              --build-base "${PERSIST_BUILD}" \
+              --parallel-workers 4 --merge-install --install-base "${PACKAGE_TARGET_PATH}" --cmake-args \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+                -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+                -Wall -Wextra -Wpedantic
+          }
+          (
+            flock -x 9
+            if ! run_colcon_build; then
+              echo "Incremental colcon build failed; cleaning ${PERSIST_BUILD} and retrying once..."
+              rm -rf "${PERSIST_BUILD}"
+              run_colcon_build
+            fi
+          ) 9>"${PERSIST_BUILD}.lock"
           ccache --show-stats
 
           # 4. 部署脚本归档与动态库完整度校验（在目标架构容器内执行 ldd）
