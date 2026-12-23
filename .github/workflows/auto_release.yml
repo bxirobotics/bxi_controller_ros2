@@ -76,7 +76,7 @@ jobs:
           BXI_ROS2_REF: ${{ matrix.bxi_ros2_ref }}
         run: |
           set -euo pipefail
-          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}"
           INSTALL_STAGE="${RUN_STAGE}/install_${TARGET_ARCH}"
           rm -rf "${INSTALL_STAGE}"
           mkdir -p "${RUN_STAGE}" "${INSTALL_STAGE}"
@@ -231,7 +231,7 @@ jobs:
             -e "TAG_NAME=${TAG_NAME}" \
             -e "TARGET_ARCH=${TARGET_ARCH}" \
             -e "BXI_ROS2_REF=${BXI_ROS2_REF}" \
-            -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}" \
             -e "http_proxy=http://172.17.0.1:7890" \
             -e "https_proxy=http://172.17.0.1:7890" \
             -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
@@ -248,7 +248,7 @@ jobs:
               -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
               -e "TAG_NAME=${TAG_NAME}" \
               -e "TARGET_ARCH=${TARGET_ARCH}" \
-              -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}" \
               -e "http_proxy=http://172.17.0.1:7890" \
               -e "https_proxy=http://172.17.0.1:7890" \
               -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
@@ -276,7 +276,7 @@ jobs:
               {"file":"bxi_rl_controller_ros2_example_${{ needs.prepare.outputs.tag_name }}_arm64.tar.gz","pkg":"bxi_rl_controller_ros2_example","role":"control","platform":"all","arch":"arm64","allowPostinstall":true}
             ]
         run: |
-          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          RUN_STAGE="/opt/bxi_runner_cache/runs/${GITHUB_RUN_ID}"
           trap 'rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
           (
             cd "${RUN_STAGE}"
