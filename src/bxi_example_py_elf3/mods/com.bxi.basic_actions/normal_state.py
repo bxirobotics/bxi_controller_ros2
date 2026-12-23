@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 
 class NormalState(RobotControlState, EntryFrameProvider, RunningFrameProvider):
     _CMD_VEL_TOPIC = "/cmd_vel"
-    _CMD_VEL_MINIMUM = np.asarray((-0.6, -0.5, -1.5), dtype=np.float32)
+    _CMD_VEL_MINIMUM = np.asarray((-1.0, -0.5, -1.5), dtype=np.float32)
     _CMD_VEL_MAXIMUM = np.asarray((1.0, 0.5, 1.5), dtype=np.float32)
 
     def __init__(
