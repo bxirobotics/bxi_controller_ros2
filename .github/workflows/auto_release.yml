@@ -87,7 +87,8 @@ jobs:
           mkdir -p /opt/bxi /bxi_cache/repos
           if [ -d "${REPO_CACHE}/.git" ]; then
             git config --global --add safe.directory "${REPO_CACHE}"
-            git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD || rm -rf "${REPO_CACHE}"
+            git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD \
+              || echo "WARN: bxi_ros2_pkg fetch failed; reusing cached local copy"
           fi
           if [ ! -d "${REPO_CACHE}/.git" ]; then
             git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
