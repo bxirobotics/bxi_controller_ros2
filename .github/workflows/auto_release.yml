@@ -2,7 +2,7 @@ name: Auto Build and Release
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "dev-dual-architecture"]
   workflow_dispatch:
 
 permissions:
