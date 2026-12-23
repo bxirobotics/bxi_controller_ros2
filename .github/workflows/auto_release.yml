@@ -67,7 +67,7 @@ jobs:
           INSTALL_STAGE="${RUN_STAGE}/install_${TARGET_ARCH}"
           rm -rf "${INSTALL_STAGE}"
           mkdir -p "${RUN_STAGE}" "${INSTALL_STAGE}"
-          chmod -R a+rwx "${RUN_STAGE}"
+          chmod a+rwx "${RUN_STAGE}" "${INSTALL_STAGE}" 2>/dev/null || true
 
           cat > "${GITHUB_WORKSPACE}/.ci_build.sh" <<'EOF'
           #!/usr/bin/env bash
