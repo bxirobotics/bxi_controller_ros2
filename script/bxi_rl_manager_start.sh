@@ -4,7 +4,7 @@ set -euo pipefail
 if [ -r /etc/bxi/log_helper.sh ]; then
     # shellcheck disable=SC1091
     source /etc/bxi/log_helper.sh
-    bxi_setup_log control bxi_rl_manager rl
+    bxi_setup_log control bxi_rl_manager rl-manager
 else
     LOG_ROOT="${BXI_LOG_ROOT:-/var/log/bxi_log}"
     LOG_DATE="$(date +%Y-%m-%d)"
@@ -18,7 +18,7 @@ else
             export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
         fi
         export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
-        LOG_FILE="${LOG_DIR}/rl_${LOG_TIME}.log"
+        LOG_FILE="${LOG_DIR}/rl-manager_${LOG_TIME}.log"
         if touch "$LOG_FILE" 2>/dev/null; then
             chmod 0644 "$LOG_FILE" 2>/dev/null || true
             export BXI_LOG_FILE="$LOG_FILE"
@@ -37,7 +37,7 @@ OPT_ROOT="${BXI_OPT_ROOT:-/opt/bxi}"
 set +u
 source /opt/ros/humble/setup.bash
 source "${OPT_ROOT}/bxi_ros2_pkg/setup.bash"
-source "${OPT_ROOT}/bxi_rl_controller_ros2_example/setup.bash"
+source "${OPT_ROOT}/bxi_controller_ros2/setup.bash"
 if [ -r /etc/bxi/rt_pinning.env ]; then
     set -a
     # shellcheck disable=SC1091
@@ -46,4 +46,4 @@ if [ -r /etc/bxi/rt_pinning.env ]; then
 fi
 set -u
 
-exec "${OPT_ROOT}/bxi_rl_controller_ros2_example/lib/bxi_rl_framework/bxi_rl_manager"
+exec "${OPT_ROOT}/bxi_controller_ros2/lib/bxi_rl_framework/bxi_rl_manager"

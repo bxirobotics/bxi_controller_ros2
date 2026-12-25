@@ -1,5 +1,5 @@
 [Unit]
-Description=ROS Launch Service
+Description=BXI Input Controller Service
 After=local-fs.target network-online.target
 
 [Service]
@@ -13,7 +13,7 @@ EnvironmentFile=-/etc/bxi/dds.env
 EnvironmentFile=-/etc/bxi/rt_pinning.env
 LimitRTPRIO=99
 LimitMEMLOCK=infinity
-ExecStart=/usr/bin/bash /opt/bxi/bxi_rl_controller_ros2_example/script/ros_elf_launch_start.sh
+ExecStart=/usr/bin/bash /opt/bxi/bxi_controller_ros2/script/bxi_input_controller_start.sh
 Restart=on-failure
 RestartSec=3
 

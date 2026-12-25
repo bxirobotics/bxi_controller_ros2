@@ -45,9 +45,9 @@ restore_deployment() {
     if sudo test -e "$runtime_stage/previous" || sudo test -L "$runtime_stage/previous"; then
         sudo mv -- "$runtime_stage/previous" "$runtime" || return 1
     fi
-    if [[ -d "$backup/bxi_rl_controller_ros2_example" ]]; then
+    if [[ -d "$backup/bxi_controller_ros2" ]]; then
         sudo rm -rf -- "$project" || return 1
-        sudo mv -- "$backup/bxi_rl_controller_ros2_example" "$project" || return 1
+        sudo mv -- "$backup/bxi_controller_ros2" "$project" || return 1
     elif (( switched )); then
         sudo rm -rf -- "$project" || return 1
     fi
@@ -78,15 +78,15 @@ cleanup() {
 trap cleanup EXIT
 
 workspace=/home/bxi/bxi_ws
-project="$workspace/bxi_rl_controller_ros2_example"
-repository_url="https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/bxi_ws/bxi_rl_controller_ros2_example.tar.gz"
-services=(bxi-rl-controller.service ros_elf_launch.service)
-runtime=/opt/bxi/bxi_rl_controller_ros2_example
+project="$workspace/bxi_controller_ros2"
+repository_url="https://download.bxirobotics.cn/d/ELF3/bxi_controller_ros2/bxi_ws/bxi_controller_ros2.tar.gz"
+services=(bxi-rl-manager.service bxi-input-controller.service)
+runtime=/opt/bxi/bxi_controller_ros2
 runtime_switched=0
 
 trap 'printf "\n已取消部署。\n" >&2; exit 130' INT
 printf '\n========== 文件覆盖警告 ==========\n' >&2
-printf '接下来将覆盖或替换现有工程、/opt/bxi/bxi_rl_controller_ros2_example、机器人配置、udev 规则和自启动服务配置。\n' >&2
+printf '接下来将覆盖或替换现有工程、/opt/bxi/bxi_controller_ros2、机器人配置、udev 规则和自启动服务配置。\n' >&2
 printf '5 秒后自动继续；按 q 或 Ctrl+C 退出（q 无需回车）。\n\n' >&2
 wait_until=$((SECONDS + 5))
 while ((SECONDS < wait_until)); do
@@ -110,7 +110,7 @@ done
 sudo -v
 mkdir -p "$workspace" /home/bxi/.cache/bxi-build/deploy /home/bxi/bxi_archive
 stage="$(mktemp -d /home/bxi/.cache/bxi-build/deploy/usr-pro.XXXXXX)"
-candidate="$stage/bxi_rl_controller_ros2_example"
+candidate="$stage/bxi_controller_ros2"
 download_source() {
     wget --timeout=30 --tries=2 -O "$stage/source.tar.gz" "$repository_url" &&
         tar -xzf "$stage/source.tar.gz" -C "$stage"
@@ -120,7 +120,7 @@ if ! download_source; then
     rm -rf -- "$candidate"
     download_source
 fi
-for name in build.sh script/stage_runtime.sh script/bxi-rl-controller.service script/bxi_rl_controller_start.sh script/ros_elf_launch.service script/udev/70-bxi-{bat,imu,remote}.rules script/bxi-battle-dragon-link script/bxi-imu-link script/bxi-imu-link.service; do
+for name in build.sh script/stage_runtime.sh script/bxi-rl-manager.service script/bxi_rl_manager_start.sh script/bxi-input-controller.service script/bxi_input_controller_start.sh script/udev/70-bxi-{bat,imu,remote}.rules script/bxi-battle-dragon-link script/bxi-imu-link script/bxi-imu-link.service; do
     [[ -f "$candidate/$name" ]] || { echo "repository lacks $name" >&2; exit 1; }
 done
 
@@ -132,7 +132,7 @@ done
 robot_config=/opt/bxi/robot_config.yaml
 BXI_ROBOT_CONFIG_FILE="$stage/robot_config.yaml" bash "$scripts/generate_robot_config.sh"
 bash -n "$candidate/build.sh"
-SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/lib/systemd/system systemd-analyze --generators=no verify "$scripts/ros_elf_launch.service"
+SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/lib/systemd/system systemd-analyze --generators=no verify "$scripts/bxi-rl-manager.service" "$scripts/bxi-input-controller.service"
 
 backup="$(mktemp -d /home/bxi/bxi_archive/pre-deploy.XXXXXX)"
 if [[ -e "$robot_config" || -L "$robot_config" ]]; then
@@ -151,7 +151,7 @@ service_snapshot_ready=1
 BXI_AUTOSTART_MODE=prepare bash "$scripts/deploy_autostart.sh"
 if [[ -e "$project" ]]; then
     sudo mv "$project" "$backup/"
-    echo "previous project retained at $backup/bxi_rl_controller_ros2_example"
+    echo "previous project retained at $backup/bxi_controller_ros2"
 fi
 mv "$candidate" "$project"
 switched=1

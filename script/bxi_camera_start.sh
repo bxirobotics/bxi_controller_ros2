@@ -39,7 +39,7 @@ source /opt/ros/humble/setup.bash
 if [ -r "${OPT_ROOT}/bxi_ros2_pkg/setup.bash" ]; then
     source "${OPT_ROOT}/bxi_ros2_pkg/setup.bash"
 fi
-source "${OPT_ROOT}/bxi_rl_controller_ros2_example/setup.bash"
+source "${OPT_ROOT}/bxi_controller_ros2/setup.bash"
 set -u
 
 exec ros2 launch bxi_depth_camera cameras.launch.py "$@"

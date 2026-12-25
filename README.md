@@ -1,4 +1,4 @@
-# bxi_rl_controller_ros2_example
+# bxi_controller_ros2
 
 [English](./README.en.md)
 
@@ -7,7 +7,7 @@
 全栈文档位于 `bxi_rc_ros2`：
 - 运控生命周期与 Mod 开发：`bxi_rc_ros2/docs/05-motion-control-and-mods.md`
 - 仿真环境与 URDF 说明：`bxi_rc_ros2/docs/09-simulation-and-urdf.md`
-- GitHub Wiki：<https://github.com/bxirobotics/bxi_rl_controller_ros2_example/wiki>
+- GitHub Wiki：<https://github.com/bxirobotics/bxi_controller_ros2/wiki>
 
 ## 快速编译与运行
 
@@ -40,7 +40,7 @@ ros2 launch remote_controller remote_controller_keyboard.launch.py
 
 > 带 `hw` 后缀的 launch 面向真机硬件（话题前缀 `hardware/`）。所有改动须先通过仿真验证并备好急停按钮。
 
-真机二次开发支持增量编译，并原子安装至 `/opt/bxi/bxi_rl_controller_ros2_example`。命令将 `.version` 设为 `local-dev`，再同步 systemd unit。脚本会重启 `bxi-rl-controller` 与 `ros_elf_launch`。后续 OTA 升级可随时覆盖本地安装：
+真机二次开发支持增量编译，并原子安装至 `/opt/bxi/bxi_controller_ros2`。命令将 `.version` 设为 `local-dev`，再同步 systemd unit。脚本会重启 `bxi-rl-manager` 与 `bxi-input-controller`。后续 OTA 升级可随时覆盖本地安装：
 
 ```bash
 ./build.sh --install
@@ -68,7 +68,7 @@ ros2 launch bxi_hardware bxi_hardware_launch.py \
 
 | 包名 | 说明 |
 | :--- | :--- |
-| `bxi_rl_framework` | 通用运控框架与常驻生命周期管理器（`bxi_rl_manager`），按 `/rl/runtime/set_active` 启停 Worker，读取 `/var/lib/bxi/rl_controller.conf` |
+| `bxi_rl_framework` | 通用运控框架与常驻生命周期管理器（`bxi_rl_manager`），按 `/rl/runtime/set_active` 启停 Worker，读取 `/var/lib/bxi/bxi_rl_manager.conf` |
 | `bxi_fast_io` | C++ 零 GIL 传感器接收与实时调度引擎（Python 绑定模块 `bxi_rt_native`） |
 | `bxi_example_py_elf3` | ELF3 控制策略、状态机配置（`config/elf3_state_machine.yaml`）、内置 Mod 与工厂测试 Mod |
 | `remote_controller` | 手柄、CRSF 与键盘遥控器节点 |
@@ -114,13 +114,13 @@ bash ./script/deploy_device_links.sh
 
 ### 常驻服务与模式切换
 
-主控板通过 `bxi-rl-controller.service` 与 `ros_elf_launch.service` 托管运控与遥控器。两个服务加载 `/etc/bxi/dds.env`（默认 Domain 0，锁 `eth0`，严禁设置 `ROS_DOMAIN_ID`）与 `/etc/bxi/rt_pinning.env`。部署命令：
+主控板通过 `bxi-rl-manager.service` 与 `bxi-input-controller.service` 托管运控与输入控制。两个服务加载 `/etc/bxi/dds.env`（默认 Domain 0，锁 `eth0`，严禁设置 `ROS_DOMAIN_ID`）与 `/etc/bxi/rt_pinning.env`。部署命令：
 
 ```bash
 bash ./script/deploy_autostart.sh
 ```
 
-在主控板切换 `bxi-rl-controller.service` 目标 launch（写入 `/var/lib/bxi/rl_controller.conf`）：
+在主控板切换 `bxi-rl-manager.service` 目标 launch（写入 `/var/lib/bxi/bxi_rl_manager.conf`）：
 
 ```bash
 # 切至工厂模式（example_factory_hw.launch.py，加载 factory_mods 悬挂测试与执行评测）
@@ -171,8 +171,8 @@ bash ./script/switch_usr_pro.sh
 - **RK3588 / RKNN**：ARM64 发布包内置非量化 RKNN 模型与 `.rknn.build.json` 契约。包内附带 RKNN Lite 2.3.2 wheel 与 `librknnrt.so`，并保留原始 ONNX 供回退。解压至 `/opt/bxi/` 后运行：
 
 ```bash
-sudo -H /opt/bxi/bxi_rl_controller_ros2_example/deploy_environment.sh
-/opt/bxi/bxi_rl_controller_ros2_example/deploy_environment.sh --check
+sudo -H /opt/bxi/bxi_controller_ros2/deploy_environment.sh
+/opt/bxi/bxi_controller_ros2/deploy_environment.sh --check
 ```
 
   本地核查模型转换可执行 `python3 tools/build_rknn_release.py --check`。

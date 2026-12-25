@@ -913,7 +913,7 @@ outputs:
         - button.y_event
 
 
-# 系统启停动作：统一通过常驻 RL 生命周期管理服务（bxi-rl-controller.service）控制，
+# 系统启停动作：统一通过常驻 RL 生命周期管理服务（bxi-rl-manager.service）控制，
 # 由服务端单点互斥，与 App Wi-Fi / BLE 网关共享同一真相源，不再硬编码 shell 命令或本地假锁。
 system:
   start:

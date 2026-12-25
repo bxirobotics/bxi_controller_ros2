@@ -29,8 +29,10 @@ from bxi_rl_framework.runtime.resource_manager import (  # noqa: E402
 )
 from bxi_rl_framework.rl_runtime_manager import (  # noqa: E402
     PRODUCTION_SOURCE,
+    WORKSPACE_ONCE_SOURCE,
     RlLifecycleController,
     RlSelection,
+    build_worker_launch_spec,
     load_rl_selection,
 )
 
@@ -383,33 +385,128 @@ def test_lifecycle_detects_unexpected_worker_crash():
     assert snap["running"] is False
 
 
-def test_load_rl_selection_reads_branch_launch_and_rejects_unsafe(tmp_path: Path):
+def test_load_rl_selection_reads_launch_and_rejects_unsafe(tmp_path: Path):
     opt_root = tmp_path / "opt"
-    ws_dir = opt_root / "sourcecode" / "bxi_rl_controller_ros2_example"
-    install_dir = ws_dir / "install"
-    ws_setup = install_dir / "setup.bash"
-    ws_launch = install_dir / "share" / "bxi_example_py_elf3" / "launch" / "custom_hw.launch.py"
-    ws_launch.parent.mkdir(parents=True)
-    ws_setup.write_text("# setup\n", encoding="utf-8")
-    ws_launch.write_text("# launch\n", encoding="utf-8")
+    prod_dir = opt_root / "bxi_controller_ros2"
+    prod_setup = prod_dir / "setup.bash"
+    prod_launch = prod_dir / "share" / "bxi_example_py_elf3" / "launch" / "example_factory_hw.launch.py"
+    prod_launch.parent.mkdir(parents=True)
+    prod_setup.write_text("# setup\n", encoding="utf-8")
+    prod_launch.write_text("# launch\n", encoding="utf-8")
 
-    subprocess.run(["git", "init", "-b", "dev-dual-architecture", str(ws_dir)], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(
-        ["git", "-C", str(ws_dir), "-c", "user.name=test", "-c", "user.email=test@bxi", "commit", "--allow-empty", "-m", "init"],
-        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    head = subprocess.check_output(["git", "-C", str(ws_dir), "rev-parse", "HEAD"], text=True).strip()
-    (install_dir / ".bxi_build_commit").write_text(head + "\n", encoding="utf-8")
-
-    conf = tmp_path / "rl_controller.conf"
-    conf.write_text("branch=dev-dual-architecture\nlaunch=custom_hw.launch.py\n", encoding="utf-8")
-    sel = load_rl_selection(conf_path=conf, opt_root=opt_root, workspace_dir=ws_dir)
-    assert sel.source == "dev-dual-architecture"
-    assert sel.launch_file == "custom_hw.launch.py"
-    assert sel.setup_path == ws_setup
+    conf = tmp_path / "bxi_rl_manager.conf"
+    conf.write_text("package=bxi_example_py_elf3\nlaunch=example_factory_hw.launch.py\n", encoding="utf-8")
+    sel = load_rl_selection(conf_path=conf, opt_root=opt_root)
+    assert sel.source == PRODUCTION_SOURCE
+    assert sel.package_name == "bxi_example_py_elf3"
+    assert sel.launch_file == "example_factory_hw.launch.py"
+    assert sel.setup_path == prod_setup
 
     # Unsafe launch injection must fall back safely.
-    conf.write_text("branch=production\nlaunch=../evil.sh;rm\n", encoding="utf-8")
-    sel_safe = load_rl_selection(conf_path=conf, opt_root=opt_root, workspace_dir=ws_dir)
+    conf.write_text("launch=../evil.sh;rm\n", encoding="utf-8")
+    sel_safe = load_rl_selection(conf_path=conf, opt_root=opt_root)
     assert sel_safe.source == PRODUCTION_SOURCE
     assert sel_safe.launch_file == "example_demo_hw.launch.py"
+
+
+def test_load_rl_selection_one_shot_workspace_override_and_consume(tmp_path: Path):
+    opt_root = tmp_path / "opt"
+    prod_dir = opt_root / "bxi_controller_ros2"
+    prod_launch = prod_dir / "share" / "bxi_example_py_elf3" / "launch" / "example_demo_hw.launch.py"
+    prod_launch.parent.mkdir(parents=True)
+    (prod_dir / "setup.bash").write_text("# prod\n", encoding="utf-8")
+    prod_launch.write_text("# prod launch\n", encoding="utf-8")
+
+    ws_install = tmp_path / "ws" / "install"
+    ws_launch = ws_install / "share" / "bxi_example_py_elf3" / "launch" / "example_factory_hw.launch.py"
+    ws_launch.parent.mkdir(parents=True)
+    ws_setup = ws_install / "setup.bash"
+    ws_setup.write_text("# ws setup\n", encoding="utf-8")
+    ws_launch.write_text("# ws launch\n", encoding="utf-8")
+
+    override_file = tmp_path / "rl_override.json"
+    override_file.write_text(
+        f'{{"workspace": "{ws_install.as_posix()}", "package": "bxi_example_py_elf3", '
+        f'"launch": "example_factory_hw.launch.py", "once": true}}\n',
+        encoding="utf-8",
+    )
+
+    # Peek without consuming keeps the override intact.
+    sel_peek = load_rl_selection(
+        conf_path=tmp_path / "missing.conf",
+        opt_root=opt_root,
+        override_path=override_file,
+        consume_override=False,
+    )
+    assert sel_peek.source == WORKSPACE_ONCE_SOURCE
+    assert sel_peek.setup_path == ws_setup.resolve()
+    assert sel_peek.workspace_path == ws_install.resolve()
+    assert sel_peek.launch_file == "example_factory_hw.launch.py"
+    assert override_file.is_file()
+
+    # Consuming removes the override file so the next start automatically returns to /opt/bxi.
+    sel_once = load_rl_selection(
+        conf_path=tmp_path / "missing.conf",
+        opt_root=opt_root,
+        override_path=override_file,
+        consume_override=True,
+    )
+    assert sel_once.source == WORKSPACE_ONCE_SOURCE
+    assert not override_file.exists()
+
+    sel_next = load_rl_selection(
+        conf_path=tmp_path / "missing.conf",
+        opt_root=opt_root,
+        override_path=override_file,
+        consume_override=True,
+    )
+    assert sel_next.source == PRODUCTION_SOURCE
+    assert sel_next.workspace_path is None
+    assert sel_next.launch_file == "example_demo_hw.launch.py"
+
+    # Build launch spec for workspace override isolates inherited production prefix paths.
+    argv, _env, _log = build_worker_launch_spec(sel_once, base_env={"ROS_LOCALHOST_ONLY": "0"})
+    assert argv[:2] == ["bash", "-c"]
+    assert "unset AMENT_PREFIX_PATH" in argv[2]
+    assert "example_factory_hw.launch.py" in argv[2]
+
+
+def test_lifecycle_does_not_consume_override_when_blocked_by_ota_or_lock(tmp_path: Path, monkeypatch):
+    opt_root = tmp_path / "opt"
+    ws_install = tmp_path / "ws" / "install"
+    ws_launch = ws_install / "share" / "bxi_example_py_elf3" / "launch" / "example_demo_hw.launch.py"
+    ws_launch.parent.mkdir(parents=True)
+    (ws_install / "setup.bash").write_text("# ws\n", encoding="utf-8")
+    ws_launch.write_text("# launch\n", encoding="utf-8")
+
+    override_file = tmp_path / "rl_override.json"
+    override_file.write_text(
+        f'{{"workspace": "{ws_install.as_posix()}", "once": true}}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BXI_RL_OVERRIDE_FILE", str(override_file))
+    monkeypatch.setenv("BXI_OPT_ROOT", str(opt_root))
+
+    ctrl = RlLifecycleController(
+        spawn_worker=lambda _sel: _FakeWorker(),
+        ota_active_check=lambda: True,
+    )
+    assert ctrl.set_active(True)["code"] == "ota.task_running"
+    assert override_file.is_file()
+
+    # Now unblock OTA and start; override should be consumed and reflected in status.
+    started_selections: list[RlSelection] = []
+    ctrl2: RlLifecycleController | None = None
+    worker = _FakeWorker(on_exit=lambda: ctrl2.on_control_owner("") if ctrl2 else None)
+    ctrl2 = RlLifecycleController(
+        spawn_worker=lambda sel: (started_selections.append(sel), worker)[1],
+        ota_active_check=lambda: False,
+    )
+    Thread(target=lambda: (time.sleep(0.05), _signal_worker_ready(ctrl2)), daemon=True).start()
+    res = ctrl2.set_active(True)
+    assert res["success"] is True
+    assert res["source"] == WORKSPACE_ONCE_SOURCE
+    assert res["workspace"] == str(ws_install.resolve())
+    assert not override_file.exists()
+    assert len(started_selections) == 1 and started_selections[0].source == WORKSPACE_ONCE_SOURCE
+    assert ctrl2.set_active(False)["success"] is True

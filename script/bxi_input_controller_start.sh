@@ -4,7 +4,7 @@ set -euo pipefail
 if [ -r /etc/bxi/log_helper.sh ]; then
     # shellcheck disable=SC1091
     source /etc/bxi/log_helper.sh
-    bxi_setup_log control remote_controller remote
+    bxi_setup_log control bxi_input_controller input-controller
 else
     LOG_ROOT="${BXI_LOG_ROOT:-/var/log/bxi_log}"
     LOG_DATE="$(date +%Y-%m-%d)"
@@ -18,7 +18,7 @@ else
             export RCUTILS_CONSOLE_OUTPUT_FORMAT='{date_time_with_ms} [{severity}] [{name}] {message}'
         fi
         export RCUTILS_COLORIZED_OUTPUT="${RCUTILS_COLORIZED_OUTPUT:-0}"
-        LOG_FILE="${LOG_DIR}/remote_${LOG_TIME}.log"
+        LOG_FILE="${LOG_DIR}/input-controller_${LOG_TIME}.log"
         if touch "$LOG_FILE" 2>/dev/null; then
             chmod 0644 "$LOG_FILE" 2>/dev/null || true
             export BXI_LOG_FILE="$LOG_FILE"
@@ -31,12 +31,12 @@ else
     fi
 fi
 
-printf '%s [INFO] [Sys] 启动遥控控制器 launch=remote_controller.launch.py\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')"
+printf '%s [INFO] [Sys] 启动输入控制服务 launch=remote_controller.launch.py\n' "$(date '+%Y-%m-%d %H:%M:%S.%3N')"
 
 set +u
 source /opt/ros/humble/setup.bash
 source /opt/bxi/bxi_ros2_pkg/setup.bash
-source /opt/bxi/bxi_rl_controller_ros2_example/setup.bash
+source /opt/bxi/bxi_controller_ros2/setup.bash
 if [ -r /etc/bxi/rt_pinning.env ]; then
     set -a
     # shellcheck disable=SC1091

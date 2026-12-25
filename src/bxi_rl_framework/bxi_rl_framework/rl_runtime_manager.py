@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import threading
@@ -22,17 +23,18 @@ from typing import Any, Callable, Protocol
 
 
 PRODUCTION_SOURCE = "production"
+WORKSPACE_ONCE_SOURCE = "workspace_once"
 DEFAULT_PACKAGE_NAME = "bxi_example_py_elf3"
 DEFAULT_LAUNCH_FILE = "example_demo_hw.launch.py"
 DEFAULT_OPT_ROOT = "/opt/bxi"
 DEFAULT_DATA_DIR = "/var/lib/bxi"
 DEFAULT_LOG_ROOT = "/var/log/bxi_log"
 DEFAULT_OTA_LOCK_FILE = "/run/bxi/ota_active.lock"
+DEFAULT_OVERRIDE_FILE = "/run/bxi/rl_override.json"
 DEFAULT_ROS_SETUP = "/opt/ros/humble/setup.bash"
 
 _PACKAGE_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _LAUNCH_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.launch\.py$")
-_BRANCH_SAFE_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
 _DIAGNOSTIC_BLOCKING_MASK = 0x2000
 _DIAGNOSTIC_RESERVED_MASK = 0x1000
 _DDS_ENV_KEYS = (
@@ -74,35 +76,97 @@ def acquire_runtime_lock():
 
 @dataclass(frozen=True, slots=True)
 class RlSelection:
-    """Resolved controller source (production vs workspace branch) and launch file."""
+    """Resolved controller runtime package, launch file, and optional workspace overlay."""
 
     source: str
     launch_file: str
     setup_path: Path | None
     package_name: str = DEFAULT_PACKAGE_NAME
+    workspace_path: Path | None = None
+
+
+def _resolve_override_path(override_path: Path | None = None) -> Path:
+    if override_path is not None:
+        return override_path
+    env_override = os.environ.get("BXI_RL_OVERRIDE_FILE", "").strip()
+    return Path(env_override) if env_override else Path(DEFAULT_OVERRIDE_FILE)
+
+
+def _try_load_workspace_override(
+    *,
+    override_path: Path | None,
+    fallback_package: str,
+    fallback_launch: str,
+    consume: bool,
+) -> RlSelection | None:
+    path = _resolve_override_path(override_path)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+
+    ws_raw = str(raw.get("workspace") or "").strip()
+    if not ws_raw:
+        return None
+    ws_path = Path(ws_raw)
+    if not ws_path.is_absolute():
+        return None
+    try:
+        ws_resolved = ws_path.resolve(strict=True)
+    except OSError:
+        return None
+    setup_path = ws_resolved / "setup.bash"
+    if not setup_path.is_file():
+        return None
+
+    pkg_raw = str(raw.get("package") or "").strip()
+    package_name = (
+        pkg_raw if _PACKAGE_NAME_RE.fullmatch(pkg_raw) else fallback_package
+    )
+    launch_raw = str(raw.get("launch") or "").strip()
+    launch_file = (
+        launch_raw if _LAUNCH_NAME_RE.fullmatch(launch_raw) else fallback_launch
+    )
+    launch_path = ws_resolved / "share" / package_name / "launch" / launch_file
+    if not launch_path.is_file():
+        return None
+
+    one_shot = bool(raw.get("once", True))
+    if consume and one_shot:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+    return RlSelection(
+        source=WORKSPACE_ONCE_SOURCE if one_shot else "workspace",
+        launch_file=launch_file,
+        setup_path=setup_path,
+        package_name=package_name,
+        workspace_path=ws_resolved,
+    )
 
 
 def load_rl_selection(
     *,
     conf_path: Path | None = None,
     opt_root: Path | None = None,
-    workspace_dir: Path | None = None,
+    override_path: Path | None = None,
+    consume_override: bool = False,
     default_launch: str = DEFAULT_LAUNCH_FILE,
     default_package: str | None = None,
 ) -> RlSelection:
-    """Read /var/lib/bxi/rl_controller.conf with strict validation and safe fallback."""
+    """Read optional /run/bxi/rl_override.json and /var/lib/bxi/bxi_rl_manager.conf."""
     resolved_opt = Path(
         opt_root or os.environ.get("BXI_OPT_ROOT", "").strip() or DEFAULT_OPT_ROOT
     )
     resolved_data = Path(os.environ.get("BXI_DATA_DIR", "").strip() or DEFAULT_DATA_DIR)
-    resolved_conf = conf_path or (resolved_data / "rl_controller.conf")
-    resolved_ws = Path(
-        workspace_dir
-        or os.environ.get("BXI_RL_WORKSPACE_DIR", "").strip()
-        or (resolved_opt / "sourcecode" / "bxi_rl_controller_ros2_example")
-    )
+    resolved_conf = conf_path or (resolved_data / "bxi_rl_manager.conf")
 
-    branch = PRODUCTION_SOURCE
     env_pkg = (default_package or os.environ.get("BXI_RL_CONTROLLER_PACKAGE", "")).strip()
     resolved_default_pkg = (
         env_pkg if _PACKAGE_NAME_RE.fullmatch(env_pkg) else DEFAULT_PACKAGE_NAME
@@ -123,50 +187,31 @@ def load_rl_selection(
                     continue
                 key = key.strip()
                 value = value.strip()
-                if key == "branch":
-                    branch = value if _BRANCH_SAFE_RE.fullmatch(value) else ""
-                elif key == "launch":
+                if key == "launch":
                     launch_file = value if _LAUNCH_NAME_RE.fullmatch(value) else default_launch
                 elif key == "package":
                     package_name = (
                         value if _PACKAGE_NAME_RE.fullmatch(value) else resolved_default_pkg
                     )
         except (OSError, UnicodeError):
-            branch, launch_file, package_name = (
-                PRODUCTION_SOURCE,
-                default_launch,
-                resolved_default_pkg,
-            )
+            launch_file, package_name = default_launch, resolved_default_pkg
+
+    override = _try_load_workspace_override(
+        override_path=override_path,
+        fallback_package=package_name,
+        fallback_launch=launch_file,
+        consume=consume_override,
+    )
+    if override is not None:
+        return override
 
     prod = Path(
         os.environ.get("BXI_RL_CONTROLLER_ROOT", "").strip()
-        or (resolved_opt / "bxi_rl_controller_ros2_example")
+        or (resolved_opt / "bxi_controller_ros2")
     )
     prod_setup = prod / "setup.bash"
     launch_path = Path("share") / package_name / "launch" / launch_file
-    if not branch:
-        launch_file = default_launch
-        package_name = resolved_default_pkg
-    elif branch != PRODUCTION_SOURCE:
-        install = resolved_ws / "install"
-        git = ["git", "-c", f"safe.directory={resolved_ws}", "-C", str(resolved_ws)]
-        try:
-            marker = (install / ".bxi_build_commit").read_text().strip()
-            current_branch = subprocess.check_output(
-                [*git, "symbolic-ref", "--short", "HEAD"],
-                text=True, timeout=2, stderr=subprocess.DEVNULL,
-            ).strip()
-            commit = subprocess.check_output(
-                [*git, "rev-parse", "HEAD"], text=True, timeout=2, stderr=subprocess.DEVNULL,
-            ).strip()
-            if (current_branch == branch and commit == marker and (install / "setup.bash").is_file()
-                    and (install / launch_path).is_file()):
-                return RlSelection(branch, launch_file, install / "setup.bash", package_name)
-        except (OSError, subprocess.SubprocessError, UnicodeError):
-            pass
-        launch_file = default_launch
-        package_name = resolved_default_pkg
-    elif not (prod / launch_path).is_file():
+    if not (prod / launch_path).is_file():
         launch_file = default_launch
         package_name = resolved_default_pkg
     return RlSelection(
@@ -174,6 +219,7 @@ def load_rl_selection(
         launch_file=launch_file,
         setup_path=prod_setup if prod_setup.is_file() else None,
         package_name=package_name,
+        workspace_path=None,
     )
 
 
@@ -210,12 +256,12 @@ def prepare_worker_log_paths(
     env: dict[str, str] | None = None,
     reuse_log_path: Path | None = None,
 ) -> tuple[Path | None, Path | None]:
-    """Resolve unified control/rl_<HH-MM-SS>.log and ros/ paths.
+    """Resolve unified control/rl-manager_<HH-MM-SS>.log and ros/ paths.
 
     Prefers the resident manager's exported BXI_LOG_FILE (when writable) so the
-    manager and every supervised worker append to the same control/rl_*.log.
+    manager and every supervised worker append to the same control/rl-manager_*.log.
     Falls back to a previously created manager-lifetime path or a new
-    <log_root>/<YYYY-MM-DD>/control/rl_<HH-MM-SS>.log when BXI_LOG_FILE is unset.
+    <log_root>/<YYYY-MM-DD>/control/rl-manager_<HH-MM-SS>.log when BXI_LOG_FILE is unset.
     """
     env_map = os.environ if env is None else env
     root_str = (
@@ -258,7 +304,7 @@ def prepare_worker_log_paths(
         control_dir.mkdir(parents=True, exist_ok=True)
         fallback_ros_dir.mkdir(parents=True, exist_ok=True)
         _update_current_log_symlink(root, day)
-        candidate = control_dir / f"rl_{ts}.log"
+        candidate = control_dir / f"rl-manager_{ts}.log"
         if not _is_writable_log_file(candidate):
             return None, ros_dir
         try:
@@ -400,18 +446,20 @@ def build_worker_launch_spec(
         restore_lines = []
         for k in _DDS_ENV_KEYS:
             if k in saved:
-                escaped = saved[k].replace("'", "'\\''")
-                restore_lines.append(f"export {k}='{escaped}'")
+                restore_lines.append(f"export {k}={shlex.quote(saved[k])}")
             else:
                 restore_lines.append(f"unset {k}")
+        # Clear inherited /opt/bxi/bxi_controller_ros2 prefix variables so the temporary
+        # workspace overlay resolves packages and Python modules ahead of production.
         setup_cmd = (
             f"set +u; "
-            f"[ -r '{DEFAULT_ROS_SETUP}' ] && source '{DEFAULT_ROS_SETUP}'; "
-            f"[ -r '{bxi_pkg_setup}' ] && source '{bxi_pkg_setup}'; "
-            f"source '{selection.setup_path}' || exit 1; "
+            f"unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH PYTHONPATH; "
+            f"[ -r {shlex.quote(DEFAULT_ROS_SETUP)} ] && source {shlex.quote(DEFAULT_ROS_SETUP)}; "
+            f"[ -r {shlex.quote(bxi_pkg_setup)} ] && source {shlex.quote(bxi_pkg_setup)}; "
+            f"source {shlex.quote(str(selection.setup_path))} || exit 1; "
             f"{'; '.join(restore_lines)}; "
             f"set -u; "
-            f"exec ros2 launch '{selection.package_name}' '{selection.launch_file}'"
+            f"exec ros2 launch {shlex.quote(selection.package_name)} {shlex.quote(selection.launch_file)}"
         )
         return ["bash", "-c", setup_cmd], env, log_path
 
@@ -441,6 +489,7 @@ class RlLifecycleController:
         self._default_package = default_package
         self._selection_loader = selection_loader or (
             lambda: load_rl_selection(
+                consume_override=True,
                 default_launch=self._default_launch,
                 default_package=self._default_package,
             )
@@ -462,6 +511,7 @@ class RlLifecycleController:
         self._message = "RL 控制器待机中"
         self._source = PRODUCTION_SOURCE
         self._launch = default_launch
+        self._workspace = ""
         self._active_owner = ""
         self._fault: dict[str, Any] | None = None
         self._generation = 0
@@ -497,10 +547,11 @@ class RlLifecycleController:
         with self._lock:
             self._log_path = log_path
         env["BXI_RL_WORKER_ID"] = self._worker_id
+        ws_part = f" workspace={selection.workspace_path}" if selection.workspace_path else ""
         self._log_info(
             f"[RL] -------- 启动受管 Worker gen={generation} "
             f"package={selection.package_name} launch={selection.launch_file} "
-            f"source={selection.source} log_path={log_path or 'none'} --------"
+            f"source={selection.source}{ws_part} log_path={log_path or 'none'} --------"
         )
         return SubprocessManagedWorker(argv, env=env, log_path=log_path)
 
@@ -517,6 +568,7 @@ class RlLifecycleController:
             "message": self._message,
             "source": self._source,
             "launch": self._launch,
+            "workspace": self._workspace,
             "active_owner": self._active_owner,
             "pid": self._worker.pid if self._worker is not None else 0,
             "log_path": str(self._log_path) if self._log_path is not None else "",
@@ -626,7 +678,6 @@ class RlLifecycleController:
                     "generation": self._generation,
                 }
 
-            selection = self._selection_loader()
             try:
                 if self._ota_active_check is None:
                     self._runtime_lock = acquire_runtime_lock()
@@ -641,6 +692,7 @@ class RlLifecycleController:
                     "message": "系统正在升级或准备重启" if busy else "无法检查 OTA 互斥锁",
                     "fault": None,
                 }
+            selection = self._selection_loader()
             self._generation += 1
             generation = self._generation
             self._state = "starting"
@@ -648,6 +700,7 @@ class RlLifecycleController:
             self._message = "正在并行上电并加载 RL 控制器"
             self._source = selection.source
             self._launch = selection.launch_file
+            self._workspace = str(selection.workspace_path) if selection.workspace_path else ""
             self._fault = None
             self._start_started_ns = time.time_ns()
             self._worker_id = uuid.uuid4().hex
@@ -861,7 +914,9 @@ def encode_json_payload(payload: dict[str, Any]) -> str:
 
 __all__ = [
     "DEFAULT_LAUNCH_FILE",
+    "DEFAULT_OVERRIDE_FILE",
     "PRODUCTION_SOURCE",
+    "WORKSPACE_ONCE_SOURCE",
     "ManagedWorker",
     "RlLifecycleController",
     "RlSelection",

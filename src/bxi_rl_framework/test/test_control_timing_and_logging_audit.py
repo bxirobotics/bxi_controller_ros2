@@ -268,8 +268,8 @@ def test_production_launches_disable_emulate_tty_and_keep_output_format(rel_path
 @pytest.mark.parametrize(
     "script_rel",
     [
-        "script/bxi_rl_controller_start.sh",
-        "script/ros_elf_launch_start.sh",
+        "script/bxi_rl_manager_start.sh",
+        "script/bxi_input_controller_start.sh",
         "script/bxi_camera_start.sh",
     ],
 )

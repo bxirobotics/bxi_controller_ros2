@@ -14,8 +14,8 @@ concurrency:
 
 env:
   ROBOT_MODEL: ELF3
-  PACKAGE_NAME: bxi_rl_controller_ros2_example
-  PACKAGE_TARGET_PATH: /opt/bxi/bxi_rl_controller_ros2_example
+  PACKAGE_NAME: bxi_controller_ros2
+  PACKAGE_TARGET_PATH: /opt/bxi/bxi_controller_ros2
 
 jobs:
   build-and-ingest:
@@ -286,11 +286,11 @@ jobs:
           fi
 
           for arch in x86_64 arm64; do
-            test -s "${RUN_STAGE}/bxi_rl_controller_ros2_example_${TAG_NAME}_${arch}.tar.gz"
+            test -s "${RUN_STAGE}/bxi_controller_ros2_${TAG_NAME}_${arch}.tar.gz"
           done
 
           export SPECS_JSON="[
-            {\"file\":\"bxi_rl_controller_ros2_example_${TAG_NAME}_x86_64.tar.gz\",\"pkg\":\"bxi_rl_controller_ros2_example\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"x86_64\",\"allowPostinstall\":true},
-            {\"file\":\"bxi_rl_controller_ros2_example_${TAG_NAME}_arm64.tar.gz\",\"pkg\":\"bxi_rl_controller_ros2_example\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"arm64\",\"allowPostinstall\":true}
+            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_x86_64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"x86_64\",\"allowPostinstall\":true},
+            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_arm64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"arm64\",\"allowPostinstall\":true}
           ]"
           /usr/local/bin/bxi-local-ota-ingest.sh "${RUN_STAGE}"

@@ -8,7 +8,7 @@ Type=simple
 User=bxi
 SupplementaryGroups=video plugdev
 EnvironmentFile=-/etc/bxi/dds.env
-ExecStart=/usr/bin/bash /opt/bxi/bxi_rl_controller_ros2_example/script/bxi_camera_start.sh
+ExecStart=/usr/bin/bash /opt/bxi/bxi_controller_ros2/script/bxi_camera_start.sh
 Restart=on-failure
 RestartSec=3
 

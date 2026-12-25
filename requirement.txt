@@ -1,4 +1,4 @@
-# bxi_rl_controller_ros2_example host Python environment
+# bxi_controller_ros2 host Python environment
 #
 # Baseline: Ubuntu 22.04, ROS 2 Humble, CPython 3.10.
 # Install with the deployment script (it uses the interpreter selected for the

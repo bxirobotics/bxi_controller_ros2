@@ -11,7 +11,7 @@ trap '
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 (($# == 0)) || { echo "usage: deploy_autostart.sh (no arguments)" >&2; exit 2; }
-services=(bxi-rl-controller.service ros_elf_launch.service)
+services=(bxi-rl-manager.service bxi-input-controller.service)
 mode="${BXI_AUTOSTART_MODE:-deploy}"
 [[ "$mode" =~ ^(deploy|prepare|start)$ ]] || { echo 'mode must be deploy, prepare or start' >&2; exit 1; }
 
@@ -22,7 +22,7 @@ if [[ "$mode" != start ]]; then
         SYSTEMD_UNIT_PATH=/usr/lib/systemd/system:/lib/systemd/system systemd-analyze --generators=no verify "$config"
     done
     sudo -v
-    backup="$(sudo mktemp -d /var/backups/ros-elf-launch.XXXXXX)"
+    backup="$(sudo mktemp -d /var/backups/bxi-rl-autostart.XXXXXX)"
     unit_dirs=(/etc/systemd/system /run/systemd/system /usr/local/lib/systemd/system /usr/lib/systemd/system /lib/systemd/system)
     for service in "${services[@]}"; do
         config="$script_dir/$service"
@@ -55,10 +55,10 @@ if [[ "$mode" != start ]]; then
     sudo systemctl daemon-reload
 fi
 [[ "$mode" != prepare ]] || exit 0
-root=/opt/bxi/bxi_rl_controller_ros2_example
+root=/opt/bxi/bxi_controller_ros2
 test -x "$root/lib/bxi_rl_framework/bxi_rl_manager"
-test -x "$root/script/bxi_rl_controller_start.sh"
-test -x "$root/script/ros_elf_launch_start.sh"
+test -x "$root/script/bxi_rl_manager_start.sh"
+test -x "$root/script/bxi_input_controller_start.sh"
 sudo systemctl daemon-reload
 for service in "${services[@]}"; do
     systemctl cat "$service" >/dev/null

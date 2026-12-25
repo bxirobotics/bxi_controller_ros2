@@ -31,7 +31,7 @@ MuJoCo 不直接执行 URDF 的 `<mimic>` 标签。仿真时加载 `urdf/elf3_do
 
 URDF 中的网格使用相对路径，RViz 不能直接解析。专用启动文件会在内存中将路径转换为绝对 `file://` URI，不修改原 URDF；同时将 RViz 固定坐标系设为 `torso_link`，并启用 `use_mimic_tags`，使从动手指不出现独立滑块。
 
-安装 `joint_state_publisher_gui` 和 `rviz2` 后，在 `bxi_rl_controller_ros2_example` 仓库根目录运行：
+安装 `joint_state_publisher_gui` 和 `rviz2` 后，在 `bxi_controller_ros2` 仓库根目录运行：
 
 ```bash
 source /opt/ros/humble/setup.bash

@@ -1,7 +1,7 @@
 """Collision-margined full-range whole-body joint inspection planning.
 
 Arm and leg ranges, mirrored directions and compact elbow/knee postures are
-adapted from ``~/BXI/robot_limb_testing/bxi_rl_controller_ros2_example``.
+adapted from ``~/BXI/robot_limb_testing/bxi_controller_ros2``.
 The three waist joints are inserted between the arm and leg groups.
 """
 

@@ -1,4 +1,4 @@
-"""Resident ROS 2 RL lifecycle manager service (bxi-rl-controller.service)."""
+"""Resident ROS 2 RL lifecycle manager service (bxi-rl-manager.service)."""
 
 from __future__ import annotations
 

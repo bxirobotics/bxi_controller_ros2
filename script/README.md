@@ -6,16 +6,16 @@
 
 | 文件 | 用途 |
 | --- | --- |
-| `switch_test_pro.sh` | 切至**工厂模式**（写 `/var/lib/bxi/rl_controller.conf` 为 `example_factory_hw.launch.py`，启用 `factory_mods` 悬挂测试与执行评测，不覆盖 `bxi_ws` 与 systemd unit） |
-| `switch_usr_pro.sh` | 切回**正式用户模式**（写 `/var/lib/bxi/rl_controller.conf` 为 `example_demo_hw.launch.py`，不加载工厂测试 Mod） |
+| `switch_test_pro.sh` | 切至**工厂模式**（写 `/var/lib/bxi/bxi_rl_manager.conf` 为 `example_factory_hw.launch.py`，启用 `factory_mods` 悬挂测试与执行评测，不覆盖 `bxi_ws` 与 systemd unit） |
+| `switch_usr_pro.sh` | 切回**正式用户模式**（写 `/var/lib/bxi/bxi_rl_manager.conf` 为 `example_demo_hw.launch.py`，不加载工厂测试 Mod） |
 | `usr_pro.sh` | 正式版部署辅助脚本 |
 | `test_pro.sh` | 测试版部署辅助脚本 |
 | `download_imu_tool.sh` | 按 Linux x86_64/ARM64 下载 IMU 配置工具，校验 ELF 架构并存为 `imu-tool` |
 | `generate_robot_config.sh` | 生成 `/opt/bxi/robot_config.yaml`；默认无头，传参 `1` 为有头 |
 | `deploy_device_links.sh` | 安装设备 udev 规则与链接助手，备份旧规则、重载 udev 并启用 IMU 开机扫描 |
-| `deploy_autostart.sh` | 校验、备份并同步安装 `bxi-rl-controller.service` 与 `ros_elf_launch.service`（核验 `lib/bxi_rl_framework/bxi_rl_manager` 与两套启动脚本） |
-| `ros_elf_launch.service` / `ros_elf_launch_start.sh` | 遥控器常驻服务与启动脚本（加载 `/etc/bxi/dds.env` 与 `/etc/bxi/rt_pinning.env`，`CPUAffinity=0 1 6`） |
-| `bxi-rl-controller.service` / `bxi_rl_controller_start.sh` | 常驻运控管理器（`bxi_rl_manager`），按 `/rl/runtime/set_active` 启停 Worker |
+| `deploy_autostart.sh` | 校验、备份并同步安装 `bxi-rl-manager.service` 与 `bxi-input-controller.service`（核验 `lib/bxi_rl_framework/bxi_rl_manager` 与两套启动脚本） |
+| `bxi-input-controller.service` / `bxi_input_controller_start.sh` | 输入控制常驻服务与启动脚本（加载 `/etc/bxi/dds.env` 与 `/etc/bxi/rt_pinning.env`，`CPUAffinity=0 1 6`，日志 `control/input-controller_*.log`） |
+| `bxi-rl-manager.service` / `bxi_rl_manager_start.sh` | 常驻运控管理器（`bxi_rl_manager`），按 `/rl/runtime/set_active` 启停 Worker（日志 `control/rl-manager_*.log`） |
 | `bxi-camera.service` / `bxi_camera_start.sh` | 深度相机常驻服务与启动脚本 |
 | `stage_runtime.sh` | 将服务 unit 与启动脚本装入指定安装目录 |
 | `bxi-battle-dragon-link` | 创建并维护 Battle Dragon 手柄固定设备链接 |
@@ -35,9 +35,9 @@ cd script
 ./deploy_autostart.sh
 ```
 
-- **双机统一 Domain 0**：已废除按主机名生成 `31..232` 域号的 `generate_ros_config.sh`。`bxi-rl-controller.service` 与 `ros_elf_launch.service` 统一加载 `/etc/bxi/dds.env`。系统默认走 Domain 0，锁 `eth0` 并隔离 `wlan0`，严禁设置 `ROS_DOMAIN_ID`。
+- **双机统一 Domain 0**：已废除按主机名生成 `31..232` 域号的 `generate_ros_config.sh`。`bxi-rl-manager.service` 与 `bxi-input-controller.service` 统一加载 `/etc/bxi/dds.env`。系统默认走 Domain 0，锁 `eth0` 并隔离 `wlan0`，严禁设置 `ROS_DOMAIN_ID`。
 - **OTA 自动同步**：升级时 `scripts/postinstall.sh` 同步两项服务并保持原启用状态，`scripts/healthcheck.sh` 核验一致。CI 运行在 `[self-hosted, linux, x64, local-ota]` Runner。构建后调用 `/usr/local/bin/bxi-local-ota-ingest.sh` 零拷贝入库至 `/OTA2/`。
-- **阶段部署模式**：`deploy_autostart.sh` 支持 `BXI_AUTOSTART_MODE=deploy|prepare|start`。三档分别对应完整部署、构建前装 unit 和构建后启动校验。旧配置备份至 `/var/backups/ros-elf-launch.*`。
+- **阶段部署模式**：`deploy_autostart.sh` 支持 `BXI_AUTOSTART_MODE=deploy|prepare|start`。三档分别对应完整部署、构建前装 unit 和构建后启动校验。旧配置备份至 `/var/backups/bxi-rl-autostart.*`。
 
 ## IMU 自动识别与配置工具
 

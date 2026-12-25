@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# bxi_rl_controller_ros2_example 标准 OTA 后置安装钩子（委托根目录 deploy_environment.sh）
+# bxi_controller_ros2 标准 OTA 后置安装钩子（委托根目录 deploy_environment.sh）
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -64,7 +64,7 @@ if [ "$(id -u)" -eq 0 ]; then
 fi
 
 if [ ! -x "${ROOT}/deploy_environment.sh" ]; then
-    echo "[Sys] bxi_rl_controller_ros2_example 缺少 deploy_environment.sh" >&2
+    echo "[Sys] bxi_controller_ros2 缺少 deploy_environment.sh" >&2
     exit 1
 fi
 if [ "$#" -gt 0 ]; then
@@ -87,12 +87,12 @@ except Exception:
 PY
 }
 
-unit=bxi-rl-controller.service
-launch_unit=ros_elf_launch.service
+unit=bxi-rl-manager.service
+launch_unit=bxi-input-controller.service
 camera_unit=bxi-camera.service
 test -x "${ROOT}/lib/bxi_rl_framework/bxi_rl_manager"
-test -x "${ROOT}/script/bxi_rl_controller_start.sh"
-test -x "${ROOT}/script/ros_elf_launch_start.sh"
+test -x "${ROOT}/script/bxi_rl_manager_start.sh"
+test -x "${ROOT}/script/bxi_input_controller_start.sh"
 if command -v systemctl >/dev/null 2>&1; then
     launch_should_enable=0
     camera_should_enable=0
@@ -127,5 +127,13 @@ if command -v systemctl >/dev/null 2>&1; then
     fi
 fi
 
-bxi_finalize_postinstall "bxi_rl_controller_ros2_example" "${ROOT}"
-echo "[Sys] bxi_rl_controller_ros2_example postinstall 执行完成 root=${ROOT}"
+RL_MANAGER_CONF="${BXI_RL_MANAGER_CONF:-${BXI_DATA_DIR:-/var/lib/bxi}/bxi_rl_manager.conf}"
+if [ ! -f "$RL_MANAGER_CONF" ]; then
+    install -d -m 0755 "$(dirname "$RL_MANAGER_CONF")"
+    printf 'launch=example_demo_hw.launch.py\n' > "$RL_MANAGER_CONF"
+    chmod 0644 "$RL_MANAGER_CONF"
+fi
+
+rm -f "${BXI_RL_OVERRIDE_FILE:-/run/bxi/rl_override.json}" 2>/dev/null || true
+bxi_finalize_postinstall "bxi_controller_ros2" "${ROOT}"
+echo "[Sys] bxi_controller_ros2 postinstall 执行完成 root=${ROOT}"

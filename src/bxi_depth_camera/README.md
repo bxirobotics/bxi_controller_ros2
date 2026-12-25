@@ -253,7 +253,7 @@ sudo apt install -y \
   build-essential cmake git pkg-config \
   libusb-1.0-0-dev libudev-dev libssl-dev
 
-cd ~/bxi_rl_controller_ros2_example
+cd ~/bxi_controller_ros2
 src/bxi_depth_camera/tools/build_sdk_bundle.sh
 ```
 

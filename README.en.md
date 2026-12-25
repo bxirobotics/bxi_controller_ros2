@@ -1,4 +1,4 @@
-# bxi_rl_controller_ros2_example
+# bxi_controller_ros2
 
 [中文](./README.md)
 
@@ -7,7 +7,7 @@ This repository provides the RL motion control framework and zero-GIL real-time 
 Full-stack documentation lives in `bxi_rc_ros2`:
 - Motion control lifecycle and Mod development: `bxi_rc_ros2/docs/05-motion-control-and-mods.md`
 - Simulation and URDF reference: `bxi_rc_ros2/docs/09-simulation-and-urdf.md`
-- GitHub Wiki: <https://github.com/bxirobotics/bxi_rl_controller_ros2_example/wiki>
+- GitHub Wiki: <https://github.com/bxirobotics/bxi_controller_ros2/wiki>
 
 ## Quick Build and Run
 
@@ -40,7 +40,7 @@ ros2 launch remote_controller remote_controller_keyboard.launch.py
 
 > Launch files with the `hw` suffix target real hardware (`hardware/` prefix). Verify every change in simulation first.
 
-For on-robot local development, run an atomic install to `/opt/bxi/bxi_rl_controller_ros2_example`. The script sets `.version` to `local-dev`, syncs systemd units, and restarts `bxi-rl-controller` and `ros_elf_launch`. Official OTA packages can overwrite this install anytime:
+For on-robot local development, run an atomic install to `/opt/bxi/bxi_controller_ros2`. The script sets `.version` to `local-dev`, syncs systemd units, and restarts `bxi-rl-manager` and `bxi-input-controller`. Official OTA packages can overwrite this install anytime:
 
 ```bash
 ./build.sh --install
@@ -68,7 +68,7 @@ ros2 launch bxi_hardware bxi_hardware_launch.py \
 
 | Package | Purpose |
 | :--- | :--- |
-| `bxi_rl_framework` | Generic RL control framework and resident lifecycle manager (`bxi_rl_manager`), toggling workers via `/rl/runtime/set_active` and reading `/var/lib/bxi/rl_controller.conf` |
+| `bxi_rl_framework` | Generic RL control framework and resident lifecycle manager (`bxi_rl_manager`), toggling workers via `/rl/runtime/set_active` and reading `/var/lib/bxi/bxi_rl_manager.conf` |
 | `bxi_fast_io` | C++ zero-GIL sensor receiver and real-time scheduler (Python extension module `bxi_rt_native`) |
 | `bxi_example_py_elf3` | ELF3 control policies, state machine config (`config/elf3_state_machine.yaml`), built-in Mods, and factory Mods |
 | `remote_controller` | Gamepad, CRSF, and keyboard remote controller node |
@@ -114,13 +114,13 @@ Without udev rules, change `sources.gamepad.device` in `src/remote_controller/co
 
 ### Resident Services and Mode Switching
 
-The main control board runs `bxi-rl-controller.service` and `ros_elf_launch.service`. Both load `/etc/bxi/dds.env` (default ROS Domain 0 on `eth0`, no `ROS_DOMAIN_ID`) and `/etc/bxi/rt_pinning.env`:
+The main control board runs `bxi-rl-manager.service` and `bxi-input-controller.service`. Both load `/etc/bxi/dds.env` (default ROS Domain 0 on `eth0`, no `ROS_DOMAIN_ID`) and `/etc/bxi/rt_pinning.env`:
 
 ```bash
 bash ./script/deploy_autostart.sh
 ```
 
-Switch the launch target in `/var/lib/bxi/rl_controller.conf`:
+Switch the launch target in `/var/lib/bxi/bxi_rl_manager.conf`:
 
 ```bash
 # Switch to factory mode (example_factory_hw.launch.py with factory_mods)
@@ -159,8 +159,8 @@ Default parameters live in `src/bxi_example_py_elf3/config/elf3_state_machine.ya
 - **RK3588 / RKNN**: ARM64 tarballs bundle non-quantized RKNN models, `.rknn.build.json` contracts, RKNN Lite 2.3.2 wheel, and `librknnrt.so`. ONNX models remain for fallback. After extracting to `/opt/bxi/`, run:
 
 ```bash
-sudo -H /opt/bxi/bxi_rl_controller_ros2_example/deploy_environment.sh
-/opt/bxi/bxi_rl_controller_ros2_example/deploy_environment.sh --check
+sudo -H /opt/bxi/bxi_controller_ros2/deploy_environment.sh
+/opt/bxi/bxi_controller_ros2/deploy_environment.sh --check
 ```
 
 - **OTA 2.0 Zero-Copy Release**: `.github/workflows/auto_release.yml` runs on `[self-hosted, linux, x64, local-ota]`. It builds x86_64 and ARM64 (with RKNN) artifacts and calls `/usr/local/bin/bxi-local-ota-ingest.sh` for local zero-copy signing into `/OTA2/`.

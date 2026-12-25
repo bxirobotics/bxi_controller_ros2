@@ -118,7 +118,7 @@ bash "$(ros2 pkg prefix remote_controller)/share/remote_controller/scripts/stop_
 
 脚本优先调用 `/rl/runtime/set_active`（`std_srvs/srv/SetBool`，`{data: false}`）有序停机。若服务不可达或存在残留，按 `SIGINT → SIGTERM → SIGKILL` 仅停止按需 RL Worker（`bxi_example_py_elf3_demo` / `bxi_example_py_elf3_mjlab`）。
 
-**严禁误杀常驻的 `bxi_hardware`、`bxi-imu`、`bxi-bms`、`bxi-online-voice` 与 `bxi-rl-controller` 服务。** 若 Worker 仍未退出，脚本返回非零，不伪报成功。脚本支持幂等重复执行。
+**严禁误杀常驻的 `bxi_hardware`、`bxi-imu`、`bxi-bms`、`bxi-online-voice`、`bxi-rl-manager` 与 `bxi-input-controller` 服务。** 若 Worker 仍未退出，脚本返回非零，不伪报成功。脚本支持幂等重复执行。
 
 外部 App/API 若自行执行 `pkill`，须改为调用此脚本。严禁先杀 IMU 再让控制器等待超时，也严禁关闭 IMU 保护来掩盖停机告警。
 
