@@ -24,7 +24,14 @@ from bxi_example_py_elf3.elf3.fast_io import FastIoBridge
 from bxi_example_py_elf3.elf3.model import ELF3_COMMAND_DEFAULTS, ROBOT_NAME as robot_name
 from bxi_example_py_elf3.elf3.parallel_power_on import ParallelPowerOnCoordinator
 from bxi_example_py_elf3.elf3.ros_messages import make_owner_id
-from bxi_example_py_elf3.elf3.worker import init_worker, release_hardware, reset_hardware, spin_worker
+from bxi_example_py_elf3.elf3.worker import (
+    close_reset_client,
+    init_worker,
+    prepare_reset_client,
+    release_hardware,
+    reset_hardware,
+    spin_worker,
+)
 from bxi_rl_framework.joints import JointLayout, JointStateBuffer
 from bxi_rl_framework.mod_api import MotorFrame
 from bxi_rl_framework.platform import ActuatorTemperatures, RobotControlRuntime, RobotObservation
@@ -127,6 +134,7 @@ class BxiExample(Node):
         except BaseException:
             if self._parallel_power_on is not None:
                 self._parallel_power_on.abort_and_rollback(reason="runtime_init_failed")
+            close_reset_client(self)
             if self._fast_io is not None:
                 try:
                     self._fast_io.close()
@@ -244,6 +252,7 @@ class BxiExample(Node):
             self._lock_acquired = not release_hardware(self)
             if self._lock_acquired:
                 self._startup_failed = True
+        close_reset_client(self)
         fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             try:
@@ -275,6 +284,7 @@ class BxiExample(Node):
         self.state_machine_info_pub = self.create_publisher(
             String, state_machine_info_topic, 10
         )
+        prepare_reset_client(self)
 
     # --------------------------- Runtime 平台适配接口 --------------------------- #
 

@@ -361,16 +361,25 @@ class SafetyWatchdog {
     return std::fabs(roll) > limit_rad || std::fabs(pitch) > limit_rad;
   }
 
+  static bool IsTimedOut(
+      bool enabled,
+      bool received,
+      int64_t last_rx_mono_ns,
+      int64_t now_mono_ns,
+      int64_t timeout_ns) noexcept {
+    if (!enabled || !received || last_rx_mono_ns <= 0 || timeout_ns <= 0) {
+      return false;
+    }
+    return (now_mono_ns - last_rx_mono_ns) >= timeout_ns;
+  }
+
   static bool IsImuTimedOut(
       bool imu_required,
       bool imu_received,
       int64_t last_rx_mono_ns,
       int64_t now_mono_ns,
       int64_t timeout_ns) noexcept {
-    if (!imu_required || !imu_received || last_rx_mono_ns <= 0 || timeout_ns <= 0) {
-      return false;
-    }
-    return (now_mono_ns - last_rx_mono_ns) >= timeout_ns;
+    return IsTimedOut(imu_required, imu_received, last_rx_mono_ns, now_mono_ns, timeout_ns);
   }
 };
 
@@ -537,6 +546,9 @@ class FastIoState {
         }
       });
     }
+    if (mono_now_ns > 0) {
+      last_joint_rx_mono_ns_.store(mono_now_ns, std::memory_order_release);
+    }
     if (!joint_ready_.load(std::memory_order_relaxed)) {
       canonical_dof_.store(static_cast<int32_t>(n), std::memory_order_release);
       joint_ready_.store(true, std::memory_order_release);
@@ -651,6 +663,10 @@ class FastIoState {
   }
 
   NativeMotorOverride& motor_override() noexcept { return motor_override_; }
+
+  int64_t last_joint_rx_mono_ns() const noexcept {
+    return last_joint_rx_mono_ns_.load(std::memory_order_acquire);
+  }
 
   int32_t joint_count() const noexcept {
     return joint_ready_.load(std::memory_order_acquire)
@@ -838,6 +854,7 @@ class FastIoState {
   // Atomic diagnostics counters:
   std::atomic<uint64_t> joint_rx_count_{0};
   std::atomic<uint64_t> joint_invalid_count_{0};
+  std::atomic<int64_t> last_joint_rx_mono_ns_{0};
   std::atomic<uint64_t> imu_rx_count_{0};
   std::atomic<uint64_t> imu_accepted_count_{0};
   std::atomic<uint64_t> imu_rejected_count_{0};

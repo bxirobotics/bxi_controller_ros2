@@ -1,95 +1,49 @@
-# Inference benchmark
+# 推理与控制框架基准测试（tools/benchmark）
 
-Run every model against every locally available backend:
+本目录提供模型推理后端基准、RKNN INT8 真实数据校准量化、策略热路径回归对比与控制框架周期开销测试工具。脚本可运行在开发机（x86_64）或主控板（RK3588 ARM64）上，报告默认写入被 Git 忽略的 `tools/benchmark/results/` 目录。
+
+---
+
+## 1. 全后端推理基准（`backend_benchmark.py`）
+
+脚本无需设置 `PYTHONPATH`，自动发现 `src/` 下全部 `.onnx` 模型，在隔离子进程中依次测试 ONNX Runtime、OpenVINO（含 `AUTO`）与已存在的 RKNN 产物。以首个成功后端为数值参考，输出最大/平均绝对误差、RMSE、相对 L2 误差与余弦相似度。
 
 ```bash
+# 运行位置：开发机或主控板仓库根目录（无需 sudo）
+# 完整测试全部模型与可用后端
 python3 tools/benchmark/backend_benchmark.py
-```
 
-The command needs no `PYTHONPATH`. It discovers every `.onnx` under `src/`,
-enumerates OpenVINO devices, tests OpenVINO `AUTO`, tests the framework's ONNX
-Runtime selection, and includes RKNN when a matching model exists. A timestamped
-JSON report is written under `tools/benchmark/results/` for cross-platform
-comparison.
-When accelerated ONNX Runtime providers are installed, CPU remains the numerical
-reference and CUDA/TensorRT/other providers are benchmarked separately.
-Each model/backend pair runs in an isolated process, so a native GPU driver crash
-is reported without terminating the remaining benchmark cases. Non-Intel GPUs
-accidentally enumerated by OpenVINO's Intel GPU plugin are skipped; use ONNX
-Runtime CUDA/TensorRT for NVIDIA devices.
-
-For every backend after the first successful reference backend, the terminal and
-JSON report include maximum and mean absolute error, RMSE, relative L2 error and
-cosine similarity. Models with multiple comparable outputs additionally report
-those metrics per output. `match` still uses `--rtol` and `--atol`; the numerical
-metrics remain visible when that strict boolean check fails. The default
-floating-point input is deterministic uniform data in `[-1, 1]`. Each model
-derives its seed from the base `--seed` and repository-relative model path, so
-selecting one model or changing discovery order does not change its input. This
-remains a numerical smoke test; use representative policy inputs when making a
-final deployment-accuracy decision.
-
-The ELF3 ONNX Runtime backend and MJLab example accept
-`BXI_ONNX_INTRA_OP_THREADS` (a positive integer, default `4`) when creating a
-session. For example, prefix a benchmark or launch command with
-`BXI_ONNX_INTRA_OP_THREADS=1`. Compare latency at the deployed control rate,
-including p95/p99 after idle time between ticks. Different models can favor
-different thread counts.
-
-Useful variants:
-
-```bash
-# Fast deployment smoke test
+# 快速冒烟检查
 python3 tools/benchmark/backend_benchmark.py --quick
 
-# One model or an external model directory
-python3 tools/benchmark/backend_benchmark.py path/to/model.onnx
-python3 tools/benchmark/backend_benchmark.py /opt/models
+# 指定单个模型或外部目录
+python3 tools/benchmark/backend_benchmark.py \
+  src/bxi_example_py_elf3/mods/com.bxi.basic_actions/assets/model_normal.onnx
 
-# Longer, more stable statistics
-python3 tools/benchmark/backend_benchmark.py --warmup 500 --iterations 10000
+# 指定预热与迭代次数，输出到指定 JSON
+python3 tools/benchmark/backend_benchmark.py \
+  --warmup 500 --iterations 10000 \
+  --json tools/benchmark/results/my-platform.json
 
-# Override an unresolved dynamic input dimension
-python3 tools/benchmark/backend_benchmark.py --shape images=1,3,224,224
-
-# Override bounded generation ranges for named floating-point inputs
+# 指定动态维度或输入范围
 python3 tools/benchmark/backend_benchmark.py path/to/model.onnx \
-  --input-range obs_history=-1,1 \
-  --input-range depth_data=-0.5,0.5
-
-# Explicit report filename
-python3 tools/benchmark/backend_benchmark.py --json results/my-platform.json
+  --shape images=1,3,224,224 \
+  --input-range obs_history=-1,1
 ```
 
-The JSON report records the effective per-model seed and observed input minima
-and maxima so generated-input performance reports can be reproduced. Real
-policy input validation belongs to the live backend-comparison Mod, where the
-policy's own observation preprocessing and history construction are active.
+ONNX Runtime 后端支持通过环境变量 `BXI_ONNX_INTRA_OP_THREADS`（正整数，默认 `4`）控制算子内线程数，并已关闭线程自旋等待。跨平台对比报告时，必须保持机器空闲、供电模式与测试参数一致。
 
-RKNN conversion remains opt-in. Converted models are stored in the ignored
-benchmark cache instead of beside source assets. An unquantized conversion can
-still be requested directly:
+### RKNN 转换基准（x86_64 转换，RK3588 执行）
+
+转换默认输出到 benchmark 缓存目录，不改动源码目录：
 
 ```bash
+# 运行位置：已安装 rknn-toolkit2==2.3.2 的 x86_64 开发机（无需 sudo）
 PYTHONNOUSERSITE=1 \
 BXI_RKNN_CONVERT_ON_LOAD=rk3588 \
 python3 tools/benchmark/backend_benchmark.py --rknn-target rk3588
-```
 
-When an existing RKNN cache has a `.rknn.build.json` sidecar, the benchmark uses
-that cache's complete output contract automatically. For a new conversion or a
-legacy cache without a sidecar, it converts only the learned policy output
-named `actions` by default. Deterministic reference-trajectory tensors such as
-`joint_pos` must be sampled from the policy's trajectory asset and composed
-with `actions` outside the inference backend. Besides making every backend use
-the same reference data, this avoids an RKNN Toolkit 2.3.2 optimizer bug in the
-exported `Cast/Clip/Gather` lookup graph.
-
-Only list additional outputs when they are genuine learned or recurrent model
-outputs consumed by the policy. The tool derives the corresponding physical
-input set from the ONNX graph:
-
-```bash
+# 需要保留额外循环状态输出时显式声明 --rknn-output
 BXI_RKNN_CONVERT_ON_LOAD='{"target":"rk3588","force_rebuild":true}' \
 python3 tools/benchmark/backend_benchmark.py path/to/model.onnx \
   --rknn-target rk3588 \
@@ -97,18 +51,30 @@ python3 tools/benchmark/backend_benchmark.py path/to/model.onnx \
   --rknn-output recurrent_state
 ```
 
-### Capture and build a representative INT8 model
-
-Do not calibrate a control policy with the benchmark's random tensors. Capture
-the final, preprocessed tensors seen by the policy on the robot instead.
-`collect_calibration.py` launches the application with a tool-side proxy around
-every inference backend opened through `InferenceRuntime`. It therefore works
-for every framework policy and every registered backend without adding capture
-branches or lifecycle code to production policies.
-
-Build and source the package, then start the hardware launch with:
+将缓存中的 `.rknn` 与 `.rknn.build.json` 原子安装到对应 ONNX 同目录：
 
 ```bash
+# 运行位置：开发机仓库根目录（无需 sudo）
+# 先预览，确认后再正式安装
+python3 tools/benchmark/install_rknn_cache.py --dry-run
+python3 tools/benchmark/install_rknn_cache.py
+```
+
+---
+
+## 2. 真实输入采样与 INT8 量化（`collect_calibration.py` + `quantize_rknn.py`）
+
+> **注意**
+> 严禁使用随机张量校准控制策略。采集脚本会在推理线程复制预处理后的张量，仅用于生成校准集，不得与实机延迟评测同时运行。
+
+1. 在主控板或仿真机启动采集包装器，遍历目标模型的代表性动作状态（采集至少 `100` 条样本）：
+
+```bash
+# 运行位置：主控板或开发机（无需 sudo；实机运行须遵守安全规范）
+source /opt/ros/humble/setup.bash
+source /opt/bxi/bxi_ros2_pkg/setup.bash
+source ./install/setup.bash
+
 python3 tools/benchmark/collect_calibration.py \
   --output /tmp/bxi_rknn_calibration \
   --every 5 \
@@ -117,201 +83,66 @@ python3 tools/benchmark/collect_calibration.py \
   -- ros2 launch bxi_example_py_elf3 example_demo_hw.launch.py
 ```
 
-The proxy records the ordered input mapping passed to `backend.run()`, after all
-policy preprocessing and history assembly. The initial calls are skipped so
-model warmup does not contaminate the dataset. Each model receives its own
-directory named after its source model. For example, default `origin_camera`
-depth walking writes:
-
-```text
-/tmp/bxi_rknn_calibration/dagger2/dataset.txt
-```
-
-Only backends that actually execute are sampled. Exercise representative states
-and commands for every model being calibrated. Existing samples are resumed
-until `--max-samples` is reached; model hashes and input contracts prevent an
-unrelated model from being appended to the same directory. Use a new empty root
-when intentionally starting a new dataset.
-
-This launcher affects only Python processes started by that command and leaves
-the installed framework unchanged. Collection intentionally copies inputs on
-the inference thread and must be used for dataset generation, not latency or
-real-time performance measurements.
-
-Copy the calibration root to the x86_64 RKNN Toolkit2 machine. Validate both
-datasets without converting:
+2. 将 `/tmp/bxi_rknn_calibration` 复制到安装有 `rknn-toolkit2` 的 x86_64 开发机，先校验样本契约，再生成并原子安装 W8A8 产物：
 
 ```bash
+# 运行位置：x86_64 开发机（无需 sudo）
+# 仅校验输入数量、顺序、维度、float32 与有限值
 python3 tools/benchmark/quantize_rknn.py \
-  src/bxi_example_py_elf3/mods/com.bxi.normal_depth/assets/dagger2.onnx \
-  src/bxi_example_py_elf3/mods/com.bxi.normal_depth/assets/normal_depth.onnx \
+  src/bxi_example_py_elf3/mods/com.bxi.basic_actions/assets/model_normal.onnx \
   --calibration-root /path/to/bxi_rknn_calibration \
   --validate-only
-```
 
-Then build fresh W8A8 artifacts and atomically install them beside the ONNX
-files:
-
-```bash
+# 生成 W8A8 量化 RKNN 并原子安装至 ONNX 同目录（可选 --algorithm mmse 或 --quantized-dtype w8a16）
 PYTHONNOUSERSITE=1 python3 tools/benchmark/quantize_rknn.py \
-  src/bxi_example_py_elf3/mods/com.bxi.normal_depth/assets/dagger2.onnx \
-  src/bxi_example_py_elf3/mods/com.bxi.normal_depth/assets/normal_depth.onnx \
+  src/bxi_example_py_elf3/mods/com.bxi.basic_actions/assets/model_normal.onnx \
   --calibration-root /path/to/bxi_rknn_calibration \
   --install
 ```
 
-The tool validates input count/order, concrete shapes, `float32`, finite values
-and a minimum of 100 samples before importing RKNN Toolkit. Conversion always
-uses `actions`, `optimization_level=3`, representative calibration, and a fresh
-cache fingerprint. `--algorithm mmse` or `--quantized-dtype w8a16` can be used
-for an accuracy-oriented follow-up build.
+运行期若 `.rknn.build.json` 的 ONNX 摘要或输入输出契约与 `ModelSpec` 不一致，框架自动拒绝该缓存并回退至 OpenVINO 或 ONNX Runtime。
 
-The lower-level equivalent remains available when a manually maintained RKNN
-dataset is needed:
+---
+
+## 3. 策略热路径、关节映射与框架开销基准
 
 ```bash
-BXI_RKNN_CONVERT_ON_LOAD='{"target":"rk3588","do_quantization":true,"dataset":"/data/calibration.txt"}' \
-python3 tools/benchmark/backend_benchmark.py --rknn-target rk3588
-```
-
-Use `rknn-toolkit2` on x86_64 to convert models and
-`rknn-toolkit-lite2` on RK3588 to execute and benchmark the generated models.
-An x86 run that converts successfully and then reports `rknnlite is not
-installed` has completed the conversion. Install every cached model beside its
-corresponding ONNX model in one command:
-
-```bash
-python3 tools/benchmark/install_rknn_cache.py
-```
-
-The cache mirrors repository-relative paths. Installation requires both the
-RKNN file and its `.rknn.build.json` IO-contract sidecar, and copies both beside
-the matching ONNX source. Existing adjacent files are atomically updated and
-identical files are skipped. Preview the operation with `--dry-run`, or use
-`--cache PATH` for a non-default cache directory. At runtime the framework
-rejects a cache whose ONNX digest, input contract or output contract does not
-match the production `ModelSpec`, then safely tries OpenVINO or ONNX Runtime.
-
-Keep the machine idle, use the same power mode, and use the same benchmark
-settings when comparing reports from different platforms. The first backend in
-each model is the numerical reference; quantized RKNN outputs may legitimately
-have larger differences.
-
-## Compare with a Git baseline
-
-The policy-level benchmark compares the current inference implementation with a
-Git revision. It also measures Python allocations:
-
-```bash
+# 运行位置：开发机或主控板仓库根目录（无需 sudo）
+# 1. 与指定 Git 提交对比策略热路径耗时与 Python 内存分配
 python3 tools/benchmark/inference_benchmark.py --baseline-ref HEAD
-```
 
-Historical policy constructors are detected from the selected revision, so
-pre-framework implementations that accepted only model paths can also be used
-as baselines. A failed isolated worker prints its original traceback together
-with the case and version instead of only reporting `CalledProcessError`.
-The default suite covers both full-body and 15-joint `withoutarm` AMP models,
-the legacy MuJoCo-order and Isaac-order motion policies, history motion, and
-both cached and fresh depth input paths. Outputs are normalized by joint name
-before all 29 joint positions are compared, so a layout-only change is allowed
-but a semantic joint swap fails the benchmark.
-
-Use this benchmark when changing input construction, history buffers or policy
-code. Use `backend_benchmark.py` when comparing runtimes and deployment devices.
-
-## Joint-layout hot path
-
-Measure the complete-state-to-policy mapping and 29/31/N command resolution:
-
-```bash
-python3 tools/benchmark/joint_mapping_benchmark.py
-```
-
-It covers 31→29 observation selection, 29→31 commands with explicit defaults,
-31→29 command projection, allocation-free multi-source command composition,
-full-layout reordering and the exact-layout fast-path check. To keep a local
-cross-platform report (the report directory remains ignored):
-
-```bash
+# 2. 测量 29/31 自由度观测映射与多源指令合成热路径
 python3 tools/benchmark/joint_mapping_benchmark.py \
   --json tools/benchmark/results/joints-my-platform.json
-```
 
-## Framework cycle overhead
-
-Measure the fixed cost of the production control-cycle boundaries without adding
-profiling hooks to the framework:
-
-```bash
+# 3. 测量框架固定周期开销（不含模型推理耗时）
 source /opt/ros/humble/setup.bash
 python3 tools/benchmark/framework_performance.py \
   --json tools/benchmark/results/framework-my-platform.json
 ```
 
-The script creates a temporary API-3 Mod with one allocation-free hold state and
-calls the same cycle boundary used by `RobotControlRuntime`. It reports platform
-input snapshot, framework update, actuator publication, their accounted sum and
-the complete wall-clock call. This deliberately measures the framework's fixed
-overhead; model inference belongs in `inference_benchmark.py`, and hardware/ROS
-message conversion remains visible in the running controller's periodic timing
-report.
-
-The report also compares sleeping-process CPU time with and without an idle
-`SubprocessLogRouter`, making the background cost of process log collection
-visible. Use identical affinity, governor, power mode and command arguments when
-comparing machines or revisions.
-
-## Sleep-only control scheduling and status regressions
-
-The control scheduler waits with interruptible sleeps until absolute release
-points. Busy-wait scheduling and its `control_runtime.spin_wait_us` setting have
-been removed; delete that key from custom configurations. Control periods,
-deadline accounting and realtime priority are unchanged. ONNX Runtime sessions
-also disable intra/inter-op worker spinning, without changing their four-thread
-intra-op configuration.
-
-Remote edge extraction has a separate lock from the framework update lock;
-remote callbacks use a different mutually exclusive callback group from sensor
-callbacks. The ordered edge-event queue and startup button synchronization are
-unchanged. Status messages still include the full graph, but its structure and
-JSON are acquired/encoded only on the first successful snapshot for each node.
-Dynamic telemetry is refreshed normally; an explicitly supplied replacement
-graph refreshes the encoder cache.
-
-Run the focused regressions after sourcing ROS and your BXI binary package:
+控制时序与日志审计回归测试：
 
 ```bash
-PYTHONPATH="$PWD/src/bxi_example_py_elf3:$PYTHONPATH" \
-  python3 -m pytest -q src/bxi_example_py_elf3/test/test_control_efficiency.py
+# 运行位置：开发机或主控板（无需 sudo）
+source /opt/ros/humble/setup.bash
+source /opt/bxi/bxi_ros2_pkg/setup.bash
+python3 -m pytest -q src/bxi_rl_framework/test/test_control_timing_and_logging_audit.py
 ```
 
-These tests do not create ROS nodes or send motor commands. They cover sleep and
-shutdown behavior, remote extraction while the control lock is held, ordered
-button edges, callback-group separation, cached JSON compatibility and real ORT
-inference/IO binding on a temporary identity model.
+---
 
-## Live process scheduling inspection
+## 4. 在线进程调度检查（`process_scheduling.py`）
 
-Inspect the main controller, all descendants and every Linux thread without
-changing or importing anything in the target process:
+无侵入读取主控进程树各线程的最后运行核、亲和性、`SCHED_*` 策略、实时优先级、上下文切换与 CPU 迁移次数：
 
 ```bash
-python3 tools/diagnostics/process_scheduling.py --pid PID
-
-# Two samples are needed for CPU percentages.
+# 运行位置：主控板或开发机（无需 sudo）
+# 按 PID 连续采样 10 次（间隔 1 s）并导出 JSON
 python3 tools/diagnostics/process_scheduling.py \
-  --pid PID --count 10 --interval 1 \
+  --pid <PID> --count 10 --interval 1 \
   --json tools/benchmark/results/scheduling-my-platform.json
 
-# PID discovery is also available when the regular expression matches once.
-python3 tools/diagnostics/process_scheduling.py \
-  --match 'bxi_example_py_elf3.*mod_node_runner'
+# 按正则自动匹配唯一进程
+python3 tools/diagnostics/process_scheduling.py --match 'bxi_example_py_elf3'
 ```
-
-Linux affinity and scheduling policy are per-thread. The table therefore shows
-each TID separately, including last CPU, effective affinity, `SCHED_*` policy,
-reset-on-fork, RT priority, nice value, kernel priority, context switches and
-CPU migrations. Process sections add PID/PPID/PGRP/session, cgroup CPU/cpuset
-limits, OOM adjustment and realtime/nice resource limits. The first snapshot
-also prints topology, frequency/governor information and the kernel RT runtime
-limit for every CPU available to the observed tree.

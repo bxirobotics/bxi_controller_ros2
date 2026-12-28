@@ -43,20 +43,42 @@ if [ "$(id -u)" -eq 0 ]; then
     bxi_apt_ensure "${APT_PACKAGES[@]}"
 
     VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
-    if [ -d /etc/udev/rules.d ] && [ -d "${VENDOR_DIR}" ]; then
+    if [ -d /etc/udev/rules.d ]; then
         udev_changed=0
-        for rule_rel in \
-            "orbbec_sdk_v2/99-obsensor-libusb.rules" \
-            "realsense2/60-librealsense2-udev-rules.rules" \
-            "realsense2/60-librealsense2-mipi-udev-rules.rules"; do
-            rule_src="${VENDOR_DIR}/${rule_rel}"
+        # 清理可能与 70-bxi-imu.rules / 70-bxi-bat.rules 冲突的遗留 bxi-dev.rules
+        if compgen -G '/etc/udev/rules.d/*bxi-dev.rules' >/dev/null 2>&1; then
+            rm -f /etc/udev/rules.d/*bxi-dev.rules
+            udev_changed=1
+        fi
+        # 幂等同步 BXI 设备热拔插 udev 规则与链接 helper（单一真源）
+        for helper_name in bxi-imu-link bxi-battle-dragon-link; do
+            helper_src="${ROOT}/script/${helper_name}"
+            [ -f "${helper_src}" ] || continue
+            install -D -m 0755 "${helper_src}" "/usr/local/bin/${helper_name}"
+        done
+        for rule_name in 70-bxi-imu.rules 70-bxi-bat.rules 70-bxi-remote.rules; do
+            rule_src="${ROOT}/script/udev/${rule_name}"
             [ -f "${rule_src}" ] || continue
-            rule_dst="/etc/udev/rules.d/$(basename "${rule_src}")"
+            rule_dst="/etc/udev/rules.d/${rule_name}"
             if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
                 install -m 0644 "${rule_src}" "${rule_dst}"
                 udev_changed=1
             fi
         done
+        if [ -d "${VENDOR_DIR}" ]; then
+            for rule_rel in \
+                "orbbec_sdk_v2/99-obsensor-libusb.rules" \
+                "realsense2/60-librealsense2-udev-rules.rules" \
+                "realsense2/60-librealsense2-mipi-udev-rules.rules"; do
+                rule_src="${VENDOR_DIR}/${rule_rel}"
+                [ -f "${rule_src}" ] || continue
+                rule_dst="/etc/udev/rules.d/$(basename "${rule_src}")"
+                if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
+                    install -m 0644 "${rule_src}" "${rule_dst}"
+                    udev_changed=1
+                fi
+            done
+        fi
         if [ "${udev_changed}" -eq 1 ] && command -v udevadm >/dev/null 2>&1 && [ -S /run/udev/control ]; then
             udevadm control --reload-rules || true
         fi
@@ -90,12 +112,18 @@ PY
 unit=bxi-rl-manager.service
 launch_unit=bxi-input-controller.service
 camera_unit=bxi-camera.service
+imu_link_unit=bxi-imu-link.service
 test -x "${ROOT}/lib/bxi_rl_framework/bxi_rl_manager"
 test -x "${ROOT}/script/bxi_rl_manager_start.sh"
 test -x "${ROOT}/script/bxi_input_controller_start.sh"
 if command -v systemctl >/dev/null 2>&1; then
     launch_should_enable=0
     camera_should_enable=0
+    imu_link_should_enable=0
+    if [ -f "${ROOT}/script/$imu_link_unit" ]; then
+        install -m 0644 "${ROOT}/script/$imu_link_unit" "/etc/systemd/system/$imu_link_unit"
+        imu_link_should_enable=1
+    fi
     if [ -f "${ROOT}/script/$launch_unit" ]; then
         if [ ! -e "/etc/systemd/system/$launch_unit" ] || systemctl is-enabled --quiet "$launch_unit" 2>/dev/null; then
             launch_should_enable=1
@@ -117,6 +145,10 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl daemon-reload
     systemctl enable "$unit"
     systemctl is-enabled --quiet "$unit"
+    if [ "${imu_link_should_enable}" -eq 1 ]; then
+        systemctl enable "$imu_link_unit"
+        systemctl is-enabled --quiet "$imu_link_unit"
+    fi
     if [ "${launch_should_enable}" -eq 1 ]; then
         systemctl enable "$launch_unit"
         systemctl is-enabled --quiet "$launch_unit"

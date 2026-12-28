@@ -111,6 +111,7 @@ private:
 
     static constexpr auto kSafeZeroBurstDuration = 500ms;
     static constexpr auto kSafeZeroBurstInterval = 50ms;
+    static constexpr auto kActiveMotionKeepaliveInterval = 200ms;
 
     mutable std::mutex lock_;
     InputMapper mapper_;
@@ -130,6 +131,7 @@ private:
     communication::msg::MotionCommands last_published_payload_;
     std::chrono::steady_clock::time_point safe_zero_burst_until_{};
     std::chrono::steady_clock::time_point last_safe_zero_sent_at_{};
+    std::chrono::steady_clock::time_point last_motion_published_at_{};
 
     rclcpp::CallbackGroup::SharedPtr service_cb_group_;
     std::map<std::string, rclcpp::Client<std_srvs::srv::SetBool>::SharedPtr> set_bool_clients_;
@@ -177,9 +179,11 @@ private:
         const bool in_safe_burst =
             safe_zero_burst_until_ != std::chrono::steady_clock::time_point{} &&
             now < safe_zero_burst_until_;
-        const bool is_non_zero_command =
+        const bool is_non_zero_velocity =
             message.vel_des.x != 0.0f || message.vel_des.y != 0.0f ||
-            message.vel_des.z != 0.0f || message.yawdot_des != 0.0f ||
+            message.vel_des.z != 0.0f || message.yawdot_des != 0.0f;
+        const bool is_non_zero_command =
+            is_non_zero_velocity ||
             message.btn_1 != 0 || message.btn_2 != 0 || message.btn_3 != 0 ||
             message.btn_4 != 0 || message.btn_5 != 0 || message.btn_6 != 0 ||
             message.btn_7 != 0 || message.btn_8 != 0 || message.btn_9 != 0 ||
@@ -192,9 +196,15 @@ private:
             in_safe_burst && !is_non_zero_command &&
             (last_safe_zero_sent_at_ == std::chrono::steady_clock::time_point{} ||
              now - last_safe_zero_sent_at_ >= kSafeZeroBurstInterval);
+        // 非零速度指令周期保活（200 ms），配合运控侧超时归零防止遥控进程崩溃后沿用旧速度。
+        const bool force_active_keepalive =
+            is_non_zero_velocity &&
+            (last_motion_published_at_ == std::chrono::steady_clock::time_point{} ||
+             now - last_motion_published_at_ >= kActiveMotionKeepaliveInterval);
 
         if (publish_on_change) {
             if (!must_publish_safe_command && !force_safe_burst_publish &&
+                !force_active_keepalive &&
                 has_last_published_payload_ && message == last_published_payload_) {
                 return;
             }
@@ -206,6 +216,7 @@ private:
         message.header.stamp = this->now();
         message.header.frame_id = "remote_controller";
         com_pub_->publish(message);
+        last_motion_published_at_ = now;
         if (must_publish_safe_command || force_safe_burst_publish) {
             last_safe_zero_sent_at_ = now;
         }

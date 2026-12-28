@@ -1,45 +1,59 @@
 # elf3_dof31_head1_gripper
 
-31 DoF 叉形支撑头（Head1）+ 双腕夹爪模型。
+本目录提供 ELF3 31 自由度（DoF）叉形支撑头（Head1）+ 双腕夹爪的机器人描述文件（URDF）与 MuJoCo 仿真模型（XML）。模型用于开发机上的 RViz 运动学预览与 MuJoCo 夹爪耦合仿真，通过 ROS 2 `robot_state_publisher` 加载。
 
-## 来源与装配
+---
 
-`source/robot.urdf` 来自夹爪源模型，已统一网格路径及手指连杆、关节命名。装配后的模型位于 `urdf/elf3_dof31_head1_gripper.urdf`；原始模型的主动、从动手指连杆均用于左右两侧夹爪，并分别加上 `l_`、`r_` 前缀。
+## 文件清单
 
-每侧夹爪底座都包含腕部转接件。腕部安装偏移量 `0.08955 m` 是根据网格表面估计的，实际安装前仍需与实物核对。
+| 路径 | 说明 |
+| :--- | :--- |
+| `urdf/elf3_dof31_head1_gripper.urdf` | 装配完成的整机 URDF（Head1 + 左右双腕夹爪） |
+| `urdf/elf3_dof31_head1_gripper.xml` | 配套 MuJoCo MJCF 模型（含从动手指等式约束） |
+| `source/robot.urdf` | 夹爪源模型（供网格与命名核对） |
+| `launch/display.launch.py` | RViz 预览启动脚本 |
+| `rviz/display.rviz` | RViz 默认视图配置 |
 
-四个夹爪网格按用途命名（左右夹爪共用）：
+---
 
+## 装配与关节自由度
+
+左右两侧夹爪共用 4 个网格文件（连杆与关节分别加 `l_`、`r_` 前缀）：
 - `gripper_base.stl`：夹爪壳体。
-- `gripper_wrist_adapter.stl`：腕部转接件。
+- `gripper_wrist_adapter.stl`：腕部转接件（腕部安装偏移量 `0.08955 m` 为网格表面估计值，实机装调前必须与实物核对）。
 - `gripper_drive_finger.stl`：主动手指。
 - `gripper_follower_finger.stl`：从动手指。
 
-## 关节与自由度
+关节与自由度说明：
+- 整机共 `33` 个独立自由度：本体 `31 DoF` + 左右主动夹爪各 `1 DoF`。
+- 每侧夹爪包含固定安装关节 `*_gripper_wrist_mount_joint`、主动滑动关节 `*_gripper_drive_finger_joint`（行程 `0..0.04 m`）与从动滑动关节 `*_gripper_follower_finger_joint`。
+- 从动关节通过 URDF `<mimic>` 以相同位移反向联动，不增加独立自由度。
 
-每侧夹爪有两个滑动关节，只有 `*_gripper_drive_finger_joint` 可独立控制；`*_gripper_follower_finger_joint` 通过 URDF 的 `<mimic>` 关系以相同位移跟随主动关节。`*_gripper_wrist_mount_joint` 是连接腕部与夹爪底座的固定关节。两个手指关节的轴向相反，因此手指会同步张开或闭合。
+---
 
-整个模型有 33 个独立自由度：原机器人 31 个，加上左右夹爪各 1 个。从动手指关节不额外增加独立自由度。主动手指滑动范围为 `0` 至 `0.04 m`。
+## MuJoCo 仿真约束
 
-## MuJoCo
+MuJoCo 不直接执行 URDF 的 `<mimic>` 标签。仿真时加载 `urdf/elf3_dof31_head1_gripper.xml`：模型为每侧从动手指配置等式约束，且仅为主动手指配置电机执行器。
 
-MuJoCo 不直接执行 URDF 的 `<mimic>` 标签。仿真时加载 `urdf/elf3_dof31_head1_gripper.xml`：其中为每个从动手指设置了等式约束，并且仅为主动手指设置电机执行器。该配套模型用于实现夹爪耦合，不替代现有的整机仿真配置。
+修改 `urdf/elf3_dof31_head1_gripper.urdf` 后，必须同步更新 `urdf/elf3_dof31_head1_gripper.xml` 并重新验证双指耦合运动。
 
-修改 URDF 后，需要同步更新 `urdf/elf3_dof31_head1_gripper.xml`，并重新验证 MuJoCo 中的手指耦合约束。
+---
 
-## RViz 查看
+## RViz 运动学查看
 
-URDF 中的网格使用相对路径，RViz 不能直接解析。专用启动文件会在内存中将路径转换为绝对 `file://` URI，不修改原 URDF；同时将 RViz 固定坐标系设为 `torso_link`，并启用 `use_mimic_tags`，使从动手指不出现独立滑块。
+URDF 内网格采用相对路径，RViz 无法直接解析。`launch/display.launch.py` 会在内存中将路径转为绝对 `file://` URI（不修改磁盘 URDF），将固定坐标系设为 `torso_link`，并开启 `use_mimic_tags` 隐藏从动滑块。
 
-安装 `joint_state_publisher_gui` 和 `rviz2` 后，在 `bxi_controller_ros2` 仓库根目录运行：
+> **注意**
+> 当前 `launch/display.launch.py` 第 8 行默认路径指向 `urdf/elf3_gripper.urdf`，与真实文件名 `urdf/elf3_dof31_head1_gripper.urdf` 不一致。运行前请将脚本内路径改为 `urdf/elf3_dof31_head1_gripper.urdf`（或在 `urdf/` 下建立临时符号链接）。
+
+1. 确认开发机已安装 `ros-humble-joint-state-publisher-gui` 与 `ros-humble-rviz2`。
+2. 在仓库根目录执行启动命令。
+3. 在 `Joint State Publisher` 窗口拖动左右 `*_gripper_drive_finger_joint` 滑块，检查从动手指同步张合。
 
 ```bash
+# 运行位置：开发机（无需 sudo）
 source /opt/ros/humble/setup.bash
 ros2 launch "$(pwd)/resources/elf3_dof31_head1_gripper/launch/display.launch.py"
 ```
 
-> 已知说明：当前 `launch/display.launch.py` 内部默认加载的 URDF 文件名仍指向旧名 `elf3_gripper.urdf`；若直接运行报错，请核对启动参数或指向 `urdf/elf3_dof31_head1_gripper.urdf`。
-
-在 `Joint State Publisher` 中拖动左右 `*_gripper_drive_finger_joint` 滑块，检查从动手指是否同步移动。RViz 只验证关节运动关系；受力和物理约束需要在 MuJoCo 中测试。
-
-不要使用 `urdf_tutorial display.launch.py model:=...` 查看此模型：该启动方式不会转换相对网格路径，且其默认固定坐标系与本模型不一致。
+不得使用 `urdf_tutorial display.launch.py model:=...` 打开本模型，该入口不转换相对网格路径且默认坐标系不匹配。RViz 仅用于验证运动学关系，物理接触与受力必须在 MuJoCo 中测试。

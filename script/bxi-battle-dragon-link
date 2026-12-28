@@ -58,15 +58,21 @@ claim_first_available() {
         esac
 
         if is_battle_dragon "$node"; then
-            ln -sfn "$node" "$LINK"
+            ln -sfnT "$node" "$LINK"
             return 0
         fi
     done
 
-    rm -f "$LINK"
+    if [ -L "$LINK" ]; then
+        rm -f "$LINK"
+    fi
 }
 
 handle_event() {
+    if [ -e "$LINK" ] && [ ! -L "$LINK" ]; then
+        echo "refusing to replace non-symlink $LINK" >&2
+        return 1
+    fi
     case "$ACTION_NAME" in
         add)
             dev="/dev/input/$KERNEL_NAME"
@@ -77,7 +83,7 @@ handle_event() {
                 return 0
             fi
 
-            ln -sfn "$dev" "$LINK"
+            ln -sfnT "$dev" "$LINK"
             ;;
         remove)
             if [ -L "$LINK" ]; then

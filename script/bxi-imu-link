@@ -36,6 +36,15 @@ current_link_valid() {
     is_imu "$target"
 }
 
+notify_irq_rebind() {
+    if [ "$ACTION_NAME" = scan ]; then
+        return 0
+    fi
+    if [ -f /etc/systemd/system/bxi-irq-affinity.service ] && command -v systemctl >/dev/null 2>&1; then
+        systemctl try-restart --no-block bxi-irq-affinity.service >/dev/null 2>&1 || true
+    fi
+}
+
 claim_first_available() {
     for node in /dev/ttyUSB* /dev/ttyACM*; do
         if [ "$ACTION_NAME" = remove ] && [ "${node##*/}" = "$KERNEL_NAME" ]; then
@@ -43,6 +52,7 @@ claim_first_available() {
         fi
         if is_imu "$node"; then
             ln -sfnT "$node" "$LINK"
+            notify_irq_rebind
             return 0
         fi
     done
@@ -64,6 +74,7 @@ handle_event() {
             # Matching udev rules validate the event even before its database update.
             if [ -e "/dev/$KERNEL_NAME" ]; then
                 ln -sfnT "/dev/$KERNEL_NAME" "$LINK"
+                notify_irq_rebind
                 return 0
             fi
             ;;

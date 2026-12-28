@@ -560,7 +560,7 @@ void CameraManager::reconcile()
             any_retryable_stale = true;
         }
     }
-    if (any_retryable_stale) {
+    if (any_retryable_stale || !stale_workers.empty()) {
         next_discovery_ = std::chrono::steady_clock::time_point::min();
         force_discovery = true;
     }
@@ -622,20 +622,38 @@ void CameraManager::reconcile()
             continue;
         }
         const auto failure = failures_.find(entry.first);
-        if (failure != failures_.end() &&
-            (failure->second.halted || !failure->second.retry.due(now))) {
-            continue;
+        if (failure != failures_.end()) {
+            if (failure->second.halted && failure->second.seen_absent) {
+                RCLCPP_INFO(
+                    get_logger(),
+                    "[RL] 检测到熔断相机已重新插回，清除熔断状态并自动恢复 backend=%s serial=%s logical=%s",
+                    entry.second.backend.c_str(), entry.second.serial.c_str(),
+                    logical_name_for(entry.second.serial).c_str());
+                failures_.erase(failure);
+            } else if (failure->second.halted || !failure->second.retry.due(now)) {
+                continue;
+            }
         }
         start_camera(entry.second);
     }
     for (auto iterator = failures_.begin(); iterator != failures_.end();) {
-        if (!iterator->second.halted &&
-            discovered.count(iterator->first) == 0 &&
+        if (discovered.count(iterator->first) == 0 &&
             workers_.count(iterator->first) == 0) {
-            iterator = failures_.erase(iterator);
-        } else {
-            ++iterator;
+            if (!iterator->second.halted) {
+                iterator = failures_.erase(iterator);
+                continue;
+            }
+            if (!iterator->second.seen_absent) {
+                iterator->second.seen_absent = true;
+                RCLCPP_INFO(
+                    get_logger(),
+                    "[RL] 熔断相机已从 USB 离线，等待重新插回自动恢复 backend=%s serial=%s logical=%s",
+                    iterator->second.backend.c_str(),
+                    iterator->second.serial.c_str(),
+                    iterator->second.logical_name.c_str());
+            }
         }
+        ++iterator;
     }
 }
 
@@ -689,6 +707,7 @@ void CameraManager::record_failure(const DeviceDescriptor &descriptor,
     if (halt_on_error || usb_fault) {
         failure.retry.halt();
         failure.halted = true;
+        failure.seen_absent = false;
         RCLCPP_ERROR(
             get_logger(),
             "[RL] 深度相机发生故障，已立即停止并上报（保护 USB 总线） backend=%s serial=%s logical=%s usb_fault=%s halted=true reason=%s",

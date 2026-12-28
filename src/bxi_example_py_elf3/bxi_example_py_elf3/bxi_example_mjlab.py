@@ -23,7 +23,14 @@ from bxi_example_py_elf3.elf3.ros_messages import (
     make_owner_id,
     simulation_reset_request,
 )
-from bxi_example_py_elf3.elf3.worker import init_worker, release_hardware, reset_hardware, spin_worker
+from bxi_example_py_elf3.elf3.worker import (
+    close_reset_client,
+    init_worker,
+    prepare_reset_client,
+    release_hardware,
+    reset_hardware,
+    spin_worker,
+)
 from bxi_rl_framework.joints import (
     CompiledCommandBinding,
     CompiledJointMap,
@@ -101,6 +108,7 @@ class BxiExample(Node):
             f"[RL] 已启用 C++ 快速 I/O 桥接 topic_prefix={self.topic_prefix} "
             f"io_cpu={self._fast_io.io_cpu}"
         )
+        prepare_reset_client(self)
 
         model_info = resolve_native_model(self.onnx_file)
         metadata = model_info.metadata
@@ -183,6 +191,7 @@ class BxiExample(Node):
 
     def destroy_node(self):
         self._policy = None
+        close_reset_client(self)
         fast_io = getattr(self, "_fast_io", None)
         if fast_io is not None:
             try:

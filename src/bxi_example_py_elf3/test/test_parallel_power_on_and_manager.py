@@ -510,3 +510,252 @@ def test_lifecycle_does_not_consume_override_when_blocked_by_ota_or_lock(tmp_pat
     assert not override_file.exists()
     assert len(started_selections) == 1 and started_selections[0].source == WORKSPACE_ONCE_SOURCE
     assert ctrl2.set_active(False)["success"] is True
+
+
+# --------------------------------------------------------------------------- #
+# 4. Reusable hardware reset client tests (worker.py)
+# --------------------------------------------------------------------------- #
+
+
+def _load_worker_module_with_stubs(monkeypatch, *, behaviors):
+    """Import elf3.worker with lightweight ROS 2 stubs so tests run with or without rclpy."""
+    import importlib
+    import types
+
+    created_nodes = []
+    created_executors = []
+    removed_futures = []
+    call_index = {"i": 0}
+
+    class _FakeResponse:
+        def __init__(self, *, ok=True, code=0, active_owner="", message="ok"):
+            self.is_success = ok
+            self.error_code = code
+            self.active_owner_id = active_owner
+            self.message = message
+
+    class _FakeFuture:
+        def __init__(self, *, done=True, response=None):
+            self._done = done
+            self._response = response
+
+        def done(self):
+            return self._done
+
+        def result(self):
+            return self._response
+
+    class _FakeClient:
+        def __init__(self, service_name):
+            self.service_name = service_name
+            self.wait_calls = 0
+            self.requests = []
+
+        def wait_for_service(self, timeout_sec=0.1):
+            del timeout_sec
+            self.wait_calls += 1
+            return True
+
+        def call_async(self, request):
+            idx = call_index["i"]
+            call_index["i"] += 1
+            self.requests.append(request)
+            action = behaviors[idx]
+            if action == "timeout":
+                return _FakeFuture(done=False)
+            if isinstance(action, Exception):
+                raise action
+            return _FakeFuture(done=True, response=_FakeResponse(**action))
+
+        def remove_pending_request(self, future):
+            removed_futures.append(future)
+
+    class _FakeClientNode:
+        def __init__(self, name):
+            self.name = name
+            self.destroyed = False
+            self.clients = []
+
+        def create_client(self, srv_type, service_name):
+            del srv_type
+            client = _FakeClient(service_name)
+            self.clients.append(client)
+            return client
+
+        def destroy_node(self):
+            self.destroyed = True
+
+    class _FakeExecutor:
+        def __init__(self, context=None):
+            self.context = context
+            self.nodes = []
+            self.shutdown_called = False
+
+        def add_node(self, node):
+            self.nodes.append(node)
+
+        def spin_until_future_complete(self, future, timeout_sec=None):
+            del future, timeout_sec
+
+        def shutdown(self):
+            self.shutdown_called = True
+
+    def _create_node(name, context=None, use_global_arguments=False):
+        del context, use_global_arguments
+        node = _FakeClientNode(name)
+        created_nodes.append(node)
+        return node
+
+    def _make_executor(context=None):
+        ex = _FakeExecutor(context=context)
+        created_executors.append(ex)
+        return ex
+
+    fake_comm = types.ModuleType("communication")
+    fake_comm_srv = types.ModuleType("communication.srv")
+
+    class _FakeRobotReset:
+        class Request:
+            def __init__(self):
+                self.reset_step = 0
+                self.release = False
+                self.header = types.SimpleNamespace(frame_id="")
+                self.owner_id = ""
+                self.lease_timeout_ms = 0
+                self.force = False
+
+    fake_comm_srv.RobotReset = _FakeRobotReset
+    fake_comm.srv = fake_comm_srv
+
+    fake_rclpy = types.ModuleType("rclpy")
+    fake_rclpy.create_node = _create_node
+    fake_rclpy_exec = types.ModuleType("rclpy.executors")
+    fake_rclpy_exec.SingleThreadedExecutor = _make_executor
+    fake_rclpy_qos = types.ModuleType("rclpy.qos")
+    fake_rclpy_qos.DurabilityPolicy = types.SimpleNamespace(TRANSIENT_LOCAL=1)
+    fake_rclpy_qos.QoSProfile = lambda **kw: kw
+    fake_rclpy_sig = types.ModuleType("rclpy.signals")
+    fake_rclpy_sig.SignalHandlerOptions = types.SimpleNamespace(NO=0)
+    fake_std = types.ModuleType("std_msgs")
+    fake_std_msg = types.ModuleType("std_msgs.msg")
+    fake_std_msg.String = lambda data="": types.SimpleNamespace(data=data)
+    fake_std.msg = fake_std_msg
+
+    fake_ros_messages = types.ModuleType("bxi_example_py_elf3.elf3.ros_messages")
+    fake_ros_messages.robot_reset_request = (
+        lambda step, release, *, owner_id="", lease_timeout_ms=0: {
+            "step": step,
+            "release": release,
+            "owner_id": owner_id,
+            "lease_timeout_ms": lease_timeout_ms,
+        }
+    )
+
+    for mod_name, mod_obj in (
+        ("communication", fake_comm),
+        ("communication.srv", fake_comm_srv),
+        ("rclpy", fake_rclpy),
+        ("rclpy.executors", fake_rclpy_exec),
+        ("rclpy.qos", fake_rclpy_qos),
+        ("rclpy.signals", fake_rclpy_sig),
+        ("std_msgs", fake_std),
+        ("std_msgs.msg", fake_std_msg),
+        ("bxi_example_py_elf3.elf3.ros_messages", fake_ros_messages),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
+
+    monkeypatch.delitem(sys.modules, "bxi_example_py_elf3.elf3.worker", raising=False)
+    worker_mod = importlib.import_module("bxi_example_py_elf3.elf3.worker")
+    return worker_mod, created_nodes, created_executors, removed_futures
+
+
+class _FakeParentNode:
+    def __init__(self, topic_prefix: str = "hardware/", owner_id: str = "host:demo:1:wid"):
+        self.topic_prefix = topic_prefix
+        self.owner_id = owner_id
+        self._startup_cancel_event = Event()
+        self.context = type("_Ctx", (), {"ok": lambda _self: True})()
+        self.logs: list[str] = []
+
+    def get_name(self) -> str:
+        return "bxi_example_py_elf3_demo"
+
+    def get_logger(self):
+        logs = self.logs
+        return type(
+            "_Log",
+            (),
+            {
+                "info": lambda _self, msg: logs.append(f"INFO:{msg}"),
+                "error": lambda _self, msg: logs.append(f"ERROR:{msg}"),
+            },
+        )()
+
+
+def test_reset_hardware_reuses_single_client_across_steps_and_closes(monkeypatch):
+    worker_mod, created_nodes, created_executors, _ = _load_worker_module_with_stubs(
+        monkeypatch,
+        behaviors=[
+            {"ok": True, "active_owner": "host:demo:1:wid"},
+            {"ok": True, "active_owner": "host:demo:1:wid"},
+            {"ok": True, "active_owner": ""},
+        ],
+    )
+    parent = _FakeParentNode()
+    worker_mod.prepare_reset_client(parent)
+    assert len(created_nodes) == 1
+    assert len(created_executors) == 1
+
+    r1 = worker_mod.reset_hardware(parent, 1, timeout=5.0)
+    r2 = worker_mod.reset_hardware(parent, 2, timeout=2.0)
+    released = worker_mod.release_hardware(parent)
+
+    assert r1.success is True
+    assert r2.success is True
+    assert released is True
+    # All three RPCs (step=1, step=2, step=0) reuse the single pre-created node/executor.
+    assert len(created_nodes) == 1
+    assert len(created_executors) == 1
+    assert created_nodes[0].destroyed is False
+    assert [req["step"] for req in created_nodes[0].clients[0].requests] == [1, 2, 0]
+
+    worker_mod.close_reset_client(parent)
+    assert created_nodes[0].destroyed is True
+    assert created_executors[0].shutdown_called is True
+
+
+def test_reset_hardware_timeout_clears_pending_request_and_rebuilds_on_error(monkeypatch):
+    worker_mod, created_nodes, created_executors, removed_futures = _load_worker_module_with_stubs(
+        monkeypatch,
+        behaviors=[
+            "timeout",
+            RuntimeError("rmw transport error"),
+            {"ok": True, "active_owner": ""},
+        ],
+    )
+    parent = _FakeParentNode()
+
+    # 1) Timeout clears pending request slot and keeps reusable client alive.
+    res_timeout = worker_mod.reset_hardware(parent, 1, timeout=1.0)
+    assert res_timeout.success is False
+    assert res_timeout.timed_out is True
+    assert res_timeout.outcome_unknown is True
+    assert len(removed_futures) == 1
+    assert len(created_nodes) == 1
+    assert created_nodes[0].destroyed is False
+
+    # 2) Transport error discards broken client so subsequent step=0 rebuilds cleanly.
+    res_err = worker_mod.reset_hardware(parent, 2, timeout=1.0)
+    assert res_err.success is False
+    assert res_err.error_code == -1
+    assert created_nodes[0].destroyed is True
+    assert created_executors[0].shutdown_called is True
+
+    # 3) Next release_hardware creates a fresh client and succeeds.
+    assert worker_mod.release_hardware(parent) is True
+    assert len(created_nodes) == 2
+    assert created_nodes[1].destroyed is False
+
+    worker_mod.close_reset_client(parent)
+    assert created_nodes[1].destroyed is True
+    assert created_executors[1].shutdown_called is True

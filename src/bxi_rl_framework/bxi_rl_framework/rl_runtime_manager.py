@@ -409,6 +409,90 @@ class SubprocessManagedWorker:
                 pass
 
 
+def _resolve_direct_launch_argv(
+    prefix: Path,
+    package_name: str,
+    launch_file: str,
+) -> list[str] | None:
+    """Resolve known single-node ELF3 hardware launches directly, bypassing ros2 launch."""
+    if package_name != DEFAULT_PACKAGE_NAME:
+        return None
+    share_dir = prefix / "share" / package_name
+    lib_dir = prefix / "lib" / package_name
+
+    if launch_file == "example_demo_hw.launch.py":
+        exe = lib_dir / "bxi_example_py_elf3_demo"
+        sm_cfg = share_dir / "config" / "elf3_state_machine.yaml"
+        if not (exe.is_file() and os.access(exe, os.X_OK) and sm_cfg.is_file()):
+            return None
+        return [
+            str(exe),
+            "--ros-args",
+            "-r",
+            "__node:=bxi_example_py_elf3_demo",
+            "-p",
+            "/topic_prefix:=hardware/",
+            "-p",
+            f"/state_machine_config:={sm_cfg}",
+            "-p",
+            "/imu_runtime_timeout_sec:=1.0",
+        ]
+
+    if launch_file == "example_factory_hw.launch.py":
+        exe = lib_dir / "bxi_example_py_elf3_demo"
+        sm_cfg = share_dir / "config" / "elf3_factory_state_machine.yaml"
+        tests_cfg = share_dir / "config" / "suspended_tests.yaml"
+        factory_mods = share_dir / "factory_mods"
+        if not (
+            exe.is_file()
+            and os.access(exe, os.X_OK)
+            and sm_cfg.is_file()
+            and tests_cfg.is_file()
+            and factory_mods.is_dir()
+        ):
+            return None
+        return [
+            str(exe),
+            "--ros-args",
+            "-r",
+            "__node:=bxi_example_py_elf3_demo",
+            "--params-file",
+            str(tests_cfg),
+            "-p",
+            "/topic_prefix:=hardware/",
+            "-p",
+            f"/state_machine_config:={sm_cfg}",
+            "-p",
+            f"/extra_mod_paths:={factory_mods}",
+            "-p",
+            "/imu_runtime_timeout_sec:=1.0",
+        ]
+
+    if launch_file == "example_walk_hw.launch.py":
+        exe = lib_dir / "bxi_example_py_elf3_mjlab"
+        onnx_file = (
+            share_dir
+            / "mods"
+            / "com.bxi.basic_actions"
+            / "assets"
+            / "model_normal.onnx"
+        )
+        if not (exe.is_file() and os.access(exe, os.X_OK) and onnx_file.is_file()):
+            return None
+        return [
+            str(exe),
+            "--ros-args",
+            "-r",
+            "__node:=bxi_example_py_elf3_mjlab",
+            "-p",
+            "/topic_prefix:=hardware/",
+            "-p",
+            f"/onnx_file:={onnx_file}",
+        ]
+
+    return None
+
+
 def build_worker_launch_spec(
     selection: RlSelection,
     *,
@@ -417,7 +501,7 @@ def build_worker_launch_spec(
     log_root: str | None = None,
     reuse_log_path: Path | None = None,
 ) -> tuple[list[str], dict[str, str], Path | None]:
-    """Build argv + env for launching the selected RL launch file cleanly."""
+    """Build argv + env for launching the selected RL worker directly when supported."""
     env = dict(os.environ if base_env is None else base_env)
     log_path, ros_dir = prepare_worker_log_paths(
         log_root=log_root,
@@ -433,13 +517,15 @@ def build_worker_launch_spec(
         "{date_time_with_ms} [{severity}] [{name}] {message}",
     )
     env.setdefault("RCUTILS_COLORIZED_OUTPUT", "0")
+    env.setdefault("PYTHONUNBUFFERED", "1")
+
+    resolved_opt = (
+        (opt_root or env.get("BXI_OPT_ROOT", "").strip()).rstrip("/")
+        or DEFAULT_OPT_ROOT
+    )
 
     # Workspace branch needs its own overlay sourced without clobbering DDS env.
     if selection.source != PRODUCTION_SOURCE and selection.setup_path is not None:
-        resolved_opt = (
-            (opt_root or os.environ.get("BXI_OPT_ROOT", "").strip()).rstrip("/")
-            or DEFAULT_OPT_ROOT
-        )
         bxi_pkg_setup = f"{resolved_opt}/bxi_ros2_pkg/setup.bash"
         # Preserve DDS variables exactly as inherited (including unset ROS_DOMAIN_ID).
         saved = {k: env[k] for k in _DDS_ENV_KEYS if k in env}
@@ -449,6 +535,18 @@ def build_worker_launch_spec(
                 restore_lines.append(f"export {k}={shlex.quote(saved[k])}")
             else:
                 restore_lines.append(f"unset {k}")
+        direct_argv = _resolve_direct_launch_argv(
+            selection.setup_path.parent,
+            selection.package_name,
+            selection.launch_file,
+        )
+        if direct_argv is not None:
+            exec_cmd = "exec " + " ".join(shlex.quote(arg) for arg in direct_argv)
+        else:
+            exec_cmd = (
+                f"exec ros2 launch {shlex.quote(selection.package_name)} "
+                f"{shlex.quote(selection.launch_file)}"
+            )
         # Clear inherited /opt/bxi/bxi_controller_ros2 prefix variables so the temporary
         # workspace overlay resolves packages and Python modules ahead of production.
         setup_cmd = (
@@ -459,11 +557,28 @@ def build_worker_launch_spec(
             f"source {shlex.quote(str(selection.setup_path))} || exit 1; "
             f"{'; '.join(restore_lines)}; "
             f"set -u; "
-            f"exec ros2 launch {shlex.quote(selection.package_name)} {shlex.quote(selection.launch_file)}"
+            f"{exec_cmd}"
         )
         return ["bash", "-c", setup_cmd], env, log_path
 
-    # Production uses the already-sourced environment directly without extra bash hop.
+    # Production uses the already-sourced environment directly without extra bash/launch hop.
+    if selection.setup_path is not None:
+        prod_root = selection.setup_path.parent
+    else:
+        env_prod_root = env.get("BXI_RL_CONTROLLER_ROOT", "").strip()
+        prod_root = (
+            Path(env_prod_root)
+            if env_prod_root
+            else Path(resolved_opt) / "bxi_controller_ros2"
+        )
+    direct_argv = _resolve_direct_launch_argv(
+        prod_root,
+        selection.package_name,
+        selection.launch_file,
+    )
+    if direct_argv is not None:
+        return direct_argv, env, log_path
+
     return ["ros2", "launch", selection.package_name, selection.launch_file], env, log_path
 
 
@@ -548,10 +663,14 @@ class RlLifecycleController:
             self._log_path = log_path
         env["BXI_RL_WORKER_ID"] = self._worker_id
         ws_part = f" workspace={selection.workspace_path}" if selection.workspace_path else ""
+        exec_mode = "ros2_launch" if (
+            argv[:2] == ["ros2", "launch"]
+            or (argv[:2] == ["bash", "-c"] and "exec ros2 launch " in argv[2])
+        ) else "direct"
         self._log_info(
             f"[RL] -------- 启动受管 Worker gen={generation} "
             f"package={selection.package_name} launch={selection.launch_file} "
-            f"source={selection.source}{ws_part} log_path={log_path or 'none'} --------"
+            f"source={selection.source} mode={exec_mode}{ws_part} log_path={log_path or 'none'} --------"
         )
         return SubprocessManagedWorker(argv, env=env, log_path=log_path)
 
@@ -620,11 +739,13 @@ class RlLifecycleController:
         if not isinstance(code, int) or not is_blocking_diagnostic_code(code):
             return
         with self._lock:
-            if self._state != "starting":
+            if self._state not in ("starting", "running"):
                 return
             if self._start_started_ns and published_ns and published_ns < self._start_started_ns:
                 return
             self._fault = dict(fault)
+            if self._state == "running":
+                self._runtime_diagnostic_fault = True
 
     def set_active(self, enable: bool) -> dict[str, Any]:
         if enable:
@@ -702,6 +823,7 @@ class RlLifecycleController:
             self._launch = selection.launch_file
             self._workspace = str(selection.workspace_path) if selection.workspace_path else ""
             self._fault = None
+            self._runtime_diagnostic_fault = False
             self._start_started_ns = time.time_ns()
             self._worker_id = uuid.uuid4().hex
             self._ready_owner = ""
@@ -824,10 +946,30 @@ class RlLifecycleController:
         return {"success": clean, **snap}
 
     def poll_health(self) -> None:
-        """Detect unexpected worker crashes while in running state."""
+        """Detect unexpected worker crashes or runtime blocking diagnostics while running."""
         snap = None
         exited_rc = None
         exited_pid = 0
+        runtime_fault = None
+        with self._lock:
+            if self._state == "running" and getattr(self, "_runtime_diagnostic_fault", False):
+                self._runtime_diagnostic_fault = False
+                runtime_fault = dict(self._fault) if self._fault is not None else {}
+        if runtime_fault is not None:
+            fault_code = runtime_fault.get("code")
+            self._log_error(
+                f"[RL] 运行期收到硬件致命阻断诊断，主动停止控制器并释锁 diag_code={fault_code}"
+            )
+            self._stop(reason="runtime_diagnostic_fault")
+            with self._lock:
+                self._fault = runtime_fault
+                self._state = "fault"
+                self._code = "robot.runtime.diagnostic"
+                self._message = "运行期硬件诊断阻断，已安全停机"
+                snap = self._build_status_locked()
+            self._emit_status(snap)
+            return
+
         with self._lock:
             if self._state in ("running", "fault") and self._worker is not None:
                 rc = self._worker.poll()

@@ -35,6 +35,7 @@ private:
         std::string logical_name;
         std::string reason;
         bool halted{ false };
+        bool seen_absent{ false };
     };
 
     void declare_defaults();

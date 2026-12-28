@@ -50,6 +50,7 @@ def test_prepare_and_build_reuse_exported_bxi_log_file(tmp_path: Path, monkeypat
     monkeypatch.setenv("BXI_LOG_FILE", str(shared_log))
     monkeypatch.setenv("ROS_LOG_DIR", str(ros_dir))
     monkeypatch.setenv("BXI_LOG_ROOT", str(log_root))
+    monkeypatch.setenv("BXI_OPT_ROOT", str(tmp_path / "empty_opt"))
 
     resolved_log, resolved_ros = prepare_worker_log_paths()
     assert resolved_log == shared_log
@@ -57,12 +58,135 @@ def test_prepare_and_build_reuse_exported_bxi_log_file(tmp_path: Path, monkeypat
 
     argv, env, spec_log = build_worker_launch_spec(_default_selection())
     assert argv == ["ros2", "launch", "bxi_example_py_elf3", "example_demo_hw.launch.py"]
+    assert env["PYTHONUNBUFFERED"] == "1"
     assert spec_log == shared_log
     assert env["BXI_LOG_FILE"] == str(shared_log)
     assert env["ROS_LOG_DIR"] == str(ros_dir)
     # Must not create any extra *_elf.log or second rl-manager_*.log file.
     assert sorted(p.name for p in control_dir.iterdir()) == ["rl-manager_09-15-00.log"]
     assert "manager started" in shared_log.read_text(encoding="utf-8")
+
+
+def _make_fake_install_tree(root: Path) -> None:
+    lib_dir = root / "lib" / "bxi_example_py_elf3"
+    cfg_dir = root / "share" / "bxi_example_py_elf3" / "config"
+    mods_dir = root / "share" / "bxi_example_py_elf3" / "mods" / "com.bxi.basic_actions" / "assets"
+    factory_mods_dir = root / "share" / "bxi_example_py_elf3" / "factory_mods"
+    for d in (lib_dir, cfg_dir, mods_dir, factory_mods_dir):
+        d.mkdir(parents=True, exist_ok=True)
+    (root / "setup.bash").write_text("# setup\n", encoding="utf-8")
+    for exe_name in ("bxi_example_py_elf3_demo", "bxi_example_py_elf3_mjlab"):
+        exe = lib_dir / exe_name
+        exe.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+        exe.chmod(0o755)
+    for cfg_name in (
+        "elf3_state_machine.yaml",
+        "elf3_factory_state_machine.yaml",
+        "suspended_tests.yaml",
+    ):
+        (cfg_dir / cfg_name).write_text("{}\n", encoding="utf-8")
+    (mods_dir / "model_normal.onnx").write_bytes(b"fake-onnx")
+
+
+def test_build_worker_launch_spec_direct_exec_for_standard_hw_launches(tmp_path: Path):
+    prod_root = tmp_path / "opt" / "bxi_controller_ros2"
+    _make_fake_install_tree(prod_root)
+    setup_path = prod_root / "setup.bash"
+    share_dir = prod_root / "share" / "bxi_example_py_elf3"
+
+    # 1) example_demo_hw.launch.py
+    demo_sel = RlSelection(
+        source=PRODUCTION_SOURCE,
+        launch_file="example_demo_hw.launch.py",
+        setup_path=setup_path,
+    )
+    argv, env, _ = build_worker_launch_spec(demo_sel, base_env={}, log_root=str(tmp_path / "logs"))
+    assert argv == [
+        str(prod_root / "lib" / "bxi_example_py_elf3" / "bxi_example_py_elf3_demo"),
+        "--ros-args",
+        "-r",
+        "__node:=bxi_example_py_elf3_demo",
+        "-p",
+        "/topic_prefix:=hardware/",
+        "-p",
+        f"/state_machine_config:={share_dir / 'config' / 'elf3_state_machine.yaml'}",
+        "-p",
+        "/imu_runtime_timeout_sec:=1.0",
+    ]
+    assert env["PYTHONUNBUFFERED"] == "1"
+
+    # 2) example_factory_hw.launch.py
+    factory_sel = RlSelection(
+        source=PRODUCTION_SOURCE,
+        launch_file="example_factory_hw.launch.py",
+        setup_path=setup_path,
+    )
+    argv_f, _, _ = build_worker_launch_spec(factory_sel, base_env={}, log_root=str(tmp_path / "logs"))
+    assert argv_f == [
+        str(prod_root / "lib" / "bxi_example_py_elf3" / "bxi_example_py_elf3_demo"),
+        "--ros-args",
+        "-r",
+        "__node:=bxi_example_py_elf3_demo",
+        "--params-file",
+        str(share_dir / "config" / "suspended_tests.yaml"),
+        "-p",
+        "/topic_prefix:=hardware/",
+        "-p",
+        f"/state_machine_config:={share_dir / 'config' / 'elf3_factory_state_machine.yaml'}",
+        "-p",
+        f"/extra_mod_paths:={share_dir / 'factory_mods'}",
+        "-p",
+        "/imu_runtime_timeout_sec:=1.0",
+    ]
+
+    # 3) example_walk_hw.launch.py
+    walk_sel = RlSelection(
+        source=PRODUCTION_SOURCE,
+        launch_file="example_walk_hw.launch.py",
+        setup_path=setup_path,
+    )
+    argv_w, _, _ = build_worker_launch_spec(walk_sel, base_env={}, log_root=str(tmp_path / "logs"))
+    assert argv_w == [
+        str(prod_root / "lib" / "bxi_example_py_elf3" / "bxi_example_py_elf3_mjlab"),
+        "--ros-args",
+        "-r",
+        "__node:=bxi_example_py_elf3_mjlab",
+        "-p",
+        "/topic_prefix:=hardware/",
+        "-p",
+        f"/onnx_file:={share_dir / 'mods' / 'com.bxi.basic_actions' / 'assets' / 'model_normal.onnx'}",
+    ]
+
+    # 4) Custom launch falls back cleanly to ros2 launch
+    custom_sel = RlSelection(
+        source=PRODUCTION_SOURCE,
+        launch_file="custom_robot.launch.py",
+        setup_path=setup_path,
+    )
+    argv_c, _, _ = build_worker_launch_spec(custom_sel, base_env={}, log_root=str(tmp_path / "logs"))
+    assert argv_c == ["ros2", "launch", "bxi_example_py_elf3", "custom_robot.launch.py"]
+
+
+def test_build_worker_launch_spec_direct_exec_for_workspace_once(tmp_path: Path):
+    ws_install = tmp_path / "ws" / "install"
+    _make_fake_install_tree(ws_install)
+    sel = RlSelection(
+        source=rlm.WORKSPACE_ONCE_SOURCE,
+        launch_file="example_demo_hw.launch.py",
+        setup_path=ws_install / "setup.bash",
+        workspace_path=ws_install,
+    )
+    argv, env, _ = build_worker_launch_spec(
+        sel,
+        base_env={"ROS_LOCALHOST_ONLY": "0"},
+        log_root=str(tmp_path / "logs"),
+    )
+    assert argv[:2] == ["bash", "-c"]
+    assert "unset AMENT_PREFIX_PATH" in argv[2]
+    assert "exec ros2 launch" not in argv[2]
+    assert "bxi_example_py_elf3_demo" in argv[2]
+    assert "__node:=bxi_example_py_elf3_demo" in argv[2]
+    assert env["PYTHONUNBUFFERED"] == "1"
 
 
 def test_prepare_without_bxi_log_file_uses_unified_rl_log_name_and_reuses_path(
@@ -290,3 +414,52 @@ def test_start_scripts_fallback_filenames_and_bxi_log_file_export(
     assert re.search(expected_pattern, text), f"{script_rel} missing unified fallback filename"
     assert 'export BXI_LOG_FILE="$LOG_FILE"' in text
     assert "_elf.log" not in text
+
+
+def test_runtime_blocking_diagnostic_triggers_safe_stop_and_fault():
+    class _StubWorker:
+        def __init__(self) -> None:
+            self.pid = 42424
+            self.closed = False
+            self.rc = None
+
+        def poll(self):
+            return self.rc
+
+        def close(self) -> None:
+            self.closed = True
+
+    ctrl = RlLifecycleController(
+        selection_loader=_default_selection,
+        ota_active_check=lambda: False,
+        start_timeout_sec=2.0,
+        stop_grace_sec=1.0,
+    )
+    worker = _StubWorker()
+    stopped_reasons: list[str] = []
+
+    def _fake_terminate(w, *, reason: str) -> bool:
+        stopped_reasons.append(reason)
+        w.rc = 0
+        ctrl.on_control_owner("")
+        return True
+
+    ctrl._terminate_worker = _fake_terminate  # type: ignore[method-assign]
+    with ctrl._lock:
+        ctrl._state = "running"
+        ctrl._worker = worker
+        ctrl._worker_id = "w-diag"
+        ctrl._active_owner = "bxi_example_py:w-diag"
+        ctrl._ready_owner = "bxi_example_py:w-diag"
+        ctrl._start_started_ns = 100
+
+    # 阻断位 0x2000 且含有效模块位/错误位的诊断码（如 0x2021）在 running 态触发安全停机并进入 fault
+    ctrl.on_diagnostic_event({"code": 0x2021, "name": "MOTOR_FAULT"}, published_ns=200)
+    ctrl.poll_health()
+
+    snap = ctrl.status_snapshot()
+    assert stopped_reasons == ["runtime_diagnostic_fault"]
+    assert snap["state"] == "fault"
+    assert snap["code"] == "robot.runtime.diagnostic"
+    assert snap["fault"] == {"code": 0x2021, "name": "MOTOR_FAULT"}
+    assert worker.closed is True

@@ -996,8 +996,10 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
   const int64_t now = RtMonotonicNowNs();
   if (fast_io_state_) {
     int64_t timestamp = 0;
-    fast_io_state_->snapshot_joints(
-        cur_joint_pos_.data(), cur_joint_vel_.data(), robot_dof_, &timestamp);
+    if (fast_io_state_->snapshot_joints(
+            cur_joint_pos_.data(), cur_joint_vel_.data(), robot_dof_, &timestamp) > 0) {
+      joints_ever_received_ = true;
+    }
     if (fast_io_state_->try_snapshot_imu(&cur_imu_) && cur_imu_.received) {
       imu_ever_received_ = true;
       cur_quat_wxyz_[0] = cur_imu_.quat_xyzw[3];
@@ -1005,12 +1007,22 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
     }
     MotionCommandSample cmd{};
     if (fast_io_state_->snapshot_motion_command(&cmd)) {
-      std::copy_n(cmd.vel_des, 3, cur_raw_cmd_);
+      if (cmd.mono_ns > 0 && motion_cmd_timeout_ns_ > 0 &&
+          (now - cmd.mono_ns) >= motion_cmd_timeout_ns_) {
+        std::fill_n(cur_raw_cmd_, 3, 0.0f);
+      } else {
+        std::copy_n(cmd.vel_des, 3, cur_raw_cmd_);
+      }
     }
   }
   std::fill_n(cur_resolved_cmd_, 3, 0.0f);
-  if (!imu_protection_latched_ && SafetyWatchdog::IsImuTimedOut(
-          imu_required_, imu_ever_received_, cur_imu_.last_rx_mono_ns, now, imu_timeout_ns_)) {
+  const bool imu_timed_out = SafetyWatchdog::IsImuTimedOut(
+      imu_required_, imu_ever_received_, cur_imu_.last_rx_mono_ns, now, imu_timeout_ns_);
+  const bool actuator_timed_out = fast_io_state_ != nullptr &&
+      SafetyWatchdog::IsTimedOut(
+          true, joints_ever_received_, fast_io_state_->last_joint_rx_mono_ns(),
+          now, actuator_timeout_ns_);
+  if (!imu_protection_latched_ && (imu_timed_out || actuator_timed_out)) {
     latch_imu_protection();
   }
 

@@ -226,6 +226,17 @@ class RtControlEngine {
       int32_t zero_torque_state_id,
       bool override_allow_in_zero_torque);
 
+  void configure_safety_timeouts(
+      double motion_cmd_timeout_sec,
+      double actuator_timeout_sec) noexcept {
+    motion_cmd_timeout_ns_ = motion_cmd_timeout_sec > 0.0
+        ? static_cast<int64_t>(motion_cmd_timeout_sec * 1e9)
+        : 0;
+    actuator_timeout_ns_ = actuator_timeout_sec > 0.0
+        ? static_cast<int64_t>(actuator_timeout_sec * 1e9)
+        : 0;
+  }
+
   int32_t register_policy(std::shared_ptr<RtPolicyKernel> policy);
   RtPolicyKernel* get_policy(int32_t policy_id) noexcept;
 
@@ -315,6 +326,8 @@ class RtControlEngine {
   int32_t robot_dof_ = 0;
   bool imu_required_ = false;
   int64_t imu_timeout_ns_ = 1000000000LL;
+  int64_t motion_cmd_timeout_ns_ = 1000000000LL;  // 1.0 s 速度指令超时归零保持站立
+  int64_t actuator_timeout_ns_ = 500000000LL;     // 0.5 s 关节状态断流触发原生安全保护
   float imu_prot_kp_ = 20.0f;
   float imu_prot_kd_ = 2.0f;
   int32_t imu_prot_state_id_ = -1;
@@ -349,6 +362,7 @@ class RtControlEngine {
   std::atomic<bool> sync_requested_{false};
 
   bool imu_ever_received_ = false;
+  bool joints_ever_received_ = false;
   bool imu_protection_latched_ = false;
   RtMotorBuffer imu_protection_frame_;
 
