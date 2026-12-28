@@ -41,6 +41,29 @@ if [ "$(id -u)" -eq 0 ]; then
         APT_PACKAGES+=(ros-humble-librealsense2)
     fi
     bxi_apt_ensure "${APT_PACKAGES[@]}"
+    # 现网机器已装旧版 ros-humble-librealsense2（如 2.58）而新版产物链接更高 SONAME（如 2.59）时，
+    # bxi_apt_ensure 会因包已安装而跳过；扫描包内深度相机产物，仅当 ldd 检测到 librealsense2.so 缺失时按需升级该包。
+    if ! compgen -G "${ROOT}/lib/librealsense2.so*" >/dev/null 2>&1 \
+        && command -v ldd >/dev/null 2>&1; then
+        _rs_missing=0
+        for _rs_bin in "${ROOT}/lib/bxi_depth_camera"/* "${ROOT}/lib"/libbxi_depth_camera*.so*; do
+            [ -f "${_rs_bin}" ] && [ ! -L "${_rs_bin}" ] || continue
+            _rs_ldd="$(LD_LIBRARY_PATH="${ROOT}/lib:/opt/ros/humble/lib:${LD_LIBRARY_PATH:-}" LC_ALL=C ldd "${_rs_bin}" 2>&1 || true)"
+            if grep -qE 'librealsense2\.so[^ ]* => not found' <<<"${_rs_ldd}"; then
+                _rs_missing=1
+                break
+            fi
+        done
+        if [ "${_rs_missing}" -eq 1 ]; then
+            echo "[Sys] 检测到本机 ros-humble-librealsense2 ABI 过旧，按需升级至最新候选版本"
+            if command -v bxi_apt_install_list >/dev/null 2>&1; then
+                bxi_apt_install_list ros-humble-librealsense2
+            else
+                DEBIAN_FRONTEND=noninteractive apt-get -o "DPkg::Lock::Timeout=${BXI_APT_LOCK_TIMEOUT_SEC:-600}" -o "Acquire::Retries=3" -o "Acquire::Languages=none" update || true
+                DEBIAN_FRONTEND=noninteractive apt-get -o "DPkg::Lock::Timeout=${BXI_APT_LOCK_TIMEOUT_SEC:-600}" -o "Acquire::Retries=3" -o "Acquire::Languages=none" install -y --no-install-recommends ros-humble-librealsense2
+            fi
+        fi
+    fi
 
     VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
     if [ -d /etc/udev/rules.d ]; then

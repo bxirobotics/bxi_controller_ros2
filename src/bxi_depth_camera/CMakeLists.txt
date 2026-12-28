@@ -236,6 +236,7 @@ install(
   DIRECTORY "${BXI_ORBBEC_ROOT}/lib/"
   DESTINATION lib
   USE_SOURCE_PERMISSIONS
+  PATTERN "enhanced_depth_filter" EXCLUDE
 )
 if(NOT BXI_USING_SYSTEM_REALSENSE)
   install(
