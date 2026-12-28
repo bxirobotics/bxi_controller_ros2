@@ -58,6 +58,13 @@ events:
     value: 8
 
 speed_profiles:
+  # RB+X 行走单独限速，鼓掌、挥手仍使用 normal。
+  normal_walk:
+    vx_scale: 1.0
+    vx_min: -0.5
+    vx_max: 1.0
+    vy_scale: 0.5
+    yaw_scale: 1.5
   normal:
     vx_scale: 1.0
     vx_min: -1.0
@@ -84,7 +91,7 @@ states:
       priority: 1000
       group: Base
       icon: directions_walk
-    speed_profile: normal
+    speed_profile: normal_walk
   zero_torque:
     manifest:
       label: 零力矩
