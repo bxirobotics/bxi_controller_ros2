@@ -20,7 +20,10 @@ env:
 
 jobs:
   sanitize-and-pr:
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, linux, x64, local-ota]
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout Dev Code
@@ -56,8 +59,8 @@ jobs:
             | grep -iE '^(x-oauth-scopes|x-accepted-oauth-scopes):' \
             || echo "OAuth scopes are not exposed; this is likely a fine-grained token."
 
-      - name: Install Sanitizer Dependencies
-        run: python3 -m pip install --user PyYAML
+      - name: Verify Sanitizer Dependencies
+        run: python3 -c "import yaml; print('PyYAML ready:', yaml.__file__)"
 
       - name: Generate Public Release Tree
         run: |
@@ -68,6 +71,8 @@ jobs:
       - name: Verify Public Workflow Layout
         run: |
           test -f "${PUBLIC_DIR}/.github/workflows/auto_release.yml"
+          test ! -f "${PUBLIC_DIR}/.github/workflows/arm64-build.yml"
+          test -f "${PUBLIC_DIR}/.github/scripts/verify-download.sh"
           test -x "${PUBLIC_DIR}/script/usr_pro.sh"
           test -x "${PUBLIC_DIR}/script/test_pro.sh"
           test ! -f "${PUBLIC_DIR}/.github/workflows/sync_public_main.yml"
@@ -106,20 +111,22 @@ jobs:
             echo "has_changes=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
+          MSG_FILE="${RUNNER_TEMP}/public-release-commit-message.txt"
           {
             printf 'Sync public release from %s\n\n' "${SOURCE_SHA}"
             jq -r '.commits[]?.author | "Co-authored-by: \(.name) <\(.email)>"' "${GITHUB_EVENT_PATH}" | sort -u
-          } > /tmp/public-release-commit-message.txt
-          git commit --file /tmp/public-release-commit-message.txt
+          } > "${MSG_FILE}"
+          git commit --file "${MSG_FILE}"
+          rm -f "${MSG_FILE}"
           echo "has_changes=true" >> "${GITHUB_OUTPUT}"
 
       - name: Diagnose Git Push Authorization
         if: steps.commit_public_branch.outputs.has_changes == 'true'
         run: |
           cd "${MAIN_DIR}"
-          echo "Git remote:" 
+          echo "Git remote:"
           git remote get-url origin
-          echo "Prepared ref:" 
+          echo "Prepared ref:"
           git show --format='%H %s' --stat --oneline HEAD
           echo "Running non-mutating push authorization check:"
           if ! git push --dry-run --force-with-lease origin HEAD:"${PUBLIC_BRANCH}"; then
