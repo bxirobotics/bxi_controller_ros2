@@ -271,7 +271,7 @@ jobs:
           done
 
           export SPECS_JSON="[
-            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_x86_64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"x86_64\",\"allowPostinstall\":true,\"obsoletes\":[\"bxi_rl_controller_ros2_example\"]},
-            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_arm64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"arm64\",\"allowPostinstall\":true,\"obsoletes\":[\"bxi_rl_controller_ros2_example\"]}
+            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_x86_64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"targetModel\":\"elf3\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"x86_64\",\"allowPostinstall\":true,\"obsoletes\":[\"bxi_rl_controller_ros2_example\"]},
+            {\"file\":\"bxi_controller_ros2_${TAG_NAME}_arm64.tar.gz\",\"pkg\":\"bxi_controller_ros2\",\"targetModel\":\"elf3\",\"role\":\"control\",\"platform\":\"all\",\"arch\":\"arm64\",\"allowPostinstall\":true,\"obsoletes\":[\"bxi_rl_controller_ros2_example\"]}
           ]"
           /usr/local/bin/bxi-local-ota-ingest.sh "${RUN_STAGE}"
