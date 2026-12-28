@@ -37,9 +37,10 @@ jobs:
           echo "Resolved tag_name=${VERSION}"
           echo "tag_name=${VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Parallel Build x86_64 & arm64 (+ Native RKNN), Sign & Zero-Copy Ingest
+      - name: Parallel Native x86_64 & 0% QEMU ARM64 Cross Build (+ Native RKNN), Sign & Zero-Copy Ingest
         env:
           TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          GIT_REF_NAME: ${{ github.ref_name }}
           BXI_OTA_RELEASE_PRIVATE_KEY: ${{ secrets.BXI_OTA_RELEASE_PRIVATE_KEY }}
           BXI_OTA_RELEASE_KEY_ID: ${{ secrets.BXI_OTA_RELEASE_KEY_ID }}
           BXI_OTA_TRUST_ROOTS_JSON: ${{ vars.BXI_OTA_TRUST_ROOTS_JSON }}
@@ -50,45 +51,57 @@ jobs:
           rm -rf "${RUN_STAGE}"
           mkdir -p "${RUN_STAGE}/install_x86_64" "${RUN_STAGE}/install_arm64"
           chmod a+rwx "${RUN_STAGE}" "${RUN_STAGE}/install_x86_64" "${RUN_STAGE}/install_arm64"
-          trap 'rm -f "${GITHUB_WORKSPACE}/.ci_build.sh" "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh"; rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
+          trap 'rm -f "${GITHUB_WORKSPACE}/.ci_build.sh"; rm -rf "${RUN_STAGE}" 2>/dev/null || true' EXIT
 
           cat > "${GITHUB_WORKSPACE}/.ci_build.sh" <<'EOF'
           #!/usr/bin/env bash
           set -euo pipefail
-          cd /workspace
-          git config --global --add safe.directory /workspace
+          cd /src_mirror
+          git config --global --add safe.directory '*'
+          echo "=== 0% QEMU Native Host Build (host=$(uname -m), target=${TARGET_ARCH}) ==="
 
-          # 1. 缺依赖时自动补装（命中预烘焙镜像 v2 则零耗时）
-          if ! dpkg -s pybind11-dev ros-humble-librealsense2 >/dev/null 2>&1; then
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-              ccache pybind11-dev ros-humble-librealsense2 python3-pip
+          # 1. 准备目标架构 bxi_ros2_pkg（dev-dual-architecture 优先复用最新双架构缓存）
+          mkdir -p /opt/bxi /bxi_cache/repos
+          DUAL_CACHE="/bxi_cache/repos/bxi_ros2_pkg_dual_${TARGET_ARCH}"
+          if [ "${GIT_REF_NAME:-}" = "dev-dual-architecture" ] && [ -f "${DUAL_CACHE}/setup.bash" ]; then
+            rm -rf /opt/bxi/bxi_ros2_pkg
+            cp -a "${DUAL_CACHE}" /opt/bxi/bxi_ros2_pkg
+          else
+            REPO_CACHE="/bxi_cache/repos/bxi_ros2_pkg_${TARGET_ARCH}"
+            (
+              flock -x 8
+              if [ -d "${REPO_CACHE}/.git" ]; then
+                git config --global --add safe.directory "${REPO_CACHE}"
+                git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD \
+                  || echo "WARN: bxi_ros2_pkg fetch failed; reusing cached local copy"
+              fi
+              if [ ! -d "${REPO_CACHE}/.git" ]; then
+                git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
+              fi
+              rm -rf /opt/bxi/bxi_ros2_pkg
+              cp -a "${REPO_CACHE}" /opt/bxi/bxi_ros2_pkg
+            ) 8>"${REPO_CACHE}.lock"
           fi
 
-          # 2. 复用 /bxi_cache/repos 中的 bxi_ros2_pkg（加 flock 保护）
-          REPO_CACHE="/bxi_cache/repos/bxi_ros2_pkg_${TARGET_ARCH}"
-          mkdir -p /opt/bxi /bxi_cache/repos
-          (
-            flock -x 8
-            if [ -d "${REPO_CACHE}/.git" ]; then
-              git config --global --add safe.directory "${REPO_CACHE}"
-              git -C "${REPO_CACHE}" fetch --depth 1 origin "${BXI_ROS2_REF:-HEAD}" && git -C "${REPO_CACHE}" reset --hard FETCH_HEAD \
-                || echo "WARN: bxi_ros2_pkg fetch failed; reusing cached local copy"
-            fi
-            if [ ! -d "${REPO_CACHE}/.git" ]; then
-              git clone --depth 1 ${BXI_ROS2_REF:+--branch "$BXI_ROS2_REF"} https://github.com/bxirobotics/bxi_ros2_pkg.git "${REPO_CACHE}"
-            fi
-            rm -rf /opt/bxi/bxi_ros2_pkg
-            cp -a "${REPO_CACHE}" /opt/bxi/bxi_ros2_pkg
-          ) 8>"${REPO_CACHE}.lock"
-
-          # 3. colcon Release 构建（启用持久化 colcon_build + ccache）
+          # 2. colcon Release 构建（全原生 x86_64 + Ninja + 持久化 colcon_build + ccache）
           set +u
           source /opt/ros/humble/setup.bash
-          source /opt/bxi/bxi_ros2_pkg/setup.bash
+          if [ "${TARGET_ARCH}" != "arm64" ]; then
+            source /opt/bxi/bxi_ros2_pkg/setup.bash
+          fi
           set -u
-          export CCACHE_DIR="/bxi_cache/ccache/${TARGET_ARCH}"
-          PERSIST_BUILD="/bxi_cache/colcon_build/bxi_controller_ros2_${TARGET_ARCH}"
+
+          CMAKE_EXTRA=(-G Ninja)
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            export CCACHE_DIR="/bxi_cache/ccache/cross_arm64"
+            PERSIST_BUILD="/bxi_cache/colcon_build/bxi_controller_ros2_cross_arm64"
+            export BXI_CROSS_PREFIX_PATH="${PACKAGE_TARGET_PATH}:/opt/bxi/bxi_ros2_pkg"
+            export BXI_CROSS_RPATH_LINK="-Wl,-rpath-link,${PACKAGE_TARGET_PATH}/lib -Wl,-rpath-link,/opt/bxi/bxi_ros2_pkg/lib"
+            CMAKE_EXTRA+=("-DCMAKE_TOOLCHAIN_FILE=/opt/bxi-arm64-toolchain.cmake")
+          else
+            export CCACHE_DIR="/bxi_cache/ccache/x86_64"
+            PERSIST_BUILD="/bxi_cache/colcon_build/bxi_controller_ros2_ninja_x86_64"
+          fi
           mkdir -p "${CCACHE_DIR}" "${PACKAGE_TARGET_PATH}" "$(dirname "${PERSIST_BUILD}")"
           BUILD_JOBS=$(nproc)
           [ "$BUILD_JOBS" -gt 16 ] && BUILD_JOBS=16
@@ -98,8 +111,10 @@ jobs:
           rm -rf /tmp/colcon_log
           run_colcon_build() {
             colcon --log-base /tmp/colcon_log build \
+              --base-paths /src_mirror/src \
               --build-base "${PERSIST_BUILD}" \
               --parallel-workers 4 --merge-install --install-base "${PACKAGE_TARGET_PATH}" --cmake-args \
+                "${CMAKE_EXTRA[@]}" \
                 -DCMAKE_BUILD_TYPE=Release \
                 -DCMAKE_EXPORT_COMPILE_COMMANDS=On \
                 -DCMAKE_C_COMPILER_LAUNCHER=ccache \
@@ -116,7 +131,7 @@ jobs:
           ) 9>"${PERSIST_BUILD}.lock"
           ccache --show-stats
 
-          # 4. 部署脚本归档与动态库完整度校验（在目标架构容器内执行 ldd）
+          # 3. 部署脚本归档与动态库/架构完整性校验
           for script in deploy_environment.sh scripts/{postinstall,healthcheck}.sh script/*_start.sh; do
             bash -n "$script"
           done
@@ -127,149 +142,115 @@ jobs:
           install -m 0755 scripts/postinstall.sh "${PACKAGE_TARGET_PATH}/scripts/postinstall.sh"
           install -m 0755 scripts/healthcheck.sh "${PACKAGE_TARGET_PATH}/scripts/healthcheck.sh"
           "${PACKAGE_TARGET_PATH}/deploy_environment.sh" --help >/dev/null
-          (
-            set +u
-            source /opt/ros/humble/setup.bash
-            source /opt/bxi/bxi_ros2_pkg/setup.bash
-            source "${PACKAGE_TARGET_PATH}/setup.bash"
-            set -u
+
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            test -f "${PACKAGE_TARGET_PATH}/local/lib/python3.10/dist-packages/bxi_rt_native.cpython-310-aarch64-linux-gnu.so"
+            LC_ALL=C aarch64-linux-gnu-readelf -h "${PACKAGE_TARGET_PATH}/local/lib/python3.10/dist-packages/bxi_rt_native.cpython-310-aarch64-linux-gnu.so" | grep -q "Machine:.*AArch64"
             for bin in \
               "${PACKAGE_TARGET_PATH}/lib/bxi_depth_camera/cameras" \
               "${PACKAGE_TARGET_PATH}/lib/libbxi_depth_camera_core.so" \
               "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
               "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
               [ -e "$bin" ] || continue
-              ! LC_ALL=C ldd "$bin" 2>&1 | grep -q 'not found'
+              LC_ALL=C aarch64-linux-gnu-readelf -h "$bin" | grep -q "Machine:.*AArch64"
+              LD_LIBRARY_PATH="${PACKAGE_TARGET_PATH}/lib:/opt/bxi/bxi_ros2_pkg/lib" bxi-arm64-ldd "$bin" >/dev/null
             done
-          )
+          else
+            (
+              set +u
+              source /opt/ros/humble/setup.bash
+              source /opt/bxi/bxi_ros2_pkg/setup.bash
+              source "${PACKAGE_TARGET_PATH}/setup.bash"
+              set -u
+              for bin in \
+                "${PACKAGE_TARGET_PATH}/lib/bxi_depth_camera/cameras" \
+                "${PACKAGE_TARGET_PATH}/lib/libbxi_depth_camera_core.so" \
+                "${PACKAGE_TARGET_PATH}/lib/libbxi_fast_io.so" \
+                "${PACKAGE_TARGET_PATH}/lib/remote_controller/remote_controller"; do
+                [ -e "$bin" ] || continue
+                ! LC_ALL=C ldd "$bin" 2>&1 | grep -q 'not found'
+              done
+            )
+          fi
 
           printf '%s\n' "${TAG_NAME}" > "${PACKAGE_TARGET_PATH}/.version"
           chmod 444 "${PACKAGE_TARGET_PATH}/.version"
 
-          # x86_64 直接打包；arm64 由下方原生 amd64 容器接力完成 RKNN 转换后再打包
-          if [ "${TARGET_ARCH}" != "arm64" ]; then
-            STAGE_DIR="/bxi_cache/runs/${RUN_STAGE_KEY}"
-            mkdir -p "${STAGE_DIR}"
-            ARTIFACT="${PACKAGE_NAME}_${TAG_NAME}_${TARGET_ARCH}.tar.gz"
-            if command -v pigz >/dev/null 2>&1; then
-              tar --exclude='*.build.lock' -I "pigz -p 16" -cf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-            else
-              tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          # 4. arm64 原地执行原生 RKNN 转换与捆绑，随后统一原生 16 核 pigz 打包
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            RKNN_PY="/opt/rknn_venv/bin/python"
+            "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
+            "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" --check
+
+            RKNN_CACHE="/bxi_cache/assets/rknn_v2.3.2"
+            RKNN_DIR="${PACKAGE_TARGET_PATH}/runtime/rknn"
+            mkdir -p "${RKNN_CACHE}" "${RKNN_DIR}"
+            if [ ! -f "${RKNN_CACHE}/librknnrt.so" ]; then
+              curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so -o "${RKNN_CACHE}/librknnrt.so"
             fi
-            (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256")
-            chmod a+rw "${STAGE_DIR}/${ARTIFACT}" "${STAGE_DIR}/${ARTIFACT}.sha256"
+            if [ ! -f "${RKNN_CACHE}/LICENSE" ]; then
+              curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/LICENSE -o "${RKNN_CACHE}/LICENSE"
+            fi
+            if [ ! -f "${RKNN_CACHE}/rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" ]; then
+              "${RKNN_PY}" -m pip download --no-deps --only-binary=:all: \
+                --platform manylinux_2_17_aarch64 --python-version 310 --implementation cp --abi cp310 \
+                -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn \
+                --dest "${RKNN_CACHE}" rknn-toolkit-lite2==2.3.2
+            fi
+            cp -f "${RKNN_CACHE}"/{librknnrt.so,LICENSE,rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl} "${RKNN_DIR}/"
+            (
+              cd "${RKNN_DIR}"
+              echo 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8  librknnrt.so' | sha256sum -c -
+              echo '821e80c95e6838308c133915660b1a6ae78bb8d079b2cbbd46a02dae61192d33  rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl' | sha256sum -c -
+            )
           fi
-          EOF
-          chmod +x "${GITHUB_WORKSPACE}/.ci_build.sh"
-
-          cat > "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          cd /workspace
-          git config --global --add safe.directory /workspace
-
-          # 原生 amd64 容器内高速完成 RK3588 RKNN 转换与运行时捆绑（免 QEMU 模拟 PyTorch）
-          RKNN_PY="/opt/rknn_venv/bin/python"
-          "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods"
-          "${RKNN_PY}" tools/build_rknn_release.py --mods "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" --check
-
-          RKNN_CACHE="/bxi_cache/assets/rknn_v2.3.2"
-          RKNN_DIR="${PACKAGE_TARGET_PATH}/runtime/rknn"
-          mkdir -p "${RKNN_CACHE}" "${RKNN_DIR}"
-          if [ ! -f "${RKNN_CACHE}/librknnrt.so" ]; then
-            curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so -o "${RKNN_CACHE}/librknnrt.so"
-          fi
-          if [ ! -f "${RKNN_CACHE}/LICENSE" ]; then
-            curl --http1.1 -fsSL --retry 3 https://raw.githubusercontent.com/airockchip/rknn-toolkit2/v2.3.2/LICENSE -o "${RKNN_CACHE}/LICENSE"
-          fi
-          if [ ! -f "${RKNN_CACHE}/rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl" ]; then
-            "${RKNN_PY}" -m pip download --no-deps --only-binary=:all: \
-              --platform manylinux_2_17_aarch64 --python-version 310 --implementation cp --abi cp310 \
-              -i https://pypi.mirrors.ustc.edu.cn/simple --trusted-host pypi.mirrors.ustc.edu.cn \
-              --dest "${RKNN_CACHE}" rknn-toolkit-lite2==2.3.2
-          fi
-          cp -f "${RKNN_CACHE}"/{librknnrt.so,LICENSE,rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl} "${RKNN_DIR}/"
-          (
-            cd "${RKNN_DIR}"
-            echo 'd31fc19c85b85f6091b2bd0f6af9d962d5264a4e410bfb536402ec92bac738e8  librknnrt.so' | sha256sum -c -
-            echo '821e80c95e6838308c133915660b1a6ae78bb8d079b2cbbd46a02dae61192d33  rknn_toolkit_lite2-2.3.2-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl' | sha256sum -c -
-          )
 
           STAGE_DIR="/bxi_cache/runs/${RUN_STAGE_KEY}"
           mkdir -p "${STAGE_DIR}"
           ARTIFACT="${PACKAGE_NAME}_${TAG_NAME}_${TARGET_ARCH}.tar.gz"
-          if command -v pigz >/dev/null 2>&1; then
-            tar --exclude='*.build.lock' -I "pigz -p 16" -cf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
-          else
-            tar --exclude='*.build.lock' -czf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          tar --exclude='*.build.lock' -I "pigz -p 16" -cf "${STAGE_DIR}/${ARTIFACT}" -C /opt/bxi "${PACKAGE_NAME}"
+          if [ "${TARGET_ARCH}" = "arm64" ]; then
+            MODEL_COUNT="$(find "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" -type f -name '*.onnx' | wc -l)"
+            test "$MODEL_COUNT" -gt 0
+            test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
+            test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
           fi
-          MODEL_COUNT="$(find "${PACKAGE_TARGET_PATH}/share/bxi_example_py_elf3/mods" -type f -name '*.onnx' | wc -l)"
-          test "$MODEL_COUNT" -gt 0
-          test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn$')" -eq "$MODEL_COUNT"
-          test "$(tar -tzf "${STAGE_DIR}/${ARTIFACT}" | grep -c '\.rknn.build.json$')" -eq "$MODEL_COUNT"
           (cd "${STAGE_DIR}" && sha256sum "${ARTIFACT}" > "${ARTIFACT}.sha256")
           chmod a+rw "${STAGE_DIR}/${ARTIFACT}" "${STAGE_DIR}/${ARTIFACT}.sha256"
           EOF
-          chmod +x "${GITHUB_WORKSPACE}/.ci_rknn_pack.sh"
+          chmod +x "${GITHUB_WORKSPACE}/.ci_build.sh"
 
-          run_x86() {
-            docker run --rm \
-              --platform linux/amd64 \
-              -v "${GITHUB_WORKSPACE}:/workspace" \
-              -v "${RUN_STAGE}/install_x86_64:${PACKAGE_TARGET_PATH}" \
-              -v /opt/bxi_runner_cache:/bxi_cache \
-              -e "PACKAGE_NAME=${PACKAGE_NAME}" \
-              -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
-              -e "TAG_NAME=${TAG_NAME}" \
-              -e "TARGET_ARCH=x86_64" \
-              -e "BXI_ROS2_REF=" \
-              -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-              -e "http_proxy=http://172.17.0.1:7890" \
-              -e "https_proxy=http://172.17.0.1:7890" \
-              -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
-              "bxi-ros-humble:amd64" \
-              bash /workspace/.ci_build.sh > "${RUN_STAGE}/build_x86_64.log" 2>&1
-          }
-
-          run_arm64_and_rknn() {
-            {
-              docker run --rm \
-                --platform linux/arm64 \
-                -v "${GITHUB_WORKSPACE}:/workspace" \
-                -v "${RUN_STAGE}/install_arm64:${PACKAGE_TARGET_PATH}" \
-                -v /opt/bxi_runner_cache:/bxi_cache \
-                -e "PACKAGE_NAME=${PACKAGE_NAME}" \
-                -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
-                -e "TAG_NAME=${TAG_NAME}" \
-                -e "TARGET_ARCH=arm64" \
-                -e "BXI_ROS2_REF=arm64" \
-                -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-                -e "http_proxy=http://172.17.0.1:7890" \
-                -e "https_proxy=http://172.17.0.1:7890" \
-                -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
-                "bxi-ros-humble:arm64" \
-                bash /workspace/.ci_build.sh
+          run_arch() {
+            local target_arch="$1" ros2_ref="$2"
+            local src_mirror="/opt/bxi_runner_cache/src_mirror/bxi_controller_ros2_${target_arch}"
+            mkdir -p "${src_mirror}"
+            (
+              flock -x 7
+              rsync -rlpgoD --delete --checksum --exclude='.git' "${GITHUB_WORKSPACE}/" "${src_mirror}/"
               docker run --rm \
                 --platform linux/amd64 \
-                -v "${GITHUB_WORKSPACE}:/workspace" \
-                -v "${RUN_STAGE}/install_arm64:${PACKAGE_TARGET_PATH}" \
+                -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+                -v "${src_mirror}:/src_mirror" \
+                -v "${RUN_STAGE}/install_${target_arch}:${PACKAGE_TARGET_PATH}" \
                 -v /opt/bxi_runner_cache:/bxi_cache \
                 -e "PACKAGE_NAME=${PACKAGE_NAME}" \
                 -e "PACKAGE_TARGET_PATH=${PACKAGE_TARGET_PATH}" \
                 -e "TAG_NAME=${TAG_NAME}" \
-                -e "TARGET_ARCH=arm64" \
+                -e "TARGET_ARCH=${target_arch}" \
+                -e "GIT_REF_NAME=${GIT_REF_NAME}" \
+                -e "BXI_ROS2_REF=${ros2_ref}" \
                 -e "RUN_STAGE_KEY=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
                 -e "http_proxy=http://172.17.0.1:7890" \
                 -e "https_proxy=http://172.17.0.1:7890" \
                 -e "no_proxy=127.0.0.1,localhost,172.16.0.0/12,mirrors.ustc.edu.cn,.ustc.edu.cn,pypi.mirrors.ustc.edu.cn,.bxirobotics.cn" \
                 "bxi-ros-humble:amd64" \
-                bash /workspace/.ci_rknn_pack.sh
-            } > "${RUN_STAGE}/build_arm64.log" 2>&1
+                bash /workspace/.ci_build.sh
+            ) 7>"${src_mirror}.lock" > "${RUN_STAGE}/build_${target_arch}.log" 2>&1
           }
 
-          echo ">>> Launching parallel pipelines: x86_64 & arm64 (+ Native RKNN)..."
-          run_x86 & P1=$!
-          run_arm64_and_rknn & P2=$!
+          echo ">>> Launching parallel 0% QEMU native x86_64 pipelines: x86_64 & arm64-cross (+ Native RKNN)..."
+          run_arch x86_64 "" & P1=$!
+          run_arch arm64 "arm64" & P2=$!
           RC1=0; RC2=0
           wait $P1 || RC1=$?
           wait $P2 || RC2=$?
