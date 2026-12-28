@@ -17,24 +17,21 @@ env:
 
 jobs:
   source-release:
+    name: Archive & Local Deploy robot_test Source
     if: github.ref == 'refs/heads/robot_test'
-    runs-on: ubuntu-22.04
+    runs-on: [self-hosted, linux, x64, local-ota]
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
 
-      - name: Package Source Archive
+      - name: Package & Local Deploy Source Archive
         run: |
+          set -euo pipefail
+          ARCHIVE_PATH="${GITHUB_WORKSPACE}/${PACKAGE_NAME}.tar.gz"
+          trap 'rm -f "${ARCHIVE_PATH}"' EXIT
           git archive --format=tar.gz --prefix="${PACKAGE_NAME}/" \
-            --output="${PACKAGE_NAME}.tar.gz" HEAD
-
-      - name: SCP Upload Source Archive
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: bxi_rl_controller_ros2_example.tar.gz
-          target: ${{ secrets.DEPLOY_PATH }}/${{ env.PACKAGE_NAME }}/robot_test
-          overwrite: true
+            --output="${ARCHIVE_PATH}" HEAD
+          sudo -n /usr/local/bin/bxi-deploy-controller-legacy.sh --robot-test-source "${ARCHIVE_PATH}"
