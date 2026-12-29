@@ -55,8 +55,7 @@ bash /path/to/script/generate_ros_config.sh > /tmp/ros_elf_launch.service
 
 usr/test 内部通过
 `BXI_AUTOSTART_MODE=prepare/start` 分别在构建前安装 unit、构建后启动服务。
-usr/test沿用旧入口的内置密码自动完成sudo验证，并将提权函数传给子Bash脚本，
-构建后再次提权也无需手动输入；会替换工程、规则和服务，入口保留5秒取消窗口。
+部署会替换工程、规则和服务，入口保留 5 秒取消窗口。
 旧工程归档到 `/home/bxi/bxi_archive/`，下载暂存到 `/home/bxi/.cache/bxi-build/deploy/`。
 
 AMD64、ARM64 和测试分支发布 CI 将两个入口覆盖上传到下载站的
@@ -103,3 +102,23 @@ udev 会同步等待探测完成：每个无回复候选最多等待约 2.7 秒�
 
 下载工具需要 Bash、`curl` 或 `wget`；默认保存到当前目录，也可传一个保存目录。
 驱动自身完成自动识别与配置，不依赖下载工具。
+
+## App 中继与硬件发现
+
+设备编号决定遥控服务和机器人 YAML 的 `ROS_DOMAIN_ID`。例如 76 号使用 106，
+App 主进程可以保留 22，中继按设备域连接硬件。部署时 `apply_gateway_dds.py` 仅从
+`/opt/bxi/bxi_rc_ros2/env.conf` 读取 `RMW_IMPLEMENTATION`、`ROS_LOCALHOST_ONLY`
+和 `CYCLONEDDS_URI`，不执行配置文件，也不复制 App 的域或其他变量。
+未安装网关时沿用模板的 lo 组播配置。
+
+支持 CycloneDDS 单行内联 XML 和 `file:///绝对路径`。文件 URI 继续引用原文件，
+部署预检会检查 XML 可读且能解析。无效路径、格式错误或不支持的 RMW 会在替换服务前报错。
+引用的 XML 可能启用有线网卡。跨机使用时须检查 peers 及域复用，避免同域设备互通。
+网关配置路径或发现设置改变后，需重新生成服务，并在安全停机时应用。
+
+## 切换版本时的 sudo 验证
+
+`usr_pro.sh` 和 `test_pro.sh` 先检查已有 sudo 授权。需要密码时可通过环境变量
+`BXI_SUDO_PASSWORD` 提供预设值，脚本只尝试一次。未提供或验证失败时由 sudo 在终端
+隐藏输入，后续命令使用系统授权缓存。没有可用终端时会在下载源码与替换工程前退出，
+远程交互请使用 `ssh -t`。请勿把密码写进命令行、脚本或日志。
