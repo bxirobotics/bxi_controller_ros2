@@ -17,25 +17,26 @@ generate_ros_config() {
     local script_dir
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || return
     local template="$script_dir/ros_elf_launch.service"
-    grep -qE '^Environment=ROS_DOMAIN_ID=(XX|[0-9]+)$' "$template" && grep -qx '\[Service\]' "$template" || {
+    if ! grep -qE '^Environment=ROS_DOMAIN_ID=(XX|[0-9]+)$' "$template" || ! grep -qx '\[Service\]' "$template"; then
         echo "service template lacks [Service] or ROS_DOMAIN_ID: $template" >&2
         return 1
-    }
+    fi
     awk -v domain="$domain" '
         /^Environment=ROS_DOMAIN_ID=(XX|[0-9]+)$/ { $0 = "Environment=ROS_DOMAIN_ID=" domain }
         { print }
-    ' "$template"
+    ' "$template" | python3 "$script_dir/apply_gateway_dds.py"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     set -euo pipefail
     script_name="${BASH_SOURCE[0]##*/}"
     printf '[进入脚本] %s\n' "$script_name" >&2
-    trap '
+    finish() {
         script_status=$?
         printf "[离开脚本] %s (退出码=%s)\n" "$script_name" "$script_status" >&2
         exit "$script_status"
-    ' EXIT
+    }
+    trap finish EXIT
     (($# == 0)) || { echo 'usage: generate_ros_config.sh (no arguments)' >&2; exit 2; }
     generate_ros_config
 fi
