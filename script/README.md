@@ -8,6 +8,7 @@
 | `generate_robot_config.sh` | 生成机器人配置；默认无头，参数 `1` 为有头，覆盖 `/opt/bxi/robot_config.yaml`。 |
 | `generate_ros_config.sh` | 无参数按主机名计算 domain，读取同目录模板并输出服务配置；集中提供编号解析和计算逻辑。 |
 | `deploy_device_links.sh` | 安装设备规则和链接助手，重载 udev，启用 IMU/BAT 开机扫描。 |
+| `deploy_rt_performance.sh` | 按架构生成绑核配置，安装并启动全核高性能服务。 |
 | `deploy_autostart.sh` | 备份并替换旧服务配置，安装、启用并重启 ROS 服务。 |
 | `ros_elf_launch.service` | ROS 遥控器开机自启动的 systemd 服务模板。 |
 | `bxi-battle-dragon-link` | 创建和维护 Battle Dragon 手柄的固定设备链接。 |
@@ -19,12 +20,25 @@
 | `udev/70-bxi-imu.rules` | 不限制架构或 USB 口，标记匹配 IMU 并在插拔和 change 事件时更新映射。 |
 | `udev/70-bxi-remote.rules` | 在手柄插拔时调用链接助手。 |
 
-两个部署模块自动使用脚本同目录文件，不需要传路径或 domain：
+部署模块自动使用脚本同目录文件，不需要传路径或 domain：
 
 ```bash
 cd script
 ./deploy_device_links.sh
+./deploy_rt_performance.sh
 ./deploy_autostart.sh
+```
+
+正式版和测试版均在设备链接配置后运行实时性能模块。无屏设备的 Plymouth 可能一直等待图形登录界面，
+因此 `cpu-performance.service` 保留 `WantedBy=multi-user.target` 开机自启，启动顺序设为
+`After=basic.target`。任务含排队限时 60 秒，启动命令限时 20 秒。重启服务失败时，部署脚本打印
+systemd 作业和服务状态并返回非零。此模块不会主动退出 Plymouth。
+
+仅预览生成的绑核配置、性能脚本和 systemd unit，不写入系统：
+
+```bash
+./deploy_rt_performance.sh --dry-run --arch x86_64 --nproc 16
+./deploy_rt_performance.sh --dry-run --arch aarch64 --nproc 8
 ```
 
 Domain规则只定义在 `generate_ros_config.sh`，机器人YAML生成器通过 `source` 复用其 `load_ros_identity`，自启动模块无参数执行它。部署入口先生成候选YAML、读取其中的Domain，再执行包内生成器：新版无参数调用，旧版传入同目录service模板与该Domain，避免直接source旧脚本时缺参退出。生成后校验YAML与service的Domain完全一致。统一按 `(设备编号 + 201) % 202 + 31` 计算 ROS domain，
