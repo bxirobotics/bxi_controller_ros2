@@ -1,12 +1,29 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export PASSWORD="${BXI_DEPLOY_PASSWORD:-Bxi12345go}"
-
-sudo() {
-    command sudo -S -p '' "$@" <<< "$PASSWORD"
+# Keep credentials out of downloaded children. Let sudo own the TTY and timestamp.
+set +x
+deploy_password="${BXI_SUDO_PASSWORD:-}"
+unset BXI_SUDO_PASSWORD
+authenticate_deployment() {
+    if command sudo -n -v 2>/dev/null; then
+        unset deploy_password
+        return 0
+    fi
+    if [[ -n "$deploy_password" ]]; then
+        if command sudo -S -p '' -v <<<"$deploy_password"; then
+            unset deploy_password
+            return 0
+        fi
+        echo '默认 sudo 密码验证失败，请手动验证。' >&2
+    fi
+    unset deploy_password
+    if ! ( : </dev/tty ) 2>/dev/null; then
+        echo '需要 sudo 授权。请在交互终端重试，SSH 连接请分配 TTY（ssh -t）。' >&2
+        return 1
+    fi
+    command sudo -p '请输入 %p 的 sudo 密码：' -v </dev/tty
 }
-export -f sudo
 
 script_name="${BASH_SOURCE[0]##*/}"
 printf '[进入脚本] %s\n' "$script_name" >&2
@@ -93,7 +110,7 @@ for command_name in sudo timeout systemctl wget tar grep sed udevadm flock chmod
 done
 [[ -f /opt/bxi/bxi_ros2_pkg/setup.bash ]] || { echo 'missing bxi_ros2_pkg/setup.bash' >&2; exit 1; }
 
-sudo -v
+authenticate_deployment
 mkdir -p "$workspace" /home/bxi/.cache/bxi-build/deploy /home/bxi/bxi_archive
 stage="$(mktemp -d /home/bxi/.cache/bxi-build/deploy/usr-pro.XXXXXX)"
 candidate="$stage/bxi_rl_controller_ros2_example"
@@ -120,10 +137,10 @@ BXI_ROBOT_CONFIG_FILE="$stage/robot_config.yaml" bash "$scripts/generate_robot_c
 bash -n "$candidate/build.sh"
 # 从包内生成的YAML取Domain，避免新版入口加载旧生成器时因缺参退出。
 domain="$(awk '$1 == "ros_domain_id:" { print $2 }' "$stage/robot_config.yaml")"
-[[ "$domain" =~ ^[0-9]{1,3}$ ]] && ((10#$domain >= 1 && 10#$domain <= 232)) || {
+if [[ ! "$domain" =~ ^[0-9]{1,3}$ ]] || ((10#$domain < 1 || 10#$domain > 232)); then
     echo "invalid generated ROS_DOMAIN_ID: $domain" >&2
     exit 1
-}
+fi
 if grep -q '^generate_ros_config()' "$scripts/generate_ros_config.sh"; then
     bash "$scripts/generate_ros_config.sh" > "$stage/ros-elf-preflight.service"
 else
