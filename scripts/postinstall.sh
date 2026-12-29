@@ -55,7 +55,7 @@ sync_bxi_udev_rules() {
         for sub in "$@"; do
             args+=(--subsystem "${sub}")
         done
-        "${sync_bin}" "${args[@]}" || true
+        "${sync_bin}" "${args[@]}"
         return 0
     fi
     # 算力板等未安装 bxi_ros2_pkg 的场景：本地幂等软链同步并触发精准子系统重载
@@ -90,7 +90,7 @@ sync_bxi_udev_rules() {
         changed=1
     done
     if [ "${changed}" -eq 1 ] && command -v udevadm >/dev/null 2>&1 && [ -S /run/udev/control ]; then
-        udevadm control --reload-rules || true
+        udevadm control --reload-rules
         local sub
         for sub in "$@"; do
             if [ -d "/sys/class/${sub}" ] || [ -d "/sys/bus/${sub}" ]; then
@@ -106,6 +106,27 @@ sync_bxi_udev_rules() {
 }
 
 if [ "$(id -u)" -eq 0 ]; then
+    VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
+    required_files=()
+    if ! is_standalone_compute_board; then
+        required_files+=(script/bxi-battle-dragon-link script/udev/70-bxi-remote.rules script/bxi-input-controller.service)
+    fi
+    camera_rules=()
+    if ! is_dual_board_master; then
+        camera_rules+=(orbbec_sdk_v2/99-obsensor-libusb.rules realsense2/60-librealsense2-udev-rules.rules)
+        if [ "$(uname -m)" = x86_64 ]; then
+            camera_rules+=(realsense2/60-librealsense2-mipi-udev-rules.rules)
+        fi
+        for rule in "${camera_rules[@]}"; do
+            required_files+=("share/bxi_depth_camera/vendor/${rule}")
+        done
+    fi
+    for required in "${required_files[@]}"; do
+        if [ ! -s "${ROOT}/${required}" ]; then
+            echo "[Sys] 缺少运控设备文件 ${required}" >&2
+            exit 1
+        fi
+    done
     APT_PACKAGES=(
         python3-pip
         libopencv-core4.5d
@@ -146,89 +167,81 @@ if [ "$(id -u)" -eq 0 ]; then
         fi
     fi
 
-    VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
-    if [ -d /etc/udev/rules.d ]; then
-        UDEV_LIB_DIR="/usr/local/lib/bxi/udev"
-        BXI_UDEV_RULES_DIR="/etc/bxi/udev/rules.d"
-        install -d -m 0755 "${UDEV_LIB_DIR}" "${BXI_UDEV_RULES_DIR}"
-        udev_changed=0
-        trigger_subsystems=()
+    install -d -m 0755 /etc/udev/rules.d
+    UDEV_LIB_DIR="/usr/local/lib/bxi/udev"
+    BXI_UDEV_RULES_DIR="/etc/bxi/udev/rules.d"
+    install -d -m 0755 "${UDEV_LIB_DIR}" "${BXI_UDEV_RULES_DIR}"
+    udev_changed=0
+    trigger_subsystems=()
 
-        # 清理旧 /usr/local/bin/bxi-battle-dragon-link 路径残留
-        rm -f /usr/local/bin/bxi-battle-dragon-link
-
-        # 1) 手柄规则与 helper：仅在主控板或单机安装（算力板不接手柄，清理新旧目录残留）
-        if is_standalone_compute_board; then
-            for stale_rule in 70-bxi-remote.rules 70-bxi-imu.rules 70-bxi-bat.rules; do
-                if [ -e "${BXI_UDEV_RULES_DIR}/${stale_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${stale_rule}" ]; then
-                    rm -f "${BXI_UDEV_RULES_DIR}/${stale_rule}"
-                    udev_changed=1
-                fi
-                if [ -e "/etc/udev/rules.d/${stale_rule}" ] || [ -L "/etc/udev/rules.d/${stale_rule}" ]; then
-                    rm -f "/etc/udev/rules.d/${stale_rule}"
-                    udev_changed=1
-                fi
-            done
-            rm -f "${UDEV_LIB_DIR}/bxi-battle-dragon-link" /usr/local/bin/bxi-imu-link
-        else
-            helper_src="${ROOT}/script/bxi-battle-dragon-link"
-            if [ -f "${helper_src}" ]; then
-                helper_dst="${UDEV_LIB_DIR}/bxi-battle-dragon-link"
-                if [ ! -f "${helper_dst}" ] || ! cmp -s "${helper_src}" "${helper_dst}"; then
-                    install -m 0755 "${helper_src}" "${helper_dst}"
-                    udev_changed=1
-                fi
+    # 1) 手柄规则与 helper：仅在主控板或单机安装（算力板不接手柄，清理新旧目录残留）
+    if is_standalone_compute_board; then
+        for stale_rule in 70-bxi-remote.rules 70-bxi-imu.rules 70-bxi-bat.rules; do
+            if [ -e "${BXI_UDEV_RULES_DIR}/${stale_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${stale_rule}" ]; then
+                rm -f "${BXI_UDEV_RULES_DIR}/${stale_rule}"
+                udev_changed=1
             fi
-            rule_src="${ROOT}/script/udev/70-bxi-remote.rules"
-            if [ -f "${rule_src}" ]; then
-                rule_dst="${BXI_UDEV_RULES_DIR}/70-bxi-remote.rules"
-                if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
-                    install -m 0644 "${rule_src}" "${rule_dst}"
-                    udev_changed=1
-                fi
+            if [ -e "/etc/udev/rules.d/${stale_rule}" ] || [ -L "/etc/udev/rules.d/${stale_rule}" ]; then
+                rm -f "/etc/udev/rules.d/${stale_rule}"
+                udev_changed=1
             fi
-            trigger_subsystems+=(input)
+        done
+        rm -f "${UDEV_LIB_DIR}/bxi-battle-dragon-link" /usr/local/bin/bxi-imu-link
+    else
+        helper_src="${ROOT}/script/bxi-battle-dragon-link"
+        helper_dst="${UDEV_LIB_DIR}/bxi-battle-dragon-link"
+        if [ ! -x "${helper_dst}" ] || ! cmp -s "${helper_src}" "${helper_dst}"; then
+            install -m 0755 "${helper_src}" "${helper_dst}"
+            udev_changed=1
         fi
+        rule_src="${ROOT}/script/udev/70-bxi-remote.rules"
+        rule_dst="${BXI_UDEV_RULES_DIR}/70-bxi-remote.rules"
+        if ! cmp -s "${rule_src}" "${rule_dst}"; then
+            install -m 0644 "${rule_src}" "${rule_dst}"
+            udev_changed=1
+        fi
+        trigger_subsystems+=(input)
+    fi
 
-        # 2) 深度相机厂商规则：单机与算力板安装；双机主控不接深度相机，同步清理新旧目录多余副本
-        if is_dual_board_master; then
-            for cam_rule in \
-                99-obsensor-libusb.rules \
-                60-librealsense2-udev-rules.rules \
-                60-librealsense2-mipi-udev-rules.rules; do
-                if [ -e "${BXI_UDEV_RULES_DIR}/${cam_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${cam_rule}" ]; then
-                    rm -f "${BXI_UDEV_RULES_DIR}/${cam_rule}"
-                    udev_changed=1
-                fi
-                if [ -e "/etc/udev/rules.d/${cam_rule}" ] || [ -L "/etc/udev/rules.d/${cam_rule}" ]; then
-                    rm -f "/etc/udev/rules.d/${cam_rule}"
-                    udev_changed=1
-                fi
-            done
-        elif [ -d "${VENDOR_DIR}" ]; then
-            for rule_rel in \
-                "orbbec_sdk_v2/99-obsensor-libusb.rules" \
-                "realsense2/60-librealsense2-udev-rules.rules" \
-                "realsense2/60-librealsense2-mipi-udev-rules.rules"; do
-                rule_src="${VENDOR_DIR}/${rule_rel}"
-                [ -f "${rule_src}" ] || continue
-                rule_dst="${BXI_UDEV_RULES_DIR}/$(basename "${rule_src}")"
-                if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
-                    install -m 0644 "${rule_src}" "${rule_dst}"
-                    udev_changed=1
-                fi
-            done
-            trigger_subsystems+=(usb video4linux hidraw iio)
-        fi
+    # 2) 深度相机厂商规则：单机与算力板安装；双机主控不接深度相机，同步清理新旧目录多余副本
+    if is_dual_board_master; then
+        for cam_rule in \
+            99-obsensor-libusb.rules \
+            60-librealsense2-udev-rules.rules \
+            60-librealsense2-mipi-udev-rules.rules; do
+            if [ -e "${BXI_UDEV_RULES_DIR}/${cam_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${cam_rule}" ]; then
+                rm -f "${BXI_UDEV_RULES_DIR}/${cam_rule}"
+                udev_changed=1
+            fi
+            if [ -e "/etc/udev/rules.d/${cam_rule}" ] || [ -L "/etc/udev/rules.d/${cam_rule}" ]; then
+                rm -f "/etc/udev/rules.d/${cam_rule}"
+                udev_changed=1
+            fi
+        done
+    else
+        for rule_rel in "${camera_rules[@]}"; do
+            rule_src="${VENDOR_DIR}/${rule_rel}"
+            rule_dst="${BXI_UDEV_RULES_DIR}/$(basename "${rule_src}")"
+            if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
+                install -m 0644 "${rule_src}" "${rule_dst}"
+                udev_changed=1
+            fi
+        done
+        trigger_subsystems+=(usb video4linux hidraw iio)
+    fi
 
-        if [ "${#trigger_subsystems[@]}" -gt 0 ]; then
-            sync_bxi_udev_rules "${udev_changed}" "${trigger_subsystems[@]}"
-        else
-            sync_bxi_udev_rules "${udev_changed}"
-        fi
-        if ! is_standalone_compute_board && [ -x "${UDEV_LIB_DIR}/bxi-battle-dragon-link" ]; then
-            "${UDEV_LIB_DIR}/bxi-battle-dragon-link" scan || true
-        fi
+    if [ "${#trigger_subsystems[@]}" -gt 0 ]; then
+        sync_bxi_udev_rules "${udev_changed}" "${trigger_subsystems[@]}"
+    else
+        sync_bxi_udev_rules "${udev_changed}"
+    fi
+    for rule_rel in "${camera_rules[@]}"; do
+        cmp "${VENDOR_DIR}/${rule_rel}" "/etc/udev/rules.d/${rule_rel##*/}"
+    done
+    rm -f /usr/local/bin/bxi-battle-dragon-link
+    if ! is_standalone_compute_board; then
+        cmp "${ROOT}/script/udev/70-bxi-remote.rules" /etc/udev/rules.d/70-bxi-remote.rules
+        "${UDEV_LIB_DIR}/bxi-battle-dragon-link" scan || true
     fi
 fi
 

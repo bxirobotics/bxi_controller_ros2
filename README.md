@@ -143,11 +143,10 @@ source ./install/setup.bash
 
 ### 2. 运行 MuJoCo 仿真（开发机，无需 sudo）
 
-仿真话题使用 `simulation/` 前缀，启动时自带虚拟悬挂与 `odm` 里程计话题。
+仿真话题使用 `simulation/` 前缀，与实机对齐同一套首帧 IMU 检查与 `reset_step=1` 一步全控流程，额外提供 `simulation/odom` 里程计话题。
 
-1. 在终端 1 启动仿真器与运控节点。
-2. 在终端 2 启动键盘遥控器。
-3. 在仿真窗口释放悬挂后按键盘控制行走。
+1. 在终端 1 启动仿真器与运控节点（`demo` 就绪后自动通过 `step=1, release=true` 释放虚拟悬挂并切入 `normal`）。
+2. 在终端 2 启动键盘遥控器并控制行走。
 
 ```bash
 # 运行位置：开发机（终端 1，无需 sudo）

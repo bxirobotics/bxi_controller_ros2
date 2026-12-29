@@ -143,11 +143,10 @@ On RK3588 (ARM64), `./build.sh` checks and converts missing RKNN models automati
 
 ### 2. Run MuJoCo Simulation (Dev PC, no sudo)
 
-Simulation topics use the `simulation/` prefix and include a virtual suspension plus `odm` odometry.
+Simulation topics use the `simulation/` prefix and follow the same first-IMU check and single-step `reset_step=1` activation flow as hardware, plus `simulation/odom` odometry.
 
-1. Start the simulator and controller in Terminal 1.
-2. Start the keyboard remote controller in Terminal 2.
-3. Release the virtual suspension in the viewer before walking.
+1. Start the simulator and controller in Terminal 1 (`demo` sends `step=1, release=true` automatically to release the virtual suspension and enter `normal`).
+2. Start the keyboard remote controller in Terminal 2 to walk.
 
 ```bash
 # Host: Dev PC (Terminal 1, no sudo)

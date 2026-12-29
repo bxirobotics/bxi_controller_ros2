@@ -136,6 +136,14 @@ jobs:
             bash -n "$script"
           done
           bash script/stage_runtime.sh "${PACKAGE_TARGET_PATH}"
+          test -s "${PACKAGE_TARGET_PATH}/script/udev/70-bxi-remote.rules"
+          test -x "${PACKAGE_TARGET_PATH}/script/bxi-battle-dragon-link"
+          vendor="${PACKAGE_TARGET_PATH}/share/bxi_depth_camera/vendor"
+          test -s "${vendor}/orbbec_sdk_v2/99-obsensor-libusb.rules"
+          test -s "${vendor}/realsense2/60-librealsense2-udev-rules.rules"
+          if [ "${TARGET_ARCH}" = x86_64 ]; then
+            test -s "${vendor}/realsense2/60-librealsense2-mipi-udev-rules.rules"
+          fi
           install -m 0755 deploy_environment.sh "${PACKAGE_TARGET_PATH}/deploy_environment.sh"
           install -m 0644 requirement.txt "${PACKAGE_TARGET_PATH}/requirement.txt"
           install -d "${PACKAGE_TARGET_PATH}/scripts"

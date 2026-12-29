@@ -18,7 +18,7 @@ read_battle_dragon_abs() {
 
     vendor="$(tr '[:upper:]' '[:lower:]' < "$sys/id/vendor")"
     name="$(cat "$sys/name")"
-    abs="$(tr '[:upper:]' '[:lower:]' < "$sys/capabilities/abs" | tr -d '[:space:]')"
+    abs="$(tr '[:upper:]' '[:lower:]' < "$sys/capabilities/abs")"
 
     [ "$vendor" = "20d6" ] || return 1
     case "$name" in
