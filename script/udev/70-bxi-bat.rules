@@ -1,3 +1,0 @@
-# BMS USB serial -> /dev/ttyBAT, independent of USB port and CPU architecture.
-# Multiple devices sharing 1a86:55d3 cannot be distinguished by this rule.
-ACTION=="add|change", SUBSYSTEM=="tty", KERNEL=="ttyACM*", ATTRS{idVendor}=="1a86", ATTRS{idProduct}=="55d3", GROUP="dialout", MODE:="0660", SYMLINK+="ttyBAT"

@@ -41,7 +41,7 @@ def spin_worker(node, executor, cancel: Event) -> None:
         )
     while node.context.ok() and not cancel.is_set():
         executor.spin_once(timeout_sec=0.05)
-        if worker_id and node.step == 2 and node._fast_io.native.has_published_cmd:
+        if worker_id and node.step == 1 and node._fast_io.native.has_published_cmd:
             ready.publish(String(data=f"{worker_id}:{node.owner_id}"))
             worker_id = None
 
@@ -87,7 +87,12 @@ class _HardwareResetClient:
         )
 
     def call(
-        self, parent_node, step: int, *, timeout: float
+        self,
+        parent_node,
+        step: int,
+        *,
+        timeout: float,
+        release: bool | None = None,
     ) -> tuple[PowerOnAttemptResult, bool]:
         """Run one robot_reset RPC; returns (result, should_rebuild_client)."""
         with self._call_lock:
@@ -129,9 +134,10 @@ class _HardwareResetClient:
                         False,
                     )
 
+                effective_release = (step == 1) if release is None else bool(release)
                 request = robot_reset_request(
                     step,
-                    step == 2,
+                    effective_release,
                     owner_id=parent_node.owner_id,
                     lease_timeout_ms=15000 if step == 1 else 0,
                 )
@@ -237,14 +243,20 @@ def close_reset_client(node) -> None:
         existing.close()
 
 
-def reset_hardware(node, step: int, *, timeout: float) -> PowerOnAttemptResult:
+def reset_hardware(
+    node,
+    step: int,
+    *,
+    timeout: float,
+    release: bool | None = None,
+) -> PowerOnAttemptResult:
     """Call owner-scoped robot_reset on the worker's dedicated reusable client."""
     try:
         client = _get_or_create_reset_client(node)
     except Exception as exc:
         node.get_logger().error(f"[RL] 硬件复位失败 step={step} err={exc}")
         return PowerOnAttemptResult(False, error_code=-1, outcome_unknown=False, message=str(exc))
-    result, broken = client.call(node, step, timeout=timeout)
+    result, broken = client.call(node, step, timeout=timeout, release=release)
     if broken:
         with _RESET_CLIENT_LOCK:
             if getattr(node, _RESET_CLIENT_ATTR, None) is client:

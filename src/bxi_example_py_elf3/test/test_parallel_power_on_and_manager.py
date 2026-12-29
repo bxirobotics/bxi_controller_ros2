@@ -707,17 +707,19 @@ def test_reset_hardware_reuses_single_client_across_steps_and_closes(monkeypatch
     assert len(created_executors) == 1
 
     r1 = worker_mod.reset_hardware(parent, 1, timeout=5.0)
-    r2 = worker_mod.reset_hardware(parent, 2, timeout=2.0)
+    r_hold = worker_mod.reset_hardware(parent, 1, timeout=2.0, release=False)
     released = worker_mod.release_hardware(parent)
 
     assert r1.success is True
-    assert r2.success is True
+    assert r_hold.success is True
     assert released is True
-    # All three RPCs (step=1, step=2, step=0) reuse the single pre-created node/executor.
+    # All RPCs (step=1 default release=True, step=1 release=False, step=0) reuse one client.
     assert len(created_nodes) == 1
     assert len(created_executors) == 1
     assert created_nodes[0].destroyed is False
-    assert [req["step"] for req in created_nodes[0].clients[0].requests] == [1, 2, 0]
+    reqs = created_nodes[0].clients[0].requests
+    assert [req["step"] for req in reqs] == [1, 1, 0]
+    assert [req["release"] for req in reqs] == [True, False, False]
 
     worker_mod.close_reset_client(parent)
     assert created_nodes[0].destroyed is True
@@ -745,7 +747,7 @@ def test_reset_hardware_timeout_clears_pending_request_and_rebuilds_on_error(mon
     assert created_nodes[0].destroyed is False
 
     # 2) Transport error discards broken client so subsequent step=0 rebuilds cleanly.
-    res_err = worker_mod.reset_hardware(parent, 2, timeout=1.0)
+    res_err = worker_mod.reset_hardware(parent, 1, timeout=1.0)
     assert res_err.success is False
     assert res_err.error_code == -1
     assert created_nodes[0].destroyed is True

@@ -97,11 +97,11 @@ def _import_with_stub_deps(module_name: str, monkeypatch):
 def test_control_runtime_config_defaults_and_yaml_alignment():
     cfg = ControlRuntimeConfig()
     assert cfg.deadline_warning_interval_sec == 5.0
-    assert cfg.statistics_interval_sec == 15.0
+    assert cfg.statistics_interval_sec == 60.0
 
     from_empty = ControlRuntimeConfig.from_mapping({})
     assert from_empty.deadline_warning_interval_sec == 5.0
-    assert from_empty.statistics_interval_sec == 15.0
+    assert from_empty.statistics_interval_sec == 60.0
 
     for rel in (
         "src/bxi_example_py_elf3/config/elf3_state_machine.yaml",
@@ -109,7 +109,7 @@ def test_control_runtime_config_defaults_and_yaml_alignment():
     ):
         data = yaml.safe_load((REPO_ROOT / rel).read_text(encoding="utf-8"))
         parsed = ControlRuntimeConfig.from_mapping(data["control_runtime"])
-        assert parsed.statistics_interval_sec == 15.0, rel
+        assert parsed.statistics_interval_sec == 60.0, rel
         assert parsed.deadline_warning_interval_sec == 5.0, rel
 
 
@@ -153,7 +153,7 @@ def test_report_control_timing_emits_info_summary_even_when_zero_overruns(monkey
             return snap
 
     rt = object.__new__(RobotControlRuntime)
-    rt.config = ControlRuntimeConfig(compute_budget_sec=0.005, statistics_interval_sec=15.0)
+    rt.config = ControlRuntimeConfig(compute_budget_sec=0.005, statistics_interval_sec=60.0)
     rt._native_coordinator = _FakeCoord()
     rt._logger = _FakeLogger()
     rt._cpu_usage = _FakeCpuUsage()

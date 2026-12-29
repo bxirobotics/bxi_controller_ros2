@@ -84,11 +84,16 @@ else
   exit 2
 fi
 
+BXI_UDEV_RULES_DIR="/etc/bxi/udev/rules.d"
+"${AS_ROOT[@]}" install -d -m 0755 "${BXI_UDEV_RULES_DIR}"
+
 install_rule() {
   local source_path="$1"
   local destination_name="$2"
-  echo "Installing ${destination_name}"
+  echo "Installing ${destination_name} -> ${BXI_UDEV_RULES_DIR}"
   "${AS_ROOT[@]}" install -m 0644 -- "${source_path}" \
+    "${BXI_UDEV_RULES_DIR}/${destination_name}"
+  "${AS_ROOT[@]}" ln -sfn "${BXI_UDEV_RULES_DIR}/${destination_name}" \
     "/etc/udev/rules.d/${destination_name}"
 }
 

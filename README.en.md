@@ -27,13 +27,11 @@ sequenceDiagram
     Caller->>Mgr: Call /rl/runtime/set_active data=true
     Mgr->>Worker: Launch from conf or /run/bxi/rl_override.json
     par Branch A - Hardware Power-On
-        Worker->>HW: Call /hardware/robot_reset step=1 owner_id lease 15000 ms
-        HW-->>Worker: Return success, position hold at zero
+        Worker->>HW: Wait for first IMU, then call /hardware/robot_reset step=1 owner_id lease 15000 ms
+        HW-->>Worker: Return success, full closed-loop control enabled directly
     and Branch B - Model Loading
         Worker->>Worker: Load Mod state machine and ONNX/RKNN policies
     end
-    Worker->>HW: After 1.0 s settle window, call robot_reset step=2
-    HW-->>Worker: Enable full closed-loop control
     Worker->>HW: Publish first /hardware/actuators_cmds frame
     Worker->>Mgr: Publish /rl/runtime/worker_ready worker_id:owner_id
     Mgr-->>Caller: Return success and update /rl/runtime/status
@@ -260,7 +258,7 @@ Configured via `/etc/bxi/rt_pinning.env` and `src/bxi_example_py_elf3/config/elf
 Defaults in `src/bxi_example_py_elf3/config/elf3_state_machine.yaml`:
 - Control period `period_sec: 0.02 s` (`50 Hz`), compute budget `compute_budget_sec: 0.005 s` (`5 ms`).
 - Wakeup jitter over `deadline_tolerance_sec` (`0.001 s`) enters INFO summaries; deadline overruns log throttled warnings every `5.0 s`.
-- The maintenance thread samples `/proc/stat` at `maintenance_hz` (`5.0 Hz`) and reports normalized `0–100%` CPU usage every `statistics_interval_sec` (`15.0 s`).
+- The maintenance thread samples `/proc/stat` at `maintenance_hz` (`5.0 Hz`) and reports normalized `0–100%` CPU usage every `statistics_interval_sec` (`60.0 s`).
 
 ### RKNN Runtime Setup (Main Board)
 

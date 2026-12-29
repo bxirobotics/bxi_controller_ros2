@@ -199,8 +199,8 @@ void RtControlEngine::get_telemetry(RtEngineTelemetry* out) const noexcept {
   out->python_fallback_cycles = fallback_cycles_.load(std::memory_order_relaxed);
   out->active_state_id = telemetry_state_id_.load(std::memory_order_relaxed);
   out->in_transition = telemetry_in_trans_.load(std::memory_order_relaxed);
-  out->imu_protection_latched =
-      telemetry_imu_latched_.load(std::memory_order_relaxed);
+  out->protection_reason = protection_reason_.load(std::memory_order_acquire);
+  out->imu_protection_latched = out->protection_reason != ProtectionReason::kNone;
   out->state_elapsed_sec = telemetry_state_elapsed_.load(std::memory_order_relaxed);
   out->transition_elapsed_sec = telemetry_transition_elapsed_.load(std::memory_order_relaxed);
   out->current_cmd_vel[0] = telemetry_cmd_vx_.load(std::memory_order_relaxed);
@@ -254,7 +254,8 @@ void RtControlEngine::enter_native_state(int32_t slot, bool from_transition) noe
   }
 }
 
-void RtControlEngine::latch_imu_protection() noexcept {
+void RtControlEngine::latch_imu_protection(ProtectionReason reason) noexcept {
+  if (protection_latched()) return;
   const auto n = static_cast<size_t>(robot_dof_);
   std::memcpy(
       imu_protection_frame_.pos.data(),
@@ -265,13 +266,26 @@ void RtControlEngine::latch_imu_protection() noexcept {
   std::fill(imu_protection_frame_.vel.begin(), imu_protection_frame_.vel.end(), 0.0f);
   std::fill(
       imu_protection_frame_.torque.begin(), imu_protection_frame_.torque.end(), 0.0f);
-  imu_protection_latched_ = true;
-  telemetry_imu_latched_.store(true, std::memory_order_release);
+  protection_reason_.store(reason, std::memory_order_release);
 }
 
-void RtControlEngine::clear_imu_protection() noexcept {
-  imu_protection_latched_ = false;
-  telemetry_imu_latched_.store(false, std::memory_order_release);
+bool RtControlEngine::clear_imu_protection() noexcept {
+  // 解除保护时重新读取输入，不能仅凭上一次控制周期或 Python 侧的 IMU 状态放行。
+  if (!fast_io_state_) return false;
+  const int64_t now = RtMonotonicNowNs();
+  const int64_t joint_rx = fast_io_state_->last_joint_rx_mono_ns();
+  if (actuator_timeout_ns_ > 0 && (joint_rx <= 0 || now - joint_rx >= actuator_timeout_ns_)) {
+    return false;
+  }
+  if (imu_required_) {
+    ImuSnapshot imu{};
+    if (!fast_io_state_->try_snapshot_imu(&imu) || !imu.received ||
+        imu.last_rx_mono_ns <= 0 || now - imu.last_rx_mono_ns >= imu_timeout_ns_) {
+      return false;
+    }
+  }
+  protection_reason_.store(ProtectionReason::kNone, std::memory_order_release);
+  return true;
 }
 
 void RtControlEngine::compute_state_cmd_vel(
@@ -352,7 +366,7 @@ bool RtControlEngine::compute_native_entry_frame(
       return true;
 
     case NativeStateKind::kImuProtection:
-      if (!imu_protection_latched_) {
+      if (!protection_latched()) {
         latch_imu_protection();
       }
       out_robot_frame->copy_from(imu_protection_frame_);
@@ -1006,13 +1020,8 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
       std::copy_n(cur_imu_.quat_xyzw, 3, cur_quat_wxyz_ + 1);
     }
     MotionCommandSample cmd{};
-    if (fast_io_state_->snapshot_motion_command(&cmd)) {
-      if (cmd.mono_ns > 0 && motion_cmd_timeout_ns_ > 0 &&
-          (now - cmd.mono_ns) >= motion_cmd_timeout_ns_) {
-        std::fill_n(cur_raw_cmd_, 3, 0.0f);
-      } else {
-        std::copy_n(cmd.vel_des, 3, cur_raw_cmd_);
-      }
+    if (fast_io_state_->snapshot_motion_command(&cmd, now)) {
+      std::copy_n(cmd.vel_des, 3, cur_raw_cmd_);
     }
   }
   std::fill_n(cur_resolved_cmd_, 3, 0.0f);
@@ -1022,13 +1031,15 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
       SafetyWatchdog::IsTimedOut(
           true, joints_ever_received_, fast_io_state_->last_joint_rx_mono_ns(),
           now, actuator_timeout_ns_);
-  if (!imu_protection_latched_ && (imu_timed_out || actuator_timed_out)) {
-    latch_imu_protection();
+  if (imu_timed_out || actuator_timed_out) {
+    const auto reason = imu_timed_out && actuator_timed_out ? ProtectionReason::kBothTimeouts
+        : actuator_timed_out ? ProtectionReason::kActuatorTimeout : ProtectionReason::kImuTimeout;
+    latch_imu_protection(reason);
   }
 
   // The maintenance thread observes the latch. Never wait for a Python callback
   // before publishing the first or any subsequent protection frame.
-  if (imu_protection_latched_) {
+  if (protection_latched()) {
     if (fast_io_state_) fast_io_state_->discard_motion_edges();
     current_plan_.in_transition = false;
     step_output_frame_.copy_from(imu_protection_frame_);
@@ -1138,7 +1149,7 @@ RtCycleOutcome RtControlEngine::step_once(int64_t cycle_period_ns) {
   if (ready) {
     last_motor_frame_.copy_from(step_output_frame_);
     if (fast_io_state_) {
-      const bool permitted = !imu_protection_latched_ && state_id != imu_prot_state_id_ &&
+      const bool permitted = !protection_latched() && state_id != imu_prot_state_id_ &&
           (override_allow_in_zero_torque_ || state_id != zero_torque_state_id_);
       fast_io_state_->motor_override().apply_in_place(
           step_output_frame_.pos.data(), step_output_frame_.vel.data(),

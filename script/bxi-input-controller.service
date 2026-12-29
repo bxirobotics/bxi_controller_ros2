@@ -1,6 +1,7 @@
 [Unit]
 Description=BXI Input Controller Service
-After=local-fs.target network-online.target
+After=local-fs.target systemd-udev-settle.service network-online.target
+Wants=systemd-udev-settle.service
 
 [Service]
 Type=simple
@@ -13,6 +14,7 @@ EnvironmentFile=-/etc/bxi/dds.env
 EnvironmentFile=-/etc/bxi/rt_pinning.env
 LimitRTPRIO=99
 LimitMEMLOCK=infinity
+ExecStartPre=-/usr/local/lib/bxi/udev/bxi-battle-dragon-link scan
 ExecStart=/usr/bin/bash /opt/bxi/bxi_controller_ros2/script/bxi_input_controller_start.sh
 Restart=on-failure
 RestartSec=3

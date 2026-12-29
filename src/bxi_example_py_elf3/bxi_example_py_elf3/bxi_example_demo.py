@@ -77,7 +77,6 @@ class BxiExample(Node):
 
         self._lock_acquired = False
         self.step = 0
-        self._second_reset_at = 0.0
         self._startup_cancel_event = cancel_event or Event()
         self._startup_failed = False
         self._startup_failure_reason = ""
@@ -86,7 +85,7 @@ class BxiExample(Node):
         self.imu_diagnostics_timer = None
         self.state_machine_info_timer = None
 
-        if self.parallel_hardware_reset and self.imu_required:
+        if self.parallel_hardware_reset:
             self._parallel_power_on = ParallelPowerOnCoordinator(
                 cancel_event=self._startup_cancel_event,
                 check_imu_ready=self._check_imu_ready_for_parallel_startup,
@@ -146,7 +145,7 @@ class BxiExample(Node):
     def _init_status_timers(self):
         self._state_machine_info_encoder = CachedGraphStatusEncoder()
         self.imu_diagnostics_timer = self.create_timer(
-            30.0,
+            60.0,
             self._report_imu_diagnostics,
             callback_group=self.status_callback_group,
         )
@@ -197,7 +196,8 @@ class BxiExample(Node):
             self.get_parameter("/state_machine_info_hz").value
         )
 
-        self.imu_required = self.topic_prefix.startswith("hardware/")
+        # 真机与仿真统一等待首帧 IMU 并启用运行期 IMU 失联保护（MuJoCo 每 2ms 持续发布 imu_data）
+        self.imu_required = True
         self.declare_parameter("/parallel_hardware_reset", True)
         self.parallel_hardware_reset = bool(
             self.get_parameter("/parallel_hardware_reset").value
@@ -328,7 +328,7 @@ class BxiExample(Node):
         return self._joint_received
 
     def startup_step(self, now: float) -> bool:
-        """Perform the ELF3-specific two-stage reset before control starts."""
+        """Perform the single-step (reset_step=1) reset before control starts."""
         if self._shutting_down.is_set() or not self.context.ok():
             return False
         if self._startup_cancel_event.is_set():
@@ -361,13 +361,18 @@ class BxiExample(Node):
                     return False
                 if status == "succeeded" and snap is not None:
                     self._lock_acquired = True
-                    self._second_reset_at = snap.completed_at + 1.0
                     self.step = 1
-                    rem_ms = max(0.0, (self._second_reset_at - now) * 1000.0)
                     self.get_logger().info(
-                        f"[RL] 并行硬件上电抢锁汇合成功 step=1 owner={self.owner_id} "
-                        f"dur_ms={snap.dur_ms:.0f} remaining_settle_ms={rem_ms:.0f}"
+                        f"[RL] 并行上电与全控使能完成 step=1 owner={self.owner_id} "
+                        f"dur_ms={snap.dur_ms:.0f}"
                     )
+                    if "simulation" in self.topic_prefix:
+                        self.runtime.request_state(
+                            "com.bxi.basic_actions/pd_brake", trigger="AutoPdbreak"
+                        )
+                        self.runtime.request_state(
+                            "com.bxi.basic_actions/normal", trigger="AutoRelease"
+                        )
                     return False
                 err_msg = snap.message if snap is not None else "parallel power-on failed"
                 err_code = snap.error_code if snap is not None else -1
@@ -384,20 +389,10 @@ class BxiExample(Node):
             if not result.success:
                 self._on_control_fatal(result.message)
                 return False
-            self._second_reset_at = time.monotonic() + 1.0
-            self.step = 1
-            return False
-        if self.step == 1:
-            if now < self._second_reset_at:
-                return False
-            result = reset_hardware(self, 2, timeout=2.0)
-            if not result.success:
-                self._on_control_fatal(result.message)
-                return False
             self.get_logger().info(
-                f"[RL] 硬件复位完成 step=2 owner={self.owner_id}"
+                f"[RL] 上电与全控使能完成 step=1 owner={self.owner_id}"
             )
-            self.step = 2
+            self.step = 1
             if "simulation" in self.topic_prefix:
                 self.runtime.request_state(
                     "com.bxi.basic_actions/pd_brake", trigger="AutoPdbreak"
@@ -447,11 +442,20 @@ class BxiExample(Node):
         np.copyto(self._cmd_snapshot, self.raw_cmd_vel)
         return self._observation, ()
 
-    def _latch_imu_timeout_from_native(self) -> None:
+    def _latch_protection_from_native(self, reason: str) -> None:
         if self._shutting_down.is_set() or not self.context.ok():
             return
         fast_io = self._fast_io
         assert fast_io is not None
+        if reason != "imu_timeout":
+            self._imu_protection_latched = True
+            message = {
+                "actuator_timeout": "关节反馈超时",
+                "imu_and_actuator_timeout": "IMU 与关节反馈同时超时",
+                "protection_requested": "收到保护请求",
+            }[reason]
+            self.get_logger().error(f"[RL] {message}，进入锁定保护态 reason={reason}")
+            return
         last_received_at = self._imu_last_received_at
         imu_received, last_rx = fast_io.snapshot_imu_status()
         if imu_received:
@@ -497,10 +501,11 @@ class BxiExample(Node):
                 "[RL] 拒绝解除 IMU 保护态，IMU 数据仍过期 reason=stale_imu"
             )
             return False
-        self._imu_protection_latched = False
         native_coord = getattr(self.runtime, "_native_coordinator", None)
-        if native_coord is not None:
-            native_coord.clear_imu_protection()
+        if native_coord is not None and not native_coord.clear_imu_protection():
+            self.get_logger().warning("[RL] 拒绝解除保护态，无法确认关节反馈与 IMU 数据均已恢复")
+            return False
+        self._imu_protection_latched = False
         accepted = self.runtime.request_state(
             target_state,
             trigger="imu_recovery",

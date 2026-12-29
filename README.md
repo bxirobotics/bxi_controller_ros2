@@ -27,13 +27,11 @@ sequenceDiagram
     Caller->>Mgr: 调用 /rl/runtime/set_active data=true
     Mgr->>Worker: 按配置或 /run/bxi/rl_override.json 拉起进程
     par 并发分支 A：硬件上电抢锁
-        Worker->>HW: 调用 /hardware/robot_reset step=1 owner_id 租约 15000 ms
-        HW-->>Worker: 返回成功，关节回零使能
+        Worker->>HW: 等待首帧 IMU 后调用 /hardware/robot_reset step=1 owner_id 租约 15000 ms
+        HW-->>Worker: 返回成功，一步进入全参数闭环控制
     and 并发分支 B：模型加载
         Worker->>Worker: 加载 Mod 状态机与 ONNX/RKNN 策略模型
     end
-    Worker->>HW: 满足 1.0 s 稳定窗后调用 robot_reset step=2
-    HW-->>Worker: 进入全参数闭环控制
     Worker->>HW: 发布首帧 /hardware/actuators_cmds
     Worker->>Mgr: 发布 /rl/runtime/worker_ready worker_id:owner_id
     Mgr-->>Caller: 返回成功并更新 /rl/runtime/status
@@ -260,7 +258,7 @@ bash ./script/deploy_autostart.sh
 默认参数位于 `src/bxi_example_py_elf3/config/elf3_state_machine.yaml`：
 - 主控周期 `period_sec: 0.02 s`（`50 Hz`），计算预算 `compute_budget_sec: 0.005 s`（`5 ms`）。
 - 唤醒延迟超过 `deadline_tolerance_sec`（`0.001 s`）计入 INFO 汇总；周期完成超时每 `5.0 s` 节流输出告警。
-- 维护线程以 `maintenance_hz`（`5.0 Hz`）采样 `/proc/stat`，每 `statistics_interval_sec`（`15.0 s`）输出归一化 `0–100%` 整机 CPU 统计。
+- 维护线程以 `maintenance_hz`（`5.0 Hz`）采样 `/proc/stat`，每 `statistics_interval_sec`（`60.0 s`）输出归一化 `0–100%` 整机 CPU 统计。
 
 ### RKNN 运行环境部署（主控板）
 

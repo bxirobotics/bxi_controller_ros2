@@ -320,7 +320,7 @@ bool FastIoBridge::enable_remote_and_override(
       impl_->motion_sub =
           impl_->node->create_subscription<communication::msg::MotionCommands>(
               motion_topic,
-              rclcpp::QoS(rclcpp::KeepLast(128)).best_effort(),
+              rclcpp::QoS(rclcpp::KeepLast(128)).reliable().durability_volatile(),
               [raw](communication::msg::MotionCommands::ConstSharedPtr msg) {
                 if (!msg || raw->stopping.load(std::memory_order_relaxed)) {
                   return;
@@ -462,7 +462,7 @@ bool FastIoBridge::snapshot_motion(MotionCommandSample* out_motion) const noexce
   if (!impl_ || out_motion == nullptr) {
     return false;
   }
-  return impl_->state.snapshot_motion_command(out_motion);
+  return impl_->state.snapshot_motion_command(out_motion, RtMonotonicNowNs());
 }
 
 bool FastIoBridge::pop_motion_edge(MotionCommandSample* out_motion) noexcept {

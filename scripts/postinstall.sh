@@ -24,6 +24,87 @@ if ! command -v bxi_apt_ensure >/dev/null 2>&1; then
     }
 fi
 
+is_standalone_compute_board() {
+    [ -f /etc/systemd/system/bxi-board-agent.service ] \
+        && [ ! -f /etc/systemd/system/bxi_rc_ros2.service ] \
+        && [ ! -f /etc/systemd/system/bxi-rc-http.service ]
+}
+
+is_dual_board_master() {
+    [ -f /etc/bxi/dual_board ] && return 0
+    local peers_file="${BXI_CLUSTER_PEERS_FILE:-/var/lib/bxi/cluster_peers.json}"
+    [ -r "$peers_file" ] || return 1
+    /usr/bin/python3 - "$peers_file" <<'PY' 2>/dev/null
+import json, sys
+try:
+    peers = (json.load(open(sys.argv[1], 'r', encoding='utf-8')) or {}).get('peers')
+    sys.exit(0 if isinstance(peers, dict) and len(peers) > 0 else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
+sync_bxi_udev_rules() {
+    local force_flag="$1"
+    shift
+    local sync_bin="/usr/local/lib/bxi/udev/bxi-udev-sync.sh"
+    if [ -x "${sync_bin}" ]; then
+        local args=()
+        [ "${force_flag}" -eq 1 ] && args+=(--force)
+        local sub
+        for sub in "$@"; do
+            args+=(--subsystem "${sub}")
+        done
+        "${sync_bin}" "${args[@]}" || true
+        return 0
+    fi
+    # 算力板等未安装 bxi_ros2_pkg 的场景：本地幂等软链同步并触发精准子系统重载
+    local bxi_dir="/etc/bxi/udev/rules.d"
+    local sys_dir="/etc/udev/rules.d"
+    [ -d "${sys_dir}" ] || return 0
+    local changed="${force_flag}"
+    if compgen -G "${sys_dir}/*bxi-dev.rules" >/dev/null 2>&1; then
+        rm -f "${sys_dir}"/*bxi-dev.rules
+        changed=1
+    fi
+    local link target src dst
+    for link in "${sys_dir}"/*.rules; do
+        [ -L "${link}" ] || continue
+        target="$(readlink "${link}" 2>/dev/null || true)"
+        case "${target}" in
+            "${bxi_dir}"/*)
+                if [ ! -f "${target}" ]; then
+                    rm -f "${link}"
+                    changed=1
+                fi
+                ;;
+        esac
+    done
+    for src in "${bxi_dir}"/*.rules; do
+        [ -f "${src}" ] || continue
+        dst="${sys_dir}/$(basename "${src}")"
+        if [ -L "${dst}" ] && [ "$(readlink "${dst}" 2>/dev/null || true)" = "${src}" ]; then
+            continue
+        fi
+        ln -sfn "${src}" "${dst}"
+        changed=1
+    done
+    if [ "${changed}" -eq 1 ] && command -v udevadm >/dev/null 2>&1 && [ -S /run/udev/control ]; then
+        udevadm control --reload-rules || true
+        local sub
+        for sub in "$@"; do
+            if [ -d "/sys/class/${sub}" ] || [ -d "/sys/bus/${sub}" ]; then
+                udevadm trigger --subsystem-match="${sub}" --action=change 2>/dev/null || true
+            fi
+        done
+        if command -v timeout >/dev/null 2>&1; then
+            timeout 10s udevadm settle 2>/dev/null || true
+        else
+            udevadm settle --timeout=10 2>/dev/null || true
+        fi
+    fi
+}
+
 if [ "$(id -u)" -eq 0 ]; then
     APT_PACKAGES=(
         python3-pip
@@ -67,43 +148,86 @@ if [ "$(id -u)" -eq 0 ]; then
 
     VENDOR_DIR="${ROOT}/share/bxi_depth_camera/vendor"
     if [ -d /etc/udev/rules.d ]; then
+        UDEV_LIB_DIR="/usr/local/lib/bxi/udev"
+        BXI_UDEV_RULES_DIR="/etc/bxi/udev/rules.d"
+        install -d -m 0755 "${UDEV_LIB_DIR}" "${BXI_UDEV_RULES_DIR}"
         udev_changed=0
-        # 清理可能与 70-bxi-imu.rules / 70-bxi-bat.rules 冲突的遗留 bxi-dev.rules
-        if compgen -G '/etc/udev/rules.d/*bxi-dev.rules' >/dev/null 2>&1; then
-            rm -f /etc/udev/rules.d/*bxi-dev.rules
-            udev_changed=1
-        fi
-        # 幂等同步 BXI 设备热拔插 udev 规则与链接 helper（单一真源）
-        for helper_name in bxi-imu-link bxi-battle-dragon-link; do
-            helper_src="${ROOT}/script/${helper_name}"
-            [ -f "${helper_src}" ] || continue
-            install -D -m 0755 "${helper_src}" "/usr/local/bin/${helper_name}"
-        done
-        for rule_name in 70-bxi-imu.rules 70-bxi-bat.rules 70-bxi-remote.rules; do
-            rule_src="${ROOT}/script/udev/${rule_name}"
-            [ -f "${rule_src}" ] || continue
-            rule_dst="/etc/udev/rules.d/${rule_name}"
-            if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
-                install -m 0644 "${rule_src}" "${rule_dst}"
-                udev_changed=1
+        trigger_subsystems=()
+
+        # 清理旧 /usr/local/bin/bxi-battle-dragon-link 路径残留
+        rm -f /usr/local/bin/bxi-battle-dragon-link
+
+        # 1) 手柄规则与 helper：仅在主控板或单机安装（算力板不接手柄，清理新旧目录残留）
+        if is_standalone_compute_board; then
+            for stale_rule in 70-bxi-remote.rules 70-bxi-imu.rules 70-bxi-bat.rules; do
+                if [ -e "${BXI_UDEV_RULES_DIR}/${stale_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${stale_rule}" ]; then
+                    rm -f "${BXI_UDEV_RULES_DIR}/${stale_rule}"
+                    udev_changed=1
+                fi
+                if [ -e "/etc/udev/rules.d/${stale_rule}" ] || [ -L "/etc/udev/rules.d/${stale_rule}" ]; then
+                    rm -f "/etc/udev/rules.d/${stale_rule}"
+                    udev_changed=1
+                fi
+            done
+            rm -f "${UDEV_LIB_DIR}/bxi-battle-dragon-link" /usr/local/bin/bxi-imu-link
+        else
+            helper_src="${ROOT}/script/bxi-battle-dragon-link"
+            if [ -f "${helper_src}" ]; then
+                helper_dst="${UDEV_LIB_DIR}/bxi-battle-dragon-link"
+                if [ ! -f "${helper_dst}" ] || ! cmp -s "${helper_src}" "${helper_dst}"; then
+                    install -m 0755 "${helper_src}" "${helper_dst}"
+                    udev_changed=1
+                fi
             fi
-        done
-        if [ -d "${VENDOR_DIR}" ]; then
+            rule_src="${ROOT}/script/udev/70-bxi-remote.rules"
+            if [ -f "${rule_src}" ]; then
+                rule_dst="${BXI_UDEV_RULES_DIR}/70-bxi-remote.rules"
+                if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
+                    install -m 0644 "${rule_src}" "${rule_dst}"
+                    udev_changed=1
+                fi
+            fi
+            trigger_subsystems+=(input)
+        fi
+
+        # 2) 深度相机厂商规则：单机与算力板安装；双机主控不接深度相机，同步清理新旧目录多余副本
+        if is_dual_board_master; then
+            for cam_rule in \
+                99-obsensor-libusb.rules \
+                60-librealsense2-udev-rules.rules \
+                60-librealsense2-mipi-udev-rules.rules; do
+                if [ -e "${BXI_UDEV_RULES_DIR}/${cam_rule}" ] || [ -L "${BXI_UDEV_RULES_DIR}/${cam_rule}" ]; then
+                    rm -f "${BXI_UDEV_RULES_DIR}/${cam_rule}"
+                    udev_changed=1
+                fi
+                if [ -e "/etc/udev/rules.d/${cam_rule}" ] || [ -L "/etc/udev/rules.d/${cam_rule}" ]; then
+                    rm -f "/etc/udev/rules.d/${cam_rule}"
+                    udev_changed=1
+                fi
+            done
+        elif [ -d "${VENDOR_DIR}" ]; then
             for rule_rel in \
                 "orbbec_sdk_v2/99-obsensor-libusb.rules" \
                 "realsense2/60-librealsense2-udev-rules.rules" \
                 "realsense2/60-librealsense2-mipi-udev-rules.rules"; do
                 rule_src="${VENDOR_DIR}/${rule_rel}"
                 [ -f "${rule_src}" ] || continue
-                rule_dst="/etc/udev/rules.d/$(basename "${rule_src}")"
+                rule_dst="${BXI_UDEV_RULES_DIR}/$(basename "${rule_src}")"
                 if [ ! -f "${rule_dst}" ] || ! cmp -s "${rule_src}" "${rule_dst}"; then
                     install -m 0644 "${rule_src}" "${rule_dst}"
                     udev_changed=1
                 fi
             done
+            trigger_subsystems+=(usb video4linux hidraw iio)
         fi
-        if [ "${udev_changed}" -eq 1 ] && command -v udevadm >/dev/null 2>&1 && [ -S /run/udev/control ]; then
-            udevadm control --reload-rules || true
+
+        if [ "${#trigger_subsystems[@]}" -gt 0 ]; then
+            sync_bxi_udev_rules "${udev_changed}" "${trigger_subsystems[@]}"
+        else
+            sync_bxi_udev_rules "${udev_changed}"
+        fi
+        if ! is_standalone_compute_board && [ -x "${UDEV_LIB_DIR}/bxi-battle-dragon-link" ]; then
+            "${UDEV_LIB_DIR}/bxi-battle-dragon-link" scan || true
         fi
     fi
 fi
@@ -118,67 +242,53 @@ else
     bash "${ROOT}/deploy_environment.sh" --python /usr/bin/python3
 fi
 
-is_dual_board_master() {
-    [ -f /etc/bxi/dual_board ] && return 0
-    local peers_file="${BXI_CLUSTER_PEERS_FILE:-/var/lib/bxi/cluster_peers.json}"
-    [ -r "$peers_file" ] || return 1
-    /usr/bin/python3 - "$peers_file" <<'PY' 2>/dev/null
-import json, sys
-try:
-    peers = (json.load(open(sys.argv[1], 'r', encoding='utf-8')) or {}).get('peers')
-    sys.exit(0 if isinstance(peers, dict) and len(peers) > 0 else 1)
-except Exception:
-    sys.exit(1)
-PY
-}
-
 unit=bxi-rl-manager.service
 launch_unit=bxi-input-controller.service
 camera_unit=bxi-camera.service
-imu_link_unit=bxi-imu-link.service
 test -x "${ROOT}/lib/bxi_rl_framework/bxi_rl_manager"
 test -x "${ROOT}/script/bxi_rl_manager_start.sh"
 test -x "${ROOT}/script/bxi_input_controller_start.sh"
 if command -v systemctl >/dev/null 2>&1; then
-    launch_should_enable=0
-    camera_should_enable=0
-    imu_link_should_enable=0
-    if [ -f "${ROOT}/script/$imu_link_unit" ]; then
-        install -m 0644 "${ROOT}/script/$imu_link_unit" "/etc/systemd/system/$imu_link_unit"
-        imu_link_should_enable=1
-    fi
-    if [ -f "${ROOT}/script/$launch_unit" ]; then
-        if [ ! -e "/etc/systemd/system/$launch_unit" ] || systemctl is-enabled --quiet "$launch_unit" 2>/dev/null; then
-            launch_should_enable=1
-        fi
-        install -m 0644 "${ROOT}/script/$launch_unit" "/etc/systemd/system/$launch_unit"
-    fi
-    if [ -f "${ROOT}/script/$camera_unit" ]; then
-        if is_dual_board_master; then
-            if [ -f "/etc/systemd/system/$camera_unit" ]; then
-                install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
-                systemctl disable --now "$camera_unit" >/dev/null 2>&1 || true
-            fi
-        else
+    if is_standalone_compute_board; then
+        # 算力板仅部署深度相机服务，不安装主控专用运控与手柄服务
+        if [ -f "${ROOT}/script/$camera_unit" ]; then
             install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
-            camera_should_enable=1
+            systemctl daemon-reload
+            systemctl enable "$camera_unit"
+            systemctl is-enabled --quiet "$camera_unit"
         fi
-    fi
-    install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
-    systemctl daemon-reload
-    systemctl enable "$unit"
-    systemctl is-enabled --quiet "$unit"
-    if [ "${imu_link_should_enable}" -eq 1 ]; then
-        systemctl enable "$imu_link_unit"
-        systemctl is-enabled --quiet "$imu_link_unit"
-    fi
-    if [ "${launch_should_enable}" -eq 1 ]; then
-        systemctl enable "$launch_unit"
-        systemctl is-enabled --quiet "$launch_unit"
-    fi
-    if [ "${camera_should_enable}" -eq 1 ]; then
-        systemctl enable "$camera_unit"
-        systemctl is-enabled --quiet "$camera_unit"
+    else
+        launch_should_enable=0
+        camera_should_enable=0
+        if [ -f "${ROOT}/script/$launch_unit" ]; then
+            if [ ! -e "/etc/systemd/system/$launch_unit" ] || systemctl is-enabled --quiet "$launch_unit" 2>/dev/null; then
+                launch_should_enable=1
+            fi
+            install -m 0644 "${ROOT}/script/$launch_unit" "/etc/systemd/system/$launch_unit"
+        fi
+        if [ -f "${ROOT}/script/$camera_unit" ]; then
+            if is_dual_board_master; then
+                if [ -f "/etc/systemd/system/$camera_unit" ]; then
+                    install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
+                    systemctl disable --now "$camera_unit" >/dev/null 2>&1 || true
+                fi
+            else
+                install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
+                camera_should_enable=1
+            fi
+        fi
+        install -m 0644 "${ROOT}/script/$unit" "/etc/systemd/system/$unit"
+        systemctl daemon-reload
+        systemctl enable "$unit"
+        systemctl is-enabled --quiet "$unit"
+        if [ "${launch_should_enable}" -eq 1 ]; then
+            systemctl enable "$launch_unit"
+            systemctl is-enabled --quiet "$launch_unit"
+        fi
+        if [ "${camera_should_enable}" -eq 1 ]; then
+            systemctl enable "$camera_unit"
+            systemctl is-enabled --quiet "$camera_unit"
+        fi
     fi
 fi
 

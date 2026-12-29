@@ -18,7 +18,7 @@ control_runtime:
 
   maintenance_hz: 5.0
   maintenance_guard_sec: 0.001
-  statistics_interval_sec: 15.0
+  statistics_interval_sec: 60.0
   deadline_warning_interval_sec: 5.0
 
   python_switch_interval_sec: 0.001

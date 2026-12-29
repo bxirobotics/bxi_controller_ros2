@@ -176,6 +176,8 @@ class BxiExample(Node):
         )
 
         self.step = 0
+        self._policy_active = False
+        self._imu_wait_started = time.monotonic()
         self.loop_count = 0
         self.dt = 0.02  # loop @50Hz
         self.inference_period = self.dt
@@ -226,20 +228,26 @@ class BxiExample(Node):
         if self._startup_cancel_event.is_set():
             return
         if self.step == 0:
-            result = reset_hardware(self, 1, timeout=10.0)
+            imu_ok, _ = self._fast_io.snapshot_imu_status()
+            if not imu_ok:
+                if time.monotonic() - self._imu_wait_started >= 15.0:
+                    self._stop_control("启动等待 IMU 超时")
+                return
+            is_sim = "simulation" in self.topic_prefix
+            result = reset_hardware(self, 1, timeout=10.0, release=not is_sim)
             self._lock_acquired = result.success or result.outcome_unknown
             if not result.success:
                 self._emergency_stopped = True
                 self._startup_cancel_event.set()
                 return
-            self.get_logger().info(f"[RL] 硬件上电抢锁成功 step=1 owner={self.owner_id}")
+            self.get_logger().info(f"[RL] 上电与全控使能完成 step=1 owner={self.owner_id}")
             self.step = 1
             self._joint_wait_started = time.monotonic()
             return
         if self._robot_cmd is None:
             names = self._fast_io.read_joint_names()
             if not names:
-                # 在 15s 启动租期内给软启动保留 10s。
+                # 在 15s 启动租期内等待关节反馈
                 if time.monotonic() - self._joint_wait_started >= 5.0:
                     self._stop_control("等待关节反馈超时")
                 return
@@ -249,11 +257,12 @@ class BxiExample(Node):
                 self._stop_control(f"关节配置不匹配 err={exc}")
                 return
 
-        finish_startup = self.step == 1 and self.loop_count >= (10.0 / self.dt)
-        if finish_startup and not reset_hardware(self, 2, timeout=2.0).success:
-            self._stop_control("硬件复位失败")
-            return
-        if self.step == 2 or finish_startup:
+        finish_startup = not self._policy_active and self.loop_count >= (10.0 / self.dt)
+        if finish_startup and "simulation" in self.topic_prefix:
+            if not reset_hardware(self, 1, timeout=2.0, release=True).success:
+                self._stop_control("仿真释放吊架失败")
+                return
+        if self._policy_active or finish_startup:
             state = self._robot_state
             if self._fast_io.snapshot_joints_into(state.position, state.velocity) is None:
                 self._stop_control("读取关节反馈失败")
@@ -266,17 +275,17 @@ class BxiExample(Node):
 
         if finish_startup:
             self.get_logger().info(
-                f"[RL] 硬件复位完成，进入控制态 step=2 owner={self.owner_id}"
+                f"[RL] 软启归位完成，进入策略控制 owner={self.owner_id}"
             )
             self.loop_count = 0
-            self.step = 2
+            self._policy_active = True
             self._policy.reset(
                 self.qpos, self.qvel, self.quat_wxyz, self.omega, self.cmd_vel
             )
             self.reset_inference_timeout_monitor()
             return
 
-        if self.step == 2:
+        if self._policy_active:
             motion = self._fast_io.snapshot_motion()
             if motion is not None:
                 vel = motion.vel_des
@@ -312,7 +321,7 @@ class BxiExample(Node):
             self.check_inference_frame_timeout()
         cmd = self._robot_cmd
         self._command_map.resolve_into(self._model_cmd, cmd)
-        if self.step == 1:
+        if not self._policy_active:
             cmd.kp[:] *= min(1.0, self.loop_count * self.dt)
         if not self._fast_io.publish_cmd(cmd.qpos, cmd.vel, cmd.torque, cmd.kp, cmd.kd):
             self._stop_control("发送关节命令失败")

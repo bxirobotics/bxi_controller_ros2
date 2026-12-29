@@ -109,8 +109,6 @@ private:
         bool reset_motion_after = false;
     };
 
-    static constexpr auto kSafeZeroBurstDuration = 500ms;
-    static constexpr auto kSafeZeroBurstInterval = 50ms;
     static constexpr auto kActiveMotionKeepaliveInterval = 200ms;
 
     mutable std::mutex lock_;
@@ -129,8 +127,6 @@ private:
     std::thread stop_action_thread_;
     bool has_last_published_payload_ = false;
     communication::msg::MotionCommands last_published_payload_;
-    std::chrono::steady_clock::time_point safe_zero_burst_until_{};
-    std::chrono::steady_clock::time_point last_safe_zero_sent_at_{};
     std::chrono::steady_clock::time_point last_motion_published_at_{};
 
     rclcpp::CallbackGroup::SharedPtr service_cb_group_;
@@ -158,13 +154,8 @@ private:
     void timer_callback()
     {
         const auto now = std::chrono::steady_clock::now();
+        // 断连或切换输入源时仅下发单帧零速边沿（随后静默），由运控侧有效期超时兜底归零；绝不触发下电。
         const bool must_publish_safe_command = input_manager_ && input_manager_->tick();
-        if (must_publish_safe_command) {
-            // 断连或切换输入源后，持续 500 ms 以 20 Hz 补发零速站立指令，
-            // 避免 BestEffort 订阅丢失单帧零速导致机器人继续行走；绝不触发下电。
-            safe_zero_burst_until_ = now + kSafeZeroBurstDuration;
-            last_safe_zero_sent_at_ = std::chrono::steady_clock::time_point{};
-        }
         auto message = communication::msg::MotionCommands();
         std::vector<std::string> outputs;
         bool publish_on_change = true;
@@ -176,35 +167,17 @@ private:
         }
         dispatch_outputs(outputs);
 
-        const bool in_safe_burst =
-            safe_zero_burst_until_ != std::chrono::steady_clock::time_point{} &&
-            now < safe_zero_burst_until_;
         const bool is_non_zero_velocity =
             message.vel_des.x != 0.0f || message.vel_des.y != 0.0f ||
             message.vel_des.z != 0.0f || message.yawdot_des != 0.0f;
-        const bool is_non_zero_command =
-            is_non_zero_velocity ||
-            message.btn_1 != 0 || message.btn_2 != 0 || message.btn_3 != 0 ||
-            message.btn_4 != 0 || message.btn_5 != 0 || message.btn_6 != 0 ||
-            message.btn_7 != 0 || message.btn_8 != 0 || message.btn_9 != 0 ||
-            message.btn_10 != 0;
-        if (is_non_zero_command && !must_publish_safe_command) {
-            safe_zero_burst_until_ = std::chrono::steady_clock::time_point{};
-        }
-
-        const bool force_safe_burst_publish =
-            in_safe_burst && !is_non_zero_command &&
-            (last_safe_zero_sent_at_ == std::chrono::steady_clock::time_point{} ||
-             now - last_safe_zero_sent_at_ >= kSafeZeroBurstInterval);
-        // 非零速度指令周期保活（200 ms），配合运控侧超时归零防止遥控进程崩溃后沿用旧速度。
+        // 非零速度指令周期保活（200 ms），配合运控侧超时归零防止遥控进程崩溃或丢包后沿用旧速度。
         const bool force_active_keepalive =
             is_non_zero_velocity &&
             (last_motion_published_at_ == std::chrono::steady_clock::time_point{} ||
              now - last_motion_published_at_ >= kActiveMotionKeepaliveInterval);
 
         if (publish_on_change) {
-            if (!must_publish_safe_command && !force_safe_burst_publish &&
-                !force_active_keepalive &&
+            if (!must_publish_safe_command && !force_active_keepalive &&
                 has_last_published_payload_ && message == last_published_payload_) {
                 return;
             }
@@ -217,9 +190,6 @@ private:
         message.header.frame_id = "remote_controller";
         com_pub_->publish(message);
         last_motion_published_at_ = now;
-        if (must_publish_safe_command || force_safe_burst_publish) {
-            last_safe_zero_sent_at_ = now;
-        }
         if (must_publish_safe_command && input_manager_) {
             input_manager_->notify_safe_output_published();
         }

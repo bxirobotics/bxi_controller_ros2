@@ -51,8 +51,8 @@ class ParallelPowerOnCoordinator:
     2. If Mod/model loading fails or process shuts down early after power-on
        succeeded, ``abort_and_rollback`` waits for any in-flight power-on RPC
        and sends reset_step=0 to power off and release the hardware lock.
-    3. Records ``completed_at`` so step=1 -> step=2 only waits the remaining
-       portion of the 1.0 s settle window.
+    3. Succeeding ``reset_step=1`` enables full actuator control directly
+       (no secondary ``reset_step=2`` or extra settle wait).
     """
 
     def __init__(

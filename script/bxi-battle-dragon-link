@@ -3,10 +3,10 @@ set -eu
 
 LINK="/dev/input/jsBattleDragon"
 LOCK="/run/lock/bxi-battle-dragon-link.lock"
-ACTION_NAME="${1:-}"
+ACTION_NAME="${1:-scan}"
 KERNEL_NAME="${2:-}"
 
-is_battle_dragon() {
+read_battle_dragon_abs() {
     node="$1"
     base="$(basename "$node")"
     sys="/sys/class/input/$base/device"
@@ -18,14 +18,36 @@ is_battle_dragon() {
 
     vendor="$(tr '[:upper:]' '[:lower:]' < "$sys/id/vendor")"
     name="$(cat "$sys/name")"
-    abs="$(cat "$sys/capabilities/abs")"
+    abs="$(tr '[:upper:]' '[:lower:]' < "$sys/capabilities/abs" | tr -d '[:space:]')"
 
     [ "$vendor" = "20d6" ] || return 1
     case "$name" in
         *"Battle Dragon"*) ;;
         *) return 1 ;;
     esac
-    [ "$abs" = "30627" ] || return 1
+    [ -n "$abs" ] && [ "$abs" != "0" ] || return 1
+    printf '%s\n' "$abs"
+}
+
+has_xy_axes() {
+    # 取最后一段十六进制掩码（低位含 ABS_X=0x01 与 ABS_Y=0x02）
+    low_word="${1##* }"
+    case "$low_word" in
+        ''|*[!0-9a-f]*) return 1 ;;
+    esac
+    val=$(( 0x$low_word ))
+    [ $(( val & 3 )) -eq 3 ]
+}
+
+is_battle_dragon_exact() {
+    abs="$(read_battle_dragon_abs "$1")" || return 1
+    [ "$abs" = "30627" ]
+}
+
+is_battle_dragon() {
+    abs="$(read_battle_dragon_abs "$1")" || return 1
+    [ "$abs" = "30627" ] && return 0
+    has_xy_axes "$abs"
 }
 
 link_target_path() {
@@ -47,6 +69,7 @@ current_link_valid() {
 
 claim_first_available() {
     skip_kernel="${1:-}"
+    fallback=""
 
     for node in /dev/input/js*; do
         [ -e "$node" ] || continue
@@ -57,11 +80,19 @@ claim_first_available() {
             jsBattleDragon*) continue ;;
         esac
 
-        if is_battle_dragon "$node"; then
+        if is_battle_dragon_exact "$node"; then
             ln -sfnT "$node" "$LINK"
             return 0
         fi
+        if [ -z "$fallback" ] && is_battle_dragon "$node"; then
+            fallback="$node"
+        fi
     done
+
+    if [ -n "$fallback" ]; then
+        ln -sfnT "$fallback" "$LINK"
+        return 0
+    fi
 
     if [ -L "$LINK" ]; then
         rm -f "$LINK"
@@ -74,7 +105,7 @@ handle_event() {
         return 1
     fi
     case "$ACTION_NAME" in
-        add)
+        add|change)
             dev="/dev/input/$KERNEL_NAME"
             [ -e "$dev" ] || return 0
             is_battle_dragon "$dev" || return 0

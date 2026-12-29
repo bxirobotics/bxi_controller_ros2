@@ -192,6 +192,10 @@ using DirectPublishCallback = std::function<void(
     const float* kd,
     int32_t dof)>;
 
+enum class ProtectionReason : uint8_t {
+  kNone, kRequested, kImuTimeout, kActuatorTimeout, kBothTimeouts
+};
+
 struct RtEngineTelemetry {
   uint64_t loop_count = 0;
   uint64_t native_zero_gil_cycles = 0;
@@ -199,6 +203,7 @@ struct RtEngineTelemetry {
   int32_t active_state_id = 0;
   bool in_transition = false;
   bool imu_protection_latched = false;
+  ProtectionReason protection_reason = ProtectionReason::kNone;
   double state_elapsed_sec = 0.0;
   double transition_elapsed_sec = 0.0;
   float current_cmd_vel[3]{0.0f, 0.0f, 0.0f};
@@ -229,9 +234,12 @@ class RtControlEngine {
   void configure_safety_timeouts(
       double motion_cmd_timeout_sec,
       double actuator_timeout_sec) noexcept {
-    motion_cmd_timeout_ns_ = motion_cmd_timeout_sec > 0.0
-        ? static_cast<int64_t>(motion_cmd_timeout_sec * 1e9)
-        : 0;
+    if (fast_io_state_ != nullptr) {
+      fast_io_state_->set_motion_command_timeout_ns(
+          motion_cmd_timeout_sec > 0.0
+              ? static_cast<int64_t>(motion_cmd_timeout_sec * 1e9)
+              : 0);
+    }
     actuator_timeout_ns_ = actuator_timeout_sec > 0.0
         ? static_cast<int64_t>(actuator_timeout_sec * 1e9)
         : 0;
@@ -258,7 +266,7 @@ class RtControlEngine {
   double read_last_frame(float* pos, float* vel, float* torque, float* kp,
                          float* kd, int32_t dof) const noexcept;
   void request_sync() noexcept { sync_requested_.store(true, std::memory_order_release); }
-  void clear_imu_protection() noexcept;
+  bool clear_imu_protection() noexcept;
 
   bool start() { return scheduler_.start(); }
   void request_stop() noexcept { scheduler_.request_stop(); }
@@ -316,7 +324,10 @@ class RtControlEngine {
       RtMotorBuffer* out_robot_frame,
       bool* out_finished,
       int32_t* out_sync_reason) noexcept;
-  void latch_imu_protection() noexcept;
+  void latch_imu_protection(ProtectionReason reason = ProtectionReason::kRequested) noexcept;
+  bool protection_latched() const noexcept {
+    return protection_reason_.load(std::memory_order_acquire) != ProtectionReason::kNone;
+  }
 
   FastIoState* fast_io_state_ = nullptr;
   DirectPublishCallback publish_cb_;
@@ -326,7 +337,6 @@ class RtControlEngine {
   int32_t robot_dof_ = 0;
   bool imu_required_ = false;
   int64_t imu_timeout_ns_ = 1000000000LL;
-  int64_t motion_cmd_timeout_ns_ = 1000000000LL;  // 1.0 s 速度指令超时归零保持站立
   int64_t actuator_timeout_ns_ = 500000000LL;     // 0.5 s 关节状态断流触发原生安全保护
   float imu_prot_kp_ = 20.0f;
   float imu_prot_kd_ = 2.0f;
@@ -363,7 +373,7 @@ class RtControlEngine {
 
   bool imu_ever_received_ = false;
   bool joints_ever_received_ = false;
-  bool imu_protection_latched_ = false;
+  std::atomic<ProtectionReason> protection_reason_{ProtectionReason::kNone};
   RtMotorBuffer imu_protection_frame_;
 
   RtMotorBuffer last_motor_frame_;
@@ -386,7 +396,6 @@ class RtControlEngine {
   std::atomic<uint64_t> fallback_cycles_{0};
   std::atomic<int32_t> telemetry_state_id_{0};
   std::atomic<bool> telemetry_in_trans_{false};
-  std::atomic<bool> telemetry_imu_latched_{false};
   std::atomic<double> telemetry_state_elapsed_{0.0};
   std::atomic<double> telemetry_transition_elapsed_{0.0};
   std::atomic<float> telemetry_cmd_vx_{0.0f};

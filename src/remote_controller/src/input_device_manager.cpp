@@ -392,7 +392,7 @@ bool InputDeviceManager::tick()
             fallback = best_ready_candidate_locked(now);
         }
         if (fallback < 0) {
-            log(LogLevel::kWarn, "当前无可用遥控输入设备，已持续下发零速保持站立（不触发下电）");
+            log(LogLevel::kWarn, "当前无可用遥控输入设备，已下发零速边沿保持站立（不触发下电）");
         }
         return require_safe_output(fallback);
     }

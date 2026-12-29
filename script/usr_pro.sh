@@ -120,7 +120,7 @@ if ! download_source; then
     rm -rf -- "$candidate"
     download_source
 fi
-for name in build.sh script/stage_runtime.sh script/bxi-rl-manager.service script/bxi_rl_manager_start.sh script/bxi-input-controller.service script/bxi_input_controller_start.sh script/udev/70-bxi-{bat,imu,remote}.rules script/bxi-battle-dragon-link script/bxi-imu-link script/bxi-imu-link.service; do
+for name in build.sh script/stage_runtime.sh script/bxi-rl-manager.service script/bxi_rl_manager_start.sh script/bxi-input-controller.service script/bxi_input_controller_start.sh script/udev/70-bxi-remote.rules script/bxi-battle-dragon-link; do
     [[ -f "$candidate/$name" ]] || { echo "repository lacks $name" >&2; exit 1; }
 done
 

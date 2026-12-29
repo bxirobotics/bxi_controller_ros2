@@ -10,20 +10,17 @@
 | :--- | :--- |
 | `switch_test_pro.sh` | 切换至工厂模式：先优雅停机，再写 `/var/lib/bxi/bxi_rl_manager.conf` 为 `example_factory_hw.launch.py` |
 | `switch_usr_pro.sh` | 切回正式用户模式：先优雅停机，再写 `/var/lib/bxi/bxi_rl_manager.conf` 为 `example_demo_hw.launch.py` |
-| `deploy_device_links.sh` | 安装手柄、IMU、电池与深度相机 udev 规则，安装 `/usr/local/bin/bxi-*-link`，启用 `bxi-imu-link.service` |
+| `deploy_device_links.sh` | 将手柄与深度相机 udev 规则统一部署至 `/etc/bxi/udev/rules.d/`、helper 安装至 `/usr/local/lib/bxi/udev/`，若已安装 `bxi_ros2_pkg` 则一并同步 IMU/BMS 规则并触发重载 |
 | `deploy_autostart.sh` | 校验、备份并同步安装 `bxi-rl-manager.service` 与 `bxi-input-controller.service` |
 | `bxi-rl-manager.service` / `bxi_rl_manager_start.sh` | 常驻运控管理器服务与启动脚本，加载 `/etc/bxi/dds.env` 与 `/etc/bxi/rt_pinning.env`，日志写 `control/rl-manager_*.log` |
-| `bxi-input-controller.service` / `bxi_input_controller_start.sh` | 常驻输入控制服务与启动脚本，启动 `remote_controller.launch.py`，日志写 `control/input-controller_*.log` |
+| `bxi-input-controller.service` / `bxi_input_controller_start.sh` | 常驻输入控制服务与启动脚本（启动前自动扫描 `/dev/input/jsBattleDragon`），启动 `remote_controller.launch.py`，日志写 `control/input-controller_*.log` |
 | `bxi-camera.service` / `bxi_camera_start.sh` | 深度相机常驻服务与启动脚本（用户 `bxi`），启动 `cameras.launch.py`，日志写 `camera/camera_*.log` |
 | `stage_runtime.sh` | 将本目录服务 unit 与启动脚本复制至目标安装目录（供 `./build.sh --install` 与打包调用） |
 | `generate_robot_config.sh` | 生成 `/opt/bxi/robot_config.yaml`；默认无头（`0`），传参 `1` 启用头部模块 |
 | `download_imu_tool.sh` | 按 Linux x86_64/ARM64 下载并校验独立 IMU 配置工具，保存为 `imu-tool` |
 | `usr_pro.sh` / `test_pro.sh` | 正式版与测试版整机部署辅助脚本 |
-| `bxi-battle-dragon-link` | 维护 Battle Dragon 手柄固定设备链接 `/dev/input/jsBattleDragon` |
-| `bxi-imu-link` / `bxi-imu-link.service` | 扫描 IMU 设备并维护 `/dev/ttyIMU`，开机自动运行 |
-| `udev/70-bxi-bat.rules` | 匹配 `ttyACM*` 与 `1a86:55d3`，创建电池串口 `/dev/ttyBAT` |
-| `udev/70-bxi-imu.rules` | 跨架构匹配 IMU 设备，在插拔与 change 事件时触发 `bxi-imu-link` |
-| `udev/70-bxi-remote.rules` | 手柄插拔时触发 `bxi-battle-dragon-link` |
+| `bxi-battle-dragon-link` | 维护 Battle Dragon 手柄固定设备链接 `/dev/input/jsBattleDragon`（安装至 `/usr/local/lib/bxi/udev/`） |
+| `udev/70-bxi-remote.rules` | 手柄插拔时触发 `bxi-battle-dragon-link`（IMU 与 BMS 规则归属 `bxi_ros2_pkg/deploy/udev/`） |
 
 ---
 

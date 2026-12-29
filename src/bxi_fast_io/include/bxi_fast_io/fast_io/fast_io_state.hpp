@@ -615,6 +615,17 @@ class FastIoState {
     return true;
   }
 
+  static constexpr int64_t kDefaultMotionCmdTimeoutNs = 1000000000LL;  // 1.0 s 速度指令超时归零保持站立
+
+  void set_motion_command_timeout_ns(int64_t timeout_ns) noexcept {
+    motion_cmd_timeout_ns_.store(
+        timeout_ns > 0 ? timeout_ns : 0, std::memory_order_release);
+  }
+
+  int64_t motion_command_timeout_ns() const noexcept {
+    return motion_cmd_timeout_ns_.load(std::memory_order_acquire);
+  }
+
   void update_motion_command(const MotionCommandSample& sample) noexcept {
     motion_cmd_snapshots_.publish(sample);
     // The ROS producer detects edges. Only the control-plane callback dequeues.
@@ -628,8 +639,20 @@ class FastIoState {
     return !motion_cmd_edge_queue_.empty();
   }
 
-  bool snapshot_motion_command(MotionCommandSample* out) const noexcept {
-    return motion_cmd_snapshots_.read(out);
+  bool snapshot_motion_command(
+      MotionCommandSample* out, int64_t now_mono_ns = 0) const noexcept {
+    if (!motion_cmd_snapshots_.read(out)) {
+      return false;
+    }
+    const int64_t timeout_ns =
+        motion_cmd_timeout_ns_.load(std::memory_order_acquire);
+    if (timeout_ns > 0 && out->mono_ns > 0 && now_mono_ns > 0 &&
+        (now_mono_ns - out->mono_ns) >= timeout_ns) {
+      out->vel_des[0] = 0.0f;
+      out->vel_des[1] = 0.0f;
+      out->vel_des[2] = 0.0f;
+    }
+    return true;
   }
 
   void discard_motion_edges() noexcept { motion_cmd_edge_queue_.clear(); }
@@ -847,6 +870,7 @@ class FastIoState {
   LatestSnapshotBuffer<TemperatureSnapshotSlot, 4> temp_snapshots_;
   LatestSnapshotBuffer<ImuSnapshot, 4> imu_snapshots_;
   LatestSnapshotBuffer<MotionCommandSample, 4> motion_cmd_snapshots_;
+  std::atomic<int64_t> motion_cmd_timeout_ns_{kDefaultMotionCmdTimeoutNs};
   int32_t last_slots_[kMotionCommandSlots]{};
   SpscRingQueue<MotionCommandSample, 128> motion_cmd_edge_queue_;
   NativeMotorOverride motor_override_;

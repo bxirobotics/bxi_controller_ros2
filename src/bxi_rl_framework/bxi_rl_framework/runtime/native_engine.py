@@ -367,11 +367,12 @@ class NativeControlCoordinator:
     def uses_python_cycle(self) -> bool:
         return self._uses_python_cycle
 
-    def clear_imu_protection(self) -> None:
+    def clear_imu_protection(self) -> bool:
         with self._runtime._framework_lock:
+            if self._engine is None or not self._engine.clear_imu_protection():
+                return False
             self._imu_notified = False
-            if self._engine is not None:
-                self._engine.clear_imu_protection()
+            return True
 
     def start(self) -> None:
         if self._engine is None or self._running:
@@ -472,12 +473,13 @@ class NativeControlCoordinator:
         if t["imu_protection_latched"]:
             self._reject_requests()
             if not self._imu_notified:
-                latch_log = getattr(self._platform, "_latch_imu_timeout_from_native", None)
+                reason = t["protection_reason"]
+                latch_log = getattr(self._platform, "_latch_protection_from_native", None)
                 if callable(latch_log):
-                    latch_log()
+                    latch_log(reason)
                 else:
                     self._platform._imu_protection_latched = True
-                self._framework.request_state("com.bxi.basic_actions/imu_protection", trigger="imu_timeout", force=True)
+                self._framework.request_state("com.bxi.basic_actions/imu_protection", trigger=reason, force=True)
                 self._imu_notified = True
             return
         if sm._active is not None and sm._active is self._native_transition:

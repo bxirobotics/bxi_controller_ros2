@@ -15,26 +15,56 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 for command_name in sudo install udevadm flock systemctl timeout; do
     command -v "$command_name" >/dev/null || { echo "missing $command_name" >&2; exit 1; }
 done
-for name in bxi-battle-dragon-link bxi-imu-link bxi-imu-link.service udev/70-bxi-{bat,imu,remote}.rules; do
+for name in bxi-battle-dragon-link udev/70-bxi-remote.rules; do
     [[ -f "$script_dir/$name" ]] || { echo "missing $script_dir/$name" >&2; exit 1; }
 done
 
-sudo mkdir -p /usr/local/bin
-sudo install -m 0755 "$script_dir/"bxi-{battle-dragon,imu}-link /usr/local/bin/
-sudo install -m 0644 "$script_dir/bxi-imu-link.service" /etc/systemd/system/
-sudo install -m 0644 "$script_dir/udev/"70-bxi-{bat,imu,remote}.rules /etc/udev/rules.d/
+sudo install -d -m 0755 /usr/local/lib/bxi/udev /etc/bxi/udev/rules.d
+sudo install -m 0755 "$script_dir/bxi-battle-dragon-link" /usr/local/lib/bxi/udev/bxi-battle-dragon-link
+sudo rm -f /usr/local/bin/bxi-battle-dragon-link
+sudo install -m 0644 "$script_dir/udev/70-bxi-remote.rules" /etc/bxi/udev/rules.d/70-bxi-remote.rules
+
+# 若硬件底座包已安装，一并同步 IMU/BMS 规则与服务（单一真源位于 bxi_ros2_pkg）
+hw_udev_dir="/opt/bxi/bxi_ros2_pkg/deploy/udev"
+if [[ -d "$hw_udev_dir" ]]; then
+    for helper in bxi-imu-link bxi-bat-link bxi-udev-sync.sh; do
+        [[ -f "$hw_udev_dir/$helper" ]] && sudo install -m 0755 "$hw_udev_dir/$helper" "/usr/local/lib/bxi/udev/$helper"
+    done
+    sudo rm -f /usr/local/bin/bxi-imu-link
+    for rule in 70-bxi-imu.rules 70-bxi-bat.rules; do
+        [[ -f "$hw_udev_dir/$rule" ]] && sudo install -m 0644 "$hw_udev_dir/$rule" "/etc/bxi/udev/rules.d/$rule"
+    done
+    if [[ -f /opt/bxi/bxi_ros2_pkg/deploy/systemd/bxi-imu-link.service ]]; then
+        sudo install -m 0644 /opt/bxi/bxi_ros2_pkg/deploy/systemd/bxi-imu-link.service /etc/systemd/system/
+    fi
+fi
+
 if [[ -e /etc/udev/rules.d/bxi-dev.rules || -L /etc/udev/rules.d/bxi-dev.rules ]]; then
     backup="$(sudo mktemp -d /var/backups/bxi-udev.XXXXXX)"
     sudo mv -- /etc/udev/rules.d/bxi-dev.rules "$backup/"
     echo "previous device rules retained at $backup/bxi-dev.rules"
 fi
-sudo udevadm control --reload-rules
-sudo timeout 20s udevadm trigger
-sudo timeout 20s udevadm settle
+
 depth_camera_udev="$script_dir/../src/bxi_depth_camera/tools/install_udev_rules.sh"
 if [[ -f "$depth_camera_udev" ]]; then
     bash "$depth_camera_udev"
 fi
+
+if [[ -x /usr/local/lib/bxi/udev/bxi-udev-sync.sh ]]; then
+    sudo /usr/local/lib/bxi/udev/bxi-udev-sync.sh --force
+else
+    for src in /etc/bxi/udev/rules.d/*.rules; do
+        [[ -f "$src" ]] || continue
+        sudo ln -sfn "$src" "/etc/udev/rules.d/$(basename "$src")"
+    done
+    sudo udevadm control --reload-rules
+    sudo timeout 20s udevadm trigger --subsystem-match=tty --subsystem-match=input --subsystem-match=usb --action=change
+    sudo timeout 20s udevadm settle
+fi
+
+sudo /usr/local/lib/bxi/udev/bxi-battle-dragon-link scan || true
 sudo systemctl daemon-reload
-sudo systemctl enable bxi-imu-link.service
-sudo systemctl restart bxi-imu-link.service
+if [[ -f /etc/systemd/system/bxi-imu-link.service ]]; then
+    sudo systemctl enable bxi-imu-link.service
+    sudo systemctl restart bxi-imu-link.service
+fi

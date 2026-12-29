@@ -1,4 +1,5 @@
-# Battle Dragon joystick -> /dev/input/jsBattleDragon.
-ACTION=="add", SUBSYSTEM=="input", KERNEL=="js*", ATTRS{id/vendor}=="20d6", ATTRS{name}=="*Battle Dragon*", ATTRS{capabilities/abs}=="30627", GROUP="input", MODE:="0660", RUN+="/usr/local/bin/bxi-battle-dragon-link add %k"
-ACTION=="change", SUBSYSTEM=="input", KERNEL=="js*", ATTRS{id/vendor}=="20d6", ATTRS{name}=="*Battle Dragon*", ATTRS{capabilities/abs}=="30627", GROUP="input", MODE:="0660", RUN+="/usr/local/bin/bxi-battle-dragon-link add %k"
-ACTION=="remove", SUBSYSTEM=="input", KERNEL=="js*", RUN+="/usr/local/bin/bxi-battle-dragon-link remove %k"
+# Battle Dragon joystick -> /dev/input/jsBattleDragon (managed via /etc/bxi/udev/rules.d).
+# Require non-zero abs capabilities so non-joystick HID sub-interfaces are ignored while
+# remaining resilient to firmware abs bitmask changes (helper prefers classic 30627 first).
+ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="js*", ATTRS{id/vendor}=="20d6", ATTRS{name}=="*Battle Dragon*", ATTRS{capabilities/abs}=="?*", ATTRS{capabilities/abs}!="0", GROUP="input", MODE:="0660", RUN+="/usr/local/lib/bxi/udev/bxi-battle-dragon-link add %k"
+ACTION=="remove", SUBSYSTEM=="input", KERNEL=="js*", RUN+="/usr/local/lib/bxi/udev/bxi-battle-dragon-link remove %k"

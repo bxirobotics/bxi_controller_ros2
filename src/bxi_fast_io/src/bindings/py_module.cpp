@@ -761,8 +761,8 @@ class PyRtControlEngine {
     if (engine_) engine_->request_sync();
   }
 
-  void clear_imu_protection() {
-    if (engine_) engine_->clear_imu_protection();
+  bool clear_imu_protection() {
+    return engine_ && engine_->clear_imu_protection();
   }
 
   bool start() {
@@ -825,6 +825,14 @@ class PyRtControlEngine {
     d["active_state_id"] = tel.active_state_id;
     d["in_transition"] = tel.in_transition;
     d["imu_protection_latched"] = tel.imu_protection_latched;
+    if (tel.imu_protection_latched) {
+      switch (tel.protection_reason) {
+        case ProtectionReason::kActuatorTimeout: d["protection_reason"] = "actuator_timeout"; break;
+        case ProtectionReason::kImuTimeout: d["protection_reason"] = "imu_timeout"; break;
+        case ProtectionReason::kBothTimeouts: d["protection_reason"] = "imu_and_actuator_timeout"; break;
+        default: d["protection_reason"] = "protection_requested"; break;
+      }
+    }
     d["state_elapsed_sec"] = tel.state_elapsed_sec;
     d["transition_elapsed_sec"] = tel.transition_elapsed_sec;
     d["current_cmd_vel"] = py::make_tuple(

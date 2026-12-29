@@ -11,7 +11,7 @@ import communication.msg as bxiMsg
 import rclpy
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.utilities import remove_ros_args
 
 
@@ -19,9 +19,9 @@ class RemotePyTestNode(Node):
     def __init__(self, *, speed: float = 0.2, period_sec: float = 2.0) -> None:
         super().__init__("remote_py_test")
         qos = QoSProfile(
-            depth=1,
-            durability=qos_profile_sensor_data.durability,
-            reliability=qos_profile_sensor_data.reliability,
+            depth=10,
+            durability=DurabilityPolicy.VOLATILE,
+            reliability=ReliabilityPolicy.RELIABLE,
         )
         self.joy_pub = self.create_publisher(bxiMsg.MotionCommands, "motion_commands", qos)
         self.dir = -1
