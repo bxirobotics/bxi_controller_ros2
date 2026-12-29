@@ -4,7 +4,7 @@
 | --- | --- |
 | `download_imu_tool.sh` | 按 Linux x86_64／ARM64 下载 IMU 配置工具，校验 ELF 架构后保存为 `imu-tool`。 |
 | `generate_robot_config.sh` | 生成机器人配置；默认无头，参数 `1` 为有头，覆盖 `/opt/bxi/robot_config.yaml`。 |
-| `generate_ros_config.sh` | 根据 service 模板和 ROS domain 生成服务配置，输出到标准输出。 |
+| `generate_ros_config.sh` | 默认按主机名生成服务配置，兼容旧的模板与显式域参数。 |
 | `deploy_device_links.sh` | 安装设备规则和链接助手，备份移出旧规则、重载 udev 并启用 IMU 和 BAT 开机扫描。 |
 | `deploy_autostart.sh` | 备份并替换旧服务配置，安装、启用并重启 ROS 服务。 |
 | `ros_elf_launch.service` | ROS 遥控器开机自启动的 systemd 服务模板。 |
@@ -22,11 +22,10 @@
 请按需要下载 [正式版入口](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/bxi_ws/usr_pro.sh)
 或 [测试版入口](https://download.bxirobotics.cn/d/ELF3/bxi_rl_controller_ros2_example/robot_test/test_pro.sh)。
 
-本分支的机器人 YAML 和自启动服务按 `(设备编号 + 29) % 232 + 1` 计算 ROS domain，
-在 `1～232` 循环，例如 `124→154`、`202→232`、`203→1`、`233→31`、`255→53`。
-显式生成 service 时同样拒绝 domain 0。
-原来可用的编号映射不变，仍只接受最多三位数字的设备编号，无编号或超长时退出。
-每隔 232 个编号会复用 domain；默认 CycloneDDS 仅使用 `lo`，跨机通信时需另行隔离或分配。
+机器人 YAML 和自启动服务统一调用 `generate_ros_config.sh` 的 `load_ros_identity`，
+按 `(设备编号 + 201) % 202 + 31` 计算域，每 202 个编号循环一次，范围为 31～232。
+例如 76→106、202→232、203→31、255→83。编号最多三位，缺失编号时退出。
+无参数生成服务时自动读取同目录模板。为兼容旧入口，仍可显式传入模板路径和 1～232 的域。
 多匹配设备保留当前有效映射，拔插后读取进程仍需正常 Stop/Start 重开串口。
 
 下载工具需要 Bash、`curl` 或 `wget`。执行 `./download_imu_tool.sh` 后运行
@@ -40,3 +39,16 @@ BAT 助手依赖 Python 3 和 `fuser`（`psmisc` 包）。它以 9600/8N1 发送
 sudo /usr/local/bin/bxi-bat-link scan
 readlink -f /dev/ttyBAT
 ```
+
+## App 中继与硬件发现
+
+设备编号决定遥控服务和机器人 YAML 的 `ROS_DOMAIN_ID`。例如 76 号使用 106，
+App 主进程可以保留 22，中继按设备域连接硬件。部署时 `apply_gateway_dds.py` 仅从
+`/opt/bxi/bxi_rc_ros2/env.conf` 读取 `RMW_IMPLEMENTATION`、`ROS_LOCALHOST_ONLY`
+和 `CYCLONEDDS_URI`，不执行配置文件，也不复制 App 的域或其他变量。
+未安装网关时沿用模板的 lo 组播配置。
+
+支持 CycloneDDS 单行内联 XML 和 `file:///绝对路径`。文件 URI 继续引用原文件，
+部署预检会检查 XML 可读且能解析。无效路径、格式错误或不支持的 RMW 会在替换服务前报错。
+引用的 XML 可能启用有线网卡。跨机使用时须检查 peers 及域复用，避免同域设备互通。
+网关配置路径或发现设置改变后，需重新生成服务，并在安全停机时应用。
