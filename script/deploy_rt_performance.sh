@@ -191,12 +191,33 @@ SCRIPT
     esac
 }
 
+generate_cpu_perf_unit() {
+    cat <<'UNIT'
+[Unit]
+Description=BXI All-Core CPU Performance Governor & RT IRQ Hygiene (no powersave)
+# Headless systems can wait indefinitely for Plymouth in multi-user.target.
+After=basic.target
+JobTimeoutSec=60s
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/bxi-cpu-performance.sh
+TimeoutStartSec=20s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
 if [[ "$DRY_RUN" == true ]]; then
     echo "=== [dry-run] arch=$ARCH ncpu=$NCPU ==="
     echo "--- /etc/bxi/rt_pinning.env ---"
     generate_rt_pinning_env
     echo "--- /usr/local/sbin/bxi-cpu-performance.sh ---"
     generate_cpu_perf_script
+    echo "--- /etc/systemd/system/cpu-performance.service ---"
+    generate_cpu_perf_unit
     exit 0
 fi
 
@@ -241,19 +262,7 @@ PROF
 generate_cpu_perf_script > "$config_stage/bxi-cpu-performance.sh"
 "${SUDO[@]}" install -m 0755 "$config_stage/bxi-cpu-performance.sh" /usr/local/sbin/bxi-cpu-performance.sh
 
-cat > "$config_stage/cpu-performance.service" <<'UNIT'
-[Unit]
-Description=BXI All-Core CPU Performance Governor & RT IRQ Hygiene (no powersave)
-After=multi-user.target
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/sbin/bxi-cpu-performance.sh
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-UNIT
+generate_cpu_perf_unit > "$config_stage/cpu-performance.service"
 "${SUDO[@]}" install -m 0644 "$config_stage/cpu-performance.service" /etc/systemd/system/cpu-performance.service
 
 # 4. Install RT scheduling limits
@@ -271,7 +280,15 @@ LIMITS
 
 "${SUDO[@]}" systemctl daemon-reload
 "${SUDO[@]}" systemctl enable cpu-performance.service
-"${SUDO[@]}" systemctl restart cpu-performance.service
+echo '[Sys] 正在启动 cpu-performance.service（含排队限时 60 秒）'
+# Keep a client-side deadline in case systemd itself stops responding.
+"${SUDO[@]}" timeout -k 5s 65s systemctl restart cpu-performance.service || {
+    status=$?
+    printf '[Sys] cpu-performance.service 启动失败或超时（退出码=%s）\n' "$status" >&2
+    timeout -k 1s 5s systemctl list-jobs --before --no-pager >&2 || true
+    timeout -k 1s 5s systemctl status cpu-performance.service --no-pager >&2 || true
+    exit "$status"
+}
 
 # 5. Optional x86_64 GRUB core isolation (kept opt-in so remote deploys stay reboot-safe)
 if [[ "$APPLY_GRUB" == true && ( "$ARCH" == x86_64 || "$ARCH" == amd64 ) && "$NCPU" -ge 12 && -f /etc/default/grub ]]; then
