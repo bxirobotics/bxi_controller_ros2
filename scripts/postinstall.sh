@@ -25,9 +25,12 @@ if ! command -v bxi_apt_ensure >/dev/null 2>&1; then
 fi
 
 is_standalone_compute_board() {
+    if [ -f /etc/bxi/network.conf ] && grep -Eq '^[[:space:]]*BXI_NODE_ROLE[[:space:]]*=[[:space:]]*["'\'']?compute["'\'']?[[:space:]]*$' /etc/bxi/network.conf 2>/dev/null; then
+        [ ! -d /opt/bxi/bxi_ros2_pkg ] && [ ! -f /etc/systemd/system/bxi-hardware.service ] && return 0
+    fi
     [ -f /etc/systemd/system/bxi-board-agent.service ] \
-        && [ ! -f /etc/systemd/system/bxi_rc_ros2.service ] \
-        && [ ! -f /etc/systemd/system/bxi-rc-http.service ]
+        && [ ! -d /opt/bxi/bxi_ros2_pkg ] \
+        && [ ! -f /etc/systemd/system/bxi-hardware.service ]
 }
 
 is_dual_board_master() {
@@ -263,10 +266,19 @@ test -x "${ROOT}/script/bxi_rl_manager_start.sh"
 test -x "${ROOT}/script/bxi_input_controller_start.sh"
 if command -v systemctl >/dev/null 2>&1; then
     if is_standalone_compute_board; then
-        # 算力板仅部署深度相机服务，不安装主控专用运控与手柄服务
+        # 算力板仅部署深度相机服务，幂等清理历史通用镜像残留的主控运控/手柄/串口单元
+        for stale_unit in "$unit" "$launch_unit" bxi-imu-link.service; do
+            if [ -e "/etc/systemd/system/$stale_unit" ] || systemctl is-enabled --quiet "$stale_unit" 2>/dev/null || systemctl is-active --quiet "$stale_unit" 2>/dev/null; then
+                systemctl disable --now "$stale_unit" >/dev/null 2>&1 || true
+                rm -f "/etc/systemd/system/$stale_unit"
+            fi
+        done
         if [ -f "${ROOT}/script/$camera_unit" ]; then
             install -m 0644 "${ROOT}/script/$camera_unit" "/etc/systemd/system/$camera_unit"
-            systemctl daemon-reload
+        fi
+        systemctl daemon-reload
+        systemctl reset-failed >/dev/null 2>&1 || true
+        if [ -f "/etc/systemd/system/$camera_unit" ]; then
             systemctl enable "$camera_unit"
             systemctl is-enabled --quiet "$camera_unit"
         fi
